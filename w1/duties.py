@@ -396,10 +396,14 @@ class ParticipantExecutionContext:
         actual = '\n'.join(pieces) + '\nCombined report:\n' + combined
         return self.invoke(self.downstream, actual, lambda obs: combined, local=True)
 
+    def evidence_material(self, index):
+        return ()
+
     def _evidence(self, index, coverage):
         slot, run = self.declaration.stages[index], self.runs[index]
         arts = [u.decoded for u in self.snapshot.units]
         arts += [r.result for r in self.runs.values() if r.result]
+        arts += list(self.evidence_material(index))
         events = ()
         if run.prompt:
             arts.append(run.prompt)
@@ -407,6 +411,7 @@ class ParticipantExecutionContext:
             # Bind the actual carried source/report spans; a summary prefix never
             # changes the entire-producing-stage-result requirement.
             candidates = [self.snapshot.units[0].decoded] if any(o.kind == Kind.SOURCE for o in slot.obligations) else []
+            candidates += list(self.evidence_material(index))
             for o in slot.obligations:
                 if o.kind == Kind.UPSTREAM:
                     producer = next((r for r in self.runs.values() if r.completion.stage == o.upstream_stage), None)
@@ -448,6 +453,9 @@ class ParticipantExecutionContext:
             tuple(b.code + ': ' + b.detail for b in checked.decision.blockers) or ('independently reconciled',),
             checked.decision.evidence_refs))
         return match, evidence
+
+    def outcome_record(self, *args):
+        return ParticipantOutcome(*args)
 
     def finish(self, report, *, observed_merge=False):
         if self._finished:
@@ -504,7 +512,7 @@ class ParticipantExecutionContext:
             source_blockers = ()
             g = GateOutcome(self.declaration.identity, 'G2', 'passed' if valid else 'blocked', deps.checked,
                             () if valid else ('evidence preservation failed',))
-            return ParticipantOutcome(self.declaration, Dimension(source_state, source_blockers),
+            return self.outcome_record(self.declaration, Dimension(source_state, source_blockers),
                 Dimension('Complete' if good and valid else 'Incomplete Profile', bs),
                 Dimension('Stage Failure' if any(self.runs[i].completion.state == CompletionState.FAILED for i in indices) else 'none',
                           tuple(self.failures[i] for i in indices if self.failures.get(i))),
