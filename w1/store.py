@@ -24,7 +24,8 @@ from . import models
 from .models import Blocker, Immutable, MatchDecision, MatchRecord, Snapshot, Status
 from .snapshot import digest, verify_snapshot
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 1  # Artifact envelopes and event log remain unchanged.
+RECORD_SCHEMA_VERSION = 2
 # These records change protected state and may be emitted only by the guarded
 # store/governance/authority methods, never by the public observation appender.
 _RESERVED_EVENTS = frozenset((
@@ -141,7 +142,7 @@ class ArtifactRead(Immutable):
 @dataclass(frozen=True)
 class RecordRead(Immutable):
     artifact_id: str
-    record: MatchRecord | Snapshot | None
+    record: Immutable | None
     problem: str | None
 
     @property
@@ -214,24 +215,63 @@ def _encode_record(value):
     raise TypeError("unsupported record value")
 
 
-def _decode_record(value):
+def _record_types():
+    # Lazy, fixed imports avoid the Phase 3A outcomes -> store dependency cycle.
+    # Never resolve a module or type from stored input.
+    from .admission import Admission, Limits
+    from .authority import Specification
+    from .context import ContextRecord, ContextCheck
+    from .execution import StandardDeclaration, Attempt, GateOutcome
+    from .outcomes import Outcome, Dimension, StageEvidence
+    from .consent import Disclosure, Authorization
+    from .delivery import CoverageEnvelope, Delivery
+    from .transport import TransportAttempt
+    roots = (Admission, Limits, ContextRecord, ContextCheck, StandardDeclaration,
+             Attempt, GateOutcome, Outcome, Dimension, StageEvidence, Disclosure,
+             Authorization, CoverageEnvelope, Delivery, TransportAttempt)
+    return roots, roots + (Specification, DependencyCheck)
+
+
+def _decode_record(value, schema_version=RECORD_SCHEMA_VERSION):
+    if type(schema_version) is not int or schema_version not in (1, RECORD_SCHEMA_VERSION):
+        raise SchemaVersionError("unsupported record schema: " + repr(schema_version))
     if not isinstance(value, dict):
         if value is None or type(value) in (str, int, bool):
             return value
         raise IntegrityError("invalid record value")
-    if set(value) == {"tuple"}:
-        return tuple(_decode_record(v) for v in value["tuple"])
-    if set(value) == {"bytes"}:
+    if set(value) == {"tuple"} and isinstance(value["tuple"], list):
+        return tuple(_decode_record(v, schema_version) for v in value["tuple"])
+    if set(value) == {"bytes"} and isinstance(value["bytes"], str):
         return bytes.fromhex(value["bytes"])
-    # Explicit allowlist from the inert Phase 1 vocabulary; never import a stored type.
+    # Preserve the inert Phase 1 vocabulary; extend only with fixed known types.
     allowed = {name: kind for name, kind in vars(models).items()
                if isinstance(kind, type) and kind.__module__ == models.__name__ and
                (is_dataclass(kind) or issubclass(kind, Enum))}
-    if set(value) == {"enum", "value"} and value["enum"] in allowed:
-        return allowed[value["enum"]](value["value"])
-    if set(value) == {"type", "fields"} and value["type"] in allowed:
-        return allowed[value["type"]](**{k: _decode_record(v) for k, v in value["fields"].items()})
+    if schema_version == RECORD_SCHEMA_VERSION:
+        allowed.update({kind.__name__: kind for kind in _record_types()[1]})
+    if set(value) == {"enum", "value"}:
+        kind = allowed.get(value["enum"]) if isinstance(value["enum"], str) else None
+        if kind is not None and issubclass(kind, Enum):
+            return kind(value["value"])
+    if set(value) == {"type", "fields"}:
+        kind = allowed.get(value["type"]) if isinstance(value["type"], str) else None
+        data = value["fields"]
+        if (kind is not None and is_dataclass(kind) and isinstance(data, dict) and
+                set(data) == {f.name for f in fields(kind)}):
+            return kind(**{k: _decode_record(v, schema_version) for k, v in data.items()})
     raise IntegrityError("unknown or malformed record type")
+
+
+def _validate_snapshots(value):
+    """New composite records cannot smuggle an invalid Phase 1 snapshot."""
+    if isinstance(value, Snapshot) and verify_snapshot(value):
+        raise IntegrityError("invalid Phase 1 snapshot")
+    if is_dataclass(value):
+        for field in fields(value):
+            _validate_snapshots(getattr(value, field.name))
+    elif isinstance(value, tuple):
+        for item in value:
+            _validate_snapshots(item)
 
 
 class LocalEvidenceStore:
@@ -442,12 +482,14 @@ class LocalEvidenceStore:
                                    tuple(r.artifact_id for r in results if r.problem == "corrupt"))
 
     def put_record(self, record, **metadata):
-        if not isinstance(record, (MatchRecord, Snapshot)):
-            raise TypeError("Phase 1 MatchRecord or Snapshot required")
-        snapshot = record.identity.snapshot if isinstance(record, MatchRecord) else record
-        if verify_snapshot(snapshot):
-            raise IntegrityError("invalid Phase 1 snapshot")
-        return self.put_artifact(_json(dict(schema_version=SCHEMA_VERSION, record=_encode_record(record))), **metadata)
+        roots, _ = _record_types()
+        if type(record) not in (MatchRecord, Snapshot) + roots:
+            raise TypeError("supported W1 record required")
+        version = 1 if type(record) in (MatchRecord, Snapshot) else RECORD_SCHEMA_VERSION
+        encoded = _encode_record(record)
+        _decode_record(encoded, version)  # Validate the same explicit vocabulary on write.
+        _validate_snapshots(record)
+        return self.put_artifact(_json(dict(schema_version=version, record=encoded)), **metadata)
 
     def read_record(self, artifact_id, **access):
         result = self.read_artifact(artifact_id, **access)
@@ -455,19 +497,22 @@ class LocalEvidenceStore:
             return RecordRead(artifact_id, None, result.problem)
         try:
             value = json.loads(result.content)
-            _version(value.get("schema_version"))
+            if not isinstance(value, dict):
+                raise IntegrityError("invalid record envelope")
+            version = value.get("schema_version")
+            if type(version) is not int or version not in (1, RECORD_SCHEMA_VERSION):
+                raise SchemaVersionError("unsupported record schema: " + repr(version))
             if set(value) != {"schema_version", "record"}:
                 raise IntegrityError("invalid record envelope")
-            record = _decode_record(value["record"])
-            if not isinstance(record, (MatchRecord, Snapshot)):
+            record = _decode_record(value["record"], version)
+            roots = (MatchRecord, Snapshot) + (_record_types()[0] if version == RECORD_SCHEMA_VERSION else ())
+            if type(record) not in roots:
                 raise IntegrityError("unexpected record type")
-            snapshot = record.identity.snapshot if isinstance(record, MatchRecord) else record
-            if verify_snapshot(snapshot):
-                raise IntegrityError("invalid snapshot identity")
+            _validate_snapshots(record)
             return RecordRead(artifact_id, record, None)
         except SchemaVersionError:
             raise
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return RecordRead(artifact_id, None, "corrupt")
 
     def freeze(self, artifact_ids, *, actor, when, approval_ref, scope, obligations):
