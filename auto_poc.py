@@ -100,7 +100,12 @@ def _adjust_report(report: str, proved: List[str], disproved: List[str]) -> str:
     return "\n".join(adjusted)
 
 
-def validate_with_poc(report: str, code: str) -> str:
+def validate_with_poc(report: str, code: str, *, execution_context=None) -> str:
+    if execution_context is not None:
+        from w1.autopoc import AutoPoCExecutionContext
+        if not isinstance(execution_context, AutoPoCExecutionContext):
+            raise TypeError("AutoPoC requires an explicit AutoPoCExecutionContext")
+        return execution_context.verify(report, code)
     parsed = _parse_critical_findings(report)
     if not parsed:
         logger.info("auto_poc: no Critical findings to validate")
@@ -158,7 +163,11 @@ def validate_with_poc(report: str, code: str) -> str:
     return report
 
 
-def validate_with_poc_silent(report: str, code: str) -> str:
+def validate_with_poc_silent(report: str, code: str, *, execution_context=None) -> str:
+    # W1 failures must remain visible; the legacy exception fallback cannot
+    # release an unverified substantive report.
+    if execution_context is not None:
+        return validate_with_poc(report, code, execution_context=execution_context)
     try:
         return validate_with_poc(report, code)
     except Exception as e:

@@ -69,6 +69,12 @@ def dispatch_analysis(
         return findings_to_text(ext)
 
     if analysis_type == "autopoc":
+        if execution_context is not None:
+            from w1.autopoc import AutoPoCExecutionContext
+            if not isinstance(execution_context, AutoPoCExecutionContext):
+                raise TypeError("AutoPoC requires an explicit AutoPoCExecutionContext")
+            critique = execution_context.analyze_and_critique(code)
+            return validate_with_poc_silent(critique, code, execution_context=execution_context)
         initial = analyze_code(code)
         critique = self_critique(initial, code)
         return validate_with_poc_silent(critique, code)

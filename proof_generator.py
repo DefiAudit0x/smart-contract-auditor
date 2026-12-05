@@ -17,6 +17,66 @@ logger = logging.getLogger(__name__)
 PROOFS_DIR = os.path.join(os.path.dirname(__file__), "proofs")
 os.makedirs(PROOFS_DIR, exist_ok=True)
 
+
+def run_w1_command(workspace, image_id, argv, *, stage):
+    """Run only supplied tools in a local, offline container; retain all bytes.
+
+    No image build/pull, host execution, dependency resolution, deadline, retry,
+    or deletion. Containers (including their writable layers) remain available
+    for review. The actual Docker invocation is retained with the observation.
+    Missing tools must be reported by the selected tool/observer; Docker's
+    unavailable runtime/entrypoint statuses are reported as context blockage.
+    """
+    from uuid import uuid4
+    from w1.autopoc import CommandObservation, re_image_id
+
+    argv = tuple(argv)
+    command = ()
+    def observed(code=None, out=b'', err=b'', interrupted=False, unavailable=None):
+        return CommandObservation(stage, argv, code, out, err, interrupted, unavailable, command)
+
+    if (not re_image_id(image_id) or not argv or
+            any(not isinstance(a, str) or not a or '\0' in a for a in argv)):
+        return observed(unavailable='explicit immutable supplied image and command required')
+    root = Path(workspace).resolve() if workspace else None
+    if root is None or not root.is_dir():
+        return observed(unavailable='captured supplied workspace unavailable')
+    if not shutil.which('docker'):
+        return observed(unavailable='local Docker runtime unavailable; no host fallback')
+    # Explicit local socket prevents an ambient DOCKER_HOST/context from
+    # sending supplied source to a remote daemon. No host credentials or
+    # environment variables are forwarded into the execution container.
+    docker = ('docker', '--host', 'unix:///var/run/docker.sock')
+    name = 'w1-autopoc-' + uuid4().hex
+    command = docker + ('run', '--name', name, '--pull', 'never',
+        '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+        '--security-opt', 'no-new-privileges',
+        '--mount', 'type=bind,src=' + str(root) + ',dst=/workspace',
+        '--workdir', '/workspace', '--entrypoint', argv[0], image_id) + argv[1:]
+    try:
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return observed(err=str(exc).encode('utf-8'), unavailable='local isolated runtime unavailable')
+    interrupted = False
+    try:
+        out, err = proc.communicate()  # bytes, no timeout or output window
+    except (KeyboardInterrupt, subprocess.TimeoutExpired):
+        interrupted = True
+        # Stop execution before the caller captures the workspace. Keep the
+        # container and workspace; killing work is not evidence cleanup.
+        stopped = subprocess.run(docker + ('kill', name), capture_output=True)
+        if stopped.returncode != 0:
+            proc.terminate()
+        out, err = proc.communicate()
+        err += stopped.stdout + stopped.stderr
+    code = proc.returncode
+    unavailable = ('supplied image/runtime/command unavailable' if code in (125, 126, 127) else None)
+    # Signal termination and Docker's killed-container status cannot count as
+    # prescribed work completed, even if a partial test summary was printed.
+    interrupted = interrupted or code is None or code < 0 or code in (137, 143)
+    return observed(code, out, err, interrupted, unavailable)
+
 POC_PROMPT = """You are an expert in Foundry (Solidity testing framework).
 Write a complete Foundry test file (.t.sol) that PROVES the following vulnerability EXISTS.
 
@@ -113,7 +173,9 @@ def _clean_poc(raw: str) -> str:
     return raw.strip()
 
 
-def generate_poc(finding: Finding, full_code: str) -> Optional[str]:
+def generate_poc(finding: Finding, full_code: str, *, execution_context=None) -> Optional[str]:
+    if execution_context is not None:
+        return execution_context.generate(full_code)
     from agents import call_model_with_fallback
     prompt = POC_PROMPT.format(
         vulnerability=finding.agent_name,
@@ -263,13 +325,17 @@ def _build_poc_project(poc_path: str, victim_code: str) -> Path:
 
 
 def run_foundry_test(poc_path: str, project_dir: str = ".", use_docker: bool = True,
-                     victim_code: str = "") -> dict:
+                     victim_code: str = "", *, execution_context=None) -> dict:
     """Execute a PoC in an isolated temporary Foundry project.
 
     Returns {"status": PROVED|DISPROVED|INCONCLUSIVE, "passed": bool,
     "output": str, "error": str}. `passed` is kept for backward
     compatibility and is True only for PROVED.
     """
+    if execution_context is not None:
+        if poc_path != execution_context.workspace:
+            raise ValueError("W1 execution workspace differs from captured project")
+        return execution_context.execute()
     result = {"status": "INCONCLUSIVE", "passed": False, "output": "", "error": ""}
     if use_docker and not shutil.which("docker"):
         result["error"] = "Docker not found. Install Docker: https://docs.docker.com/get-docker/"
