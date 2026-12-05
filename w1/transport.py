@@ -101,6 +101,7 @@ class TransportObservation:
     retry_of: TransportAttempt | None = None
     cache_binding: CacheBinding | None = None
     expected_cache_binding: CacheBinding | None = None
+    cache_allowed: bool = True  # W1 orchestration disables legacy caches and writes.
 
     def emit(self, record):
         try:

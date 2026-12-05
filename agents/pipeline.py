@@ -320,7 +320,9 @@ def _mark_unverified(report: str, reason: str) -> str:
     ) + report
 
 
-def analyze_code(code: str, model_key: str = "") -> str:
+def analyze_code(code: str, model_key: str = "", execution_context=None) -> str:
+    if execution_context is not None:
+        return execution_context.analyze(code, model_key)
     code = truncate_code(code, model_key)
 
     rag_context = ""

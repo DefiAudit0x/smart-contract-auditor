@@ -126,6 +126,26 @@ def api_file():
     if "file" not in request.files:
         return jsonify({"error": "No file uploaded"}), 400
     f = request.files["file"]
+    # Explicit multipart boolean: w1_enabled=true enables the versioned W1
+    # service. Absent / false retains the exact legacy loader and response.
+    enabled = request.form.get("w1_enabled", "false")
+    if enabled not in ("true", "false"):
+        return jsonify({"error": "Field 'w1_enabled' must be true or false"}), 400
+    if enabled == "true":
+        service = app.config.get("W1_SERVICE")
+        if service is None:
+            return jsonify({"disposition": "WITHHELD", "envelope": None,
+                            "blockers": ["W1 service is not explicitly configured"]}), 503
+        # Capture original bytes before ANY loader, decoding or staging cleanup.
+        # W1 does not create an expiring staging copy of protected evidence.
+        original = f.read()
+        result = service.submit(original, f.filename,
+                                support_variant=request.form.get("w1_support_variant") or None)
+        # Preservation has completed (or delivery is held); no staging source
+        # is the sole surviving copy of a W1 submission.
+        if result.get("preserved") is True:
+            cleanup_old_uploads()
+        return jsonify(result)
     safe = secure_filename(f.filename) or "upload.sol"
     # Unique storage name: two concurrent uploads of "Token.sol" must never
     # race on the same path, and files are swept periodically so repeated
@@ -139,6 +159,77 @@ def api_file():
         return jsonify({"error": "Failed to read file"}), 400
     result = analyze_code(code)
     return jsonify({"result": result, "filename": f.filename})
+
+
+def _w1_continue(run_id, operation):
+    """Shared authenticated-principal adapter; no body-supplied actor identity.
+
+    W1_SERVICE explicitly maps this API-key principal to the evidence owner.
+    Deployment must configure protected storage, governance, concrete models and
+    any independently evidenced final-boundary observer; none is inferred here.
+    """
+    service = app.config.get("W1_SERVICE")
+    if service is None:
+        return jsonify({"disposition": "WITHHELD", "envelope": None,
+                        "blockers": ["W1 service is not explicitly configured"]}), 503
+    try:
+        if operation == "consent":
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                raise ValueError("explicit consent object required")
+            result = service.consent(run_id, data)
+        elif operation == "revise":
+            if "file" not in request.files:
+                return jsonify({"error": "No file uploaded"}), 400
+            f = request.files["file"]
+            result = service.revise(run_id, f.read(), f.filename,
+                                    support_variant=request.form.get("w1_support_variant") or None)
+        elif operation == "cancel":
+            result = service.cancel(run_id)
+        else:
+            # Retrying release rechecks evidence and reuses only the exact
+            # immutable disclosure/actor/subset consent. It never reruns models.
+            result = service.release(run_id)
+        return jsonify(result)
+    except KeyError:
+        # Missing confirmation fields are invalid input, not affirmative consent.
+        if operation == "consent" and isinstance(request.get_json(silent=True), dict):
+            needed = {"disclosure_id", "dimension", "action", "confirmation_ref"}
+            if not needed <= request.get_json(silent=True).keys():
+                return jsonify({"error": "All explicit consent fields are required"}), 400
+        return jsonify({"error": "Unknown W1 run"}), 404
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid W1 continuation or disclosure binding"}), 400
+    except Exception:
+        logger.exception("W1 continuation failed")
+        return jsonify({"disposition": "WITHHELD", "envelope": None,
+                        "blockers": ["W1 evidence unavailable or preservation failed"]}), 503
+
+
+@app.route("/v1/w1/runs/<run_id>/consent", methods=["POST"])
+@require_auth
+def api_w1_consent(run_id):
+    """Confirm one explicit dimension/action of the exact immutable Disclosure."""
+    return _w1_continue(run_id, "consent")
+
+
+@app.route("/v1/w1/runs/<run_id>/revise", methods=["POST"])
+@require_auth
+def api_w1_revise(run_id):
+    """Multipart file revision: new run and snapshot, with only a parent link."""
+    return _w1_continue(run_id, "revise")
+
+
+@app.route("/v1/w1/runs/<run_id>/cancel", methods=["POST"])
+@require_auth
+def api_w1_cancel(run_id):
+    return _w1_continue(run_id, "cancel")
+
+
+@app.route("/v1/w1/runs/<run_id>/release", methods=["POST"])
+@require_auth
+def api_w1_release(run_id):
+    return _w1_continue(run_id, "release")
 
 
 @app.route("/v1/contract/<chain>/<address>", methods=["GET"])

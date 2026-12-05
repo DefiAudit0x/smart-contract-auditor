@@ -37,7 +37,16 @@ class Disclosure(Immutable):
 
     @property
     def source_limited(self):
-        return bool(self.omissions or self.source_limitations or self.subset != self.original_scope)
+        # Coverage, not selection identity: _subset always builds a new
+        # Selection ("attributable-subset") for the observed subset, so full
+        # Selection equality would label every disclosed subset as partial
+        # even when it covers exactly the declared scope. PARTIAL SOURCE
+        # COVERAGE requires identified omissions / narrower coverage
+        # (contract §8 / Appendix A: "known subset with identified
+        # omissions"); an unknown subset is INCONCLUSIVE, not partial.
+        return bool(self.omissions or self.source_limitations or
+                    (self.subset is not None and
+                     self.subset.regions != self.original_scope.regions))
 
     @property
     def profile_limited(self):

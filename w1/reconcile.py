@@ -59,7 +59,9 @@ def validate_record_structure(record):
     if len({o.obligation_id for o in obligations}) != len(obligations):
         b.append(_block("duplicate-obligation", "obligation identities must be unique"))
     for o in obligations:
-        if o.required and (o.region is None or o.availability is None or o.used is None):
+        deferred = (o.kind == Kind.UPSTREAM and o.role == "entire-producing-stage-result" and
+                    o.region is None and o.upstream_stage is not None)
+        if o.required and not deferred and (o.region is None or o.availability is None or o.used is None):
             b.append(_block("unknown-obligation", "required region/availability/use is unknown", o.obligation_id))
         if o.required and o.kind == Kind.UPSTREAM and o.upstream_stage is None:
             b.append(_block("unknown-upstream", "upstream result needs producing stage identity", o.obligation_id))
@@ -272,6 +274,17 @@ def reconcile_required_obligations(record, evidence):
     for o in obligations or ():
         if not o.required:
             continue
+        if (o.kind == Kind.UPSTREAM and o.role == "entire-producing-stage-result" and o.region is None):
+            # Resolve only the fixed producing stage's unique completed result.
+            # Its ENTIRE immutable content remains required, never a prefix.
+            from dataclasses import replace
+            producers = tuple(c for c in evidence.completions or () if
+                              c.stage == o.upstream_stage and c.run_id == record.identity.run_id and
+                              c.state == CompletionState.COMPLETE and c.evidence_ref and c.result_ref in artifacts)
+            if len(producers) == 1:
+                result = artifacts[producers[0].result_ref]
+                o = replace(o, region=Region(result.artifact_id, 0, len(result.text)),
+                            availability="available", used=True)
         if o.kind in (Kind.RELATIONSHIP, Kind.SUMMARY):
             b.append(_block("unsupported-role-proof", "text presence cannot establish relationship/summary sufficiency", o.obligation_id))
             continue
