@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>W1 {{ source }}</title></head>
+<body>
+<h1>W1 {{ source }}</h1>
+<p>Inventory is distinct from analysis. No route acceptance or operational approval is claimed.</p>
+<form method="POST" enctype="multipart/form-data" data-w1-form>
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+{% for field in fields %}<label>{{ field }}<input name="{{ field }}"></label>{% endfor %}
+{% if source == 'Project ZIP' %}<input type="file" name="zipfile" accept=".zip">{% endif %}
+{% include '_w1_selection.html' %}
+<button type="submit">Submit confirmed selection</button>
+</form>
+{% if result %}<h2>{{ result.disposition or 'Per-file dispositions' }}</h2><pre id="w1-result">{{ result|tojson(indent=2) }}</pre>{% endif %}
+<script src="{{ url_for('static', filename='js/main.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/api.js') }}" defer></script>
+</body></html>

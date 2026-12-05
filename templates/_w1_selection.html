@@ -1,0 +1,12 @@
+<fieldset class="w1-selection" style="padding:1rem;margin:1rem 0;max-height:45vh;overflow:auto;flex-shrink:0">
+  <legend>W1 inventory and explicit selection</legend>
+  <input type="hidden" name="w1_enabled" value="true">
+  <input type="hidden" name="w1_inventory_identity" value="">
+  <p>No files are selected by default. Preview the inventory, then type the paths and confirmation reference. Selection confirmation does not establish coverage or approve a limited profile.</p>
+  <label>Selected paths (JSON array)<textarea name="w1_selection" rows="3">[]</textarea></label>
+  <label>Exclusions with reasons (JSON object)<textarea name="w1_exclusions" rows="3">{}</textarea></label>
+  <label>Explicit confirmation reference<input name="w1_confirmation_ref" autocomplete="off" value=""></label>
+  <button type="button" class="w1-preview">Preview inventory and selection</button>
+  <pre class="w1-inventory" aria-live="polite">Inventory not yet enumerated. Shortfalls unknown. Preview before submitting.</pre>
+  <pre class="w1-disclosure" aria-live="polite"></pre>
+</fieldset>

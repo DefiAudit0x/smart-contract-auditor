@@ -18,6 +18,7 @@ function escapeHtml(str) {
 const el = {};
 
 document.addEventListener('DOMContentLoaded', function () {
+  if (!document.getElementById('codeEditor')) return;
   const ids = [
     'resultsBody','resultsTitle','resultsActions','analyzeBtn','fileInput','browseBtn','fileInfo',
     'analysisType','themeToggle','historyBtn','historyPanel','historyClose','historyList',
@@ -389,3 +390,89 @@ function selectFile(idx) {
   el.fileName.value = multiFiles[idx].name;
   renderFileList();
 }
+
+// Selection preview is available only on explicitly opted-in pages.
+function w1Options(surface, confirmed) {
+  var selection = JSON.parse(surface.querySelector('[name=w1_selection]').value);
+  var exclusions = JSON.parse(surface.querySelector('[name=w1_exclusions]').value);
+  var ref = surface.querySelector('[name=w1_confirmation_ref]').value.trim();
+  if (confirmed && (!ref || !surface.dataset.preview)) throw new Error('Preview the inventory and type an explicit confirmation reference first.');
+  return {w1_enabled: true, w1_selection: selection, w1_exclusions: exclusions,
+    w1_confirmation_ref: ref, w1_inventory_identity: surface.querySelector('[name=w1_inventory_identity]').value};
+}
+
+function showW1(data, surface) {
+  if (!surface) return;
+  surface.querySelector('.w1-disclosure').textContent = JSON.stringify(data, null, 2);
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('.w1-selection').forEach(function (surface) {
+    surface.querySelector('.w1-preview').addEventListener('click', async function () {
+      try {
+        var options = w1Options(surface, false);
+        options.w1_preview = true;
+        var form = surface.closest('form');
+        var endpoint, body, headers = {};
+        if (form) {
+          endpoint = location.pathname;
+          body = new FormData(form);
+          Object.keys(options).forEach(function (key) { body.set(key, typeof options[key] === 'object' ? JSON.stringify(options[key]) : String(options[key])); });
+          // Existing /batch safely enumerates with an empty unconfirmed selection.
+          if (endpoint === '/batch' || endpoint === '/explorer') {
+            body.set('w1_selection', '[]'); body.set('w1_confirmation_ref', '');
+          }
+        } else {
+          var tab = getActiveTab();
+          if (tab === 'github') {
+            endpoint = '/api/analyze_github';
+            body = JSON.stringify(Object.assign({url: el.githubUrl.value.trim()}, options));
+            headers = analysisHeaders({'Content-Type': 'application/json'});
+          } else if (tab === 'project') {
+            endpoint = '/api/analyze/project'; body = new FormData();
+            body.set('project', el.projectInput.files[0]);
+            Object.keys(options).forEach(function (key) { body.set(key, typeof options[key] === 'object' ? JSON.stringify(options[key]) : String(options[key])); });
+            headers = analysisHeaders();
+          } else throw new Error('W1 collection integration is available for GitHub and project ZIP only.');
+        }
+        var response = await fetch(endpoint, {method: 'POST', body: body, headers: headers});
+        var contentType = response.headers.get('Content-Type') || '';
+        if (contentType.indexOf('application/json') < 0) {
+          // Web pages return escaped JSON inside a dedicated result element.
+          var page = new DOMParser().parseFromString(await response.text(), 'text/html');
+          var node = page.getElementById('w1-result');
+          if (!node) throw new Error('Inventory unavailable');
+          var data = JSON.parse(node.textContent);
+        } else var data = await response.json();
+        if (!data.inventory) throw new Error((data.blockers || ['Inventory unavailable']).join('; '));
+        surface.querySelector('.w1-inventory').textContent = JSON.stringify({inventory: data.inventory,
+          selection: options.w1_selection, exclusions: options.w1_exclusions,
+          shortfalls: data.inventory.shortfalls, record: data.selection}, null, 2);
+        surface.querySelector('[name=w1_inventory_identity]').value = data.inventory_identity || '';
+        surface.querySelector('[name=w1_confirmation_ref]').value = '';
+        surface.dataset.preview = 'true';
+      } catch (error) { surface.querySelector('.w1-inventory').textContent = error.message; }
+    });
+    var form = surface.closest('form');
+    if (form) form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      try {
+        w1Options(surface, true);
+        var response = await fetch(location.pathname, {method: 'POST', body: new FormData(form)});
+        var text = await response.text();
+        if ((response.headers.get('Content-Type') || '').indexOf('application/json') >= 0) showW1(JSON.parse(text), surface);
+        else {
+          var page = new DOMParser().parseFromString(text, 'text/html');
+          var result = page.getElementById('w1-result');
+          surface.querySelector('.w1-disclosure').textContent = result ? result.textContent : 'W1 result unavailable';
+        }
+      } catch (error) { surface.querySelector('.w1-disclosure').textContent = error.message; }
+      finally { var loading = document.getElementById('loading'); if (loading) loading.classList.add('hidden'); }
+    });
+    // Edits refresh the visible selection/exclusion disclosure before submission.
+    surface.addEventListener('input', function () {
+      surface.querySelector('.w1-disclosure').textContent = 'Selection: ' + surface.querySelector('[name=w1_selection]').value
+        + '\nExclusions with reasons: ' + surface.querySelector('[name=w1_exclusions]').value;
+    });
+  });
+});
