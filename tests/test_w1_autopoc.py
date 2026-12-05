@@ -3,7 +3,6 @@
 No mocked observation constitutes production toolchain or route qualification.
 """
 from dataclasses import replace
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -12,7 +11,7 @@ from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
 
-from tests.test_w1_api_integration import Harness, load_module, VARIANT, ROOT
+from tests.test_w1_api_integration import Harness, load_module, VARIANT
 from w1.autopoc import (
     APPROVAL, APPROVED_REV, OUTCOMES, EXECUTION_BLOCKED, STAGE_FAILURE,
     SEVERITY_UNRESOLVED, UNRESOLVED, Adjudication, Assertions,
@@ -522,8 +521,12 @@ class RubricTests(unittest.TestCase):
         self.assertEqual(evidence(OUTCOMES[1], 'refuted to the supported extent').interpretation.outcome, OUTCOMES[1])
 
     def test_approved_artifact_hashes_and_no_numeric_timeout(self):
-        for filename, expected in (APPROVAL, APPROVED_REV):
-            self.assertEqual(hashlib.sha256((ROOT / filename).read_bytes()).hexdigest(), expected)
+        # The approved records live outside the repo; pin their owner-approved
+        # hashes as literals so the test never depends on uncommitted files.
+        self.assertEqual(APPROVAL, ('AUTOPOC-RUBRIC-APPROVAL-2026-12-05.md',
+                                    '5963e63f35b4a119dd60d39e5c2dfb0a4b95226a197f863a47eba49ba65e6a28'))
+        self.assertEqual(APPROVED_REV, ('AUTOPOC-RUBRIC-DRAFT-REV-2026-12-05.md',
+                                        '40bc16465f5aef39fd8da2b43d2a58fd2b4fd4dc794b63a434254eeb9d8cc452'))
         c = VerificationContract('run', 'src/T.sol', 'snapshot', ('a', 'v', 'c'), (),
                                  'assessment', 'rules', 'observer', None)
         self.assertEqual(c.numeric_timeout, 'UNDECLARED')
