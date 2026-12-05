@@ -123,7 +123,7 @@ def _call_ollama(model_name: str, prompt: str, timeout: int = 0, *, observation=
     prompt = _validate_text_input(prompt)
     if not prompt:
         return "ERROR: Image files are not supported. Please upload smart contract source code."
-    cached = _cache_get(f"ollama:{model_name}", prompt)
+    cached = _cache_get(f"ollama:{model_name}", prompt) if observation is None or observation.cache_allowed else None
     if cached is not None:
         if observation is not None:
             payload = ({"model": model_name, "messages": [{"role": "user", "content": prompt}],
@@ -170,7 +170,8 @@ def _call_ollama(model_name: str, prompt: str, timeout: int = 0, *, observation=
                     result = data.get("response", "")
                 if observed is not None:
                     observed.response(result)
-                _cache_set(f"ollama:{model_name}", prompt, result)
+                if observation is None or observation.cache_allowed:
+                    _cache_set(f"ollama:{model_name}", prompt, result)
                 return result
         except (requests.ConnectionError, requests.Timeout) as e:
             backoff = INITIAL_BACKOFF * (2 ** (attempt - 1))
@@ -356,7 +357,7 @@ def call_model(model_id: str, prompt: str, timeout: int = 0, *, observation=None
     prompt = _validate_text_input(prompt)
     if not prompt:
         return "ERROR: Image files are not supported. Please upload smart contract source code."
-    cached = _cache_get(model_id, prompt)
+    cached = _cache_get(model_id, prompt) if observation is None or observation.cache_allowed else None
     if cached is not None:
         if observation is not None:
             payload = {"model": model_id, "messages": [{"role": "user", "content": prompt}], "temperature": TEMPERATURE}
@@ -397,7 +398,8 @@ def call_model(model_id: str, prompt: str, timeout: int = 0, *, observation=None
                 result = resp.json()["choices"][0]["message"]["content"]
                 if observed is not None:
                     observed.response(result)
-                _cache_set(model_id, prompt, result)
+                if observation is None or observation.cache_allowed:
+                    _cache_set(model_id, prompt, result)
                 return result
         except requests.HTTPError as e:
             if e.response.status_code in (502, 503, 504):
@@ -483,7 +485,7 @@ async def async_call_model(model_id: str, prompt: str, timeout: int = 0, *, obse
     import aiohttp
     if API_PROVIDER == "ollama":
         raise NotImplementedError("Async not supported for Ollama")
-    cached = _cache_get(model_id, prompt)
+    cached = _cache_get(model_id, prompt) if observation is None or observation.cache_allowed else None
     if cached is not None:
         if observation is not None:
             payload = {"model": model_id, "messages": [{"role": "user", "content": prompt}], "temperature": TEMPERATURE}
@@ -522,7 +524,8 @@ async def async_call_model(model_id: str, prompt: str, timeout: int = 0, *, obse
                         result = data["choices"][0]["message"]["content"]
                         if observed is not None:
                             observed.response(result)
-                        _cache_set(model_id, prompt, result)
+                        if observation is None or observation.cache_allowed:
+                            _cache_set(model_id, prompt, result)
                         return result
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             backoff = INITIAL_BACKOFF * (2 ** (attempt - 1))
@@ -543,10 +546,21 @@ def _call_groq(prompt: str, *, observation=None) -> str:
 
         class ObservedClient(httpx.Client):
             def send(self, request, *args, **kwargs):
-                with series.attempt(request.content.decode("utf-8"), GROQ_MODEL) as observed:
+                # Never alter transport for an unsupported body or consume an
+                # SDK streaming response merely to observe it. The W1 caller
+                # detects absent/incomplete evidence and holds delivery.
+                try:
+                    content = request.content.decode("utf-8", errors="strict")
+                except (UnicodeError, httpx.RequestNotRead):
+                    return super().send(request, *args, **kwargs)
+                with series.attempt(content, GROQ_MODEL) as observed:
                     response = super().send(request, *args, **kwargs)
                     observed.received(response)
-                    observed.response(response.read())
+                    if not kwargs.get("stream", False) and getattr(response, "is_stream_consumed", False):
+                        try:
+                            observed.response(response.json()["choices"][0]["message"]["content"])
+                        except (ValueError, KeyError, IndexError, TypeError):
+                            observed.response(response.content)
                     return response
 
         client_options["http_client"] = ObservedClient()

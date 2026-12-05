@@ -13,7 +13,7 @@ except ImportError:
     pass
 
 
-def validate_report(report: str, code: str, language: str = "english") -> str:
+def validate_report(report: str, code: str, language: str = "english", execution_context=None) -> str:
     """Second-pass validator: aggressively removes false positives from the report."""
     prompt = f"""You are a strict validator. Your ONLY job is to REMOVE false positives from the audit report below.
 
@@ -56,6 +56,8 @@ def validate_report(report: str, code: str, language: str = "english") -> str:
 
 ### Fixed Code (if any genuine findings remained)
 """
+    if execution_context is not None:
+        return execution_context.validate(prompt, report, code)
     try:
         return call_model_with_fallback(prompt)
     except Exception as e:
