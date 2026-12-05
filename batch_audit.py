@@ -45,8 +45,10 @@ def audit_single(item: dict) -> dict:
         return {"file": item["name"], "status": "error", "reason": str(e)}
 
 
-def batch_audit(root_dir: str, max_workers: int = 4) -> dict:
+def batch_audit(root_dir: str, max_workers: int = 4, execution_context=None) -> dict:
     """Audit all contracts in a directory in parallel."""
+    if execution_context is not None:
+        return execution_context.execute(root_dir)
     contracts = find_contracts(root_dir)
     if not contracts:
         return {"total": 0, "results": [], "message": "No contracts found"}

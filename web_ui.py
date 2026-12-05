@@ -470,6 +470,38 @@ def explorer():
 @app.route('/batch', methods=['GET', 'POST'])
 @requires_auth
 def batch_page():
+    # Only the opt-in POST branch uses JSON presentation; legacy templates and
+    # all authentication/CSRF decorators remain in place.
+    if request.method == 'POST':
+        from w1.adapters.batch_service import BatchExecutionContext, archive, enabled, withheld
+        try:
+            w1 = enabled(request.form.get('w1_enabled', 'false'))
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        if w1:
+            service = app.config.get('W1_SERVICE')
+            if service is None:
+                return jsonify(withheld('W1 service is not explicitly configured')), 503
+            options = request.form.to_dict()
+            path = request.form.get('path', '').strip()
+            try:
+                if path:
+                    allowed = os.environ.get('BATCH_INPUT_ROOT', '').strip()
+                    if not allowed:
+                        return jsonify(withheld('Local batch paths are disabled; upload a ZIP archive instead')), 400
+                    root = os.path.realpath(path)
+                    allowed = os.path.realpath(allowed)
+                    if not os.path.isdir(root) or os.path.commonpath((allowed, root)) != allowed:
+                        return jsonify(withheld('Batch path is outside the configured input root')), 400
+                    return jsonify(batch_audit(root, execution_context=BatchExecutionContext(
+                        service, 'K10', json.dumps(options))))
+                if 'zipfile' in request.files and request.files['zipfile'].filename:
+                    return jsonify(archive(service, request.files['zipfile'].read(), options))
+                return jsonify(withheld('Invalid path or no file uploaded')), 400
+            except (TypeError, ValueError) as exc:
+                return jsonify(withheld(str(exc))), 400
+            except Exception:
+                return jsonify(withheld('Batch evidence unavailable or preservation failed')), 503
     result = None
     if request.method == 'POST':
         path = request.form.get('path', '').strip()
