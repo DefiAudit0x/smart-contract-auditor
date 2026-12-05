@@ -452,17 +452,42 @@ def dashboard():
 @app.route('/explorer', methods=['GET', 'POST'])
 @requires_auth
 def explorer():
+    from w1_ui import opt_in
+    from w1.adapters.batch_service import explorer as w1_explorer, withheld
+    try:
+        w1 = opt_in(request.form if request.method == 'POST' else request.args)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    if w1 and request.method == 'POST' and app.config.get('W1_SERVICE') is None:
+        return jsonify(withheld('W1 service is not explicitly configured')), 503
     result = None
     if request.method == 'POST':
         address = request.form.get('address', '').strip()
         chain = request.form.get('chain', 'ethereum').strip()
         api_key = request.form.get('api_key', '').strip()
         if address:
-            data = load_from_explorer(address, chain, api_key)
-            if data:
-                result = data
+            if w1:
+                try:
+                    data = load_from_explorer(address, chain, api_key)
+                except Exception:
+                    data = None
             else:
-                result = {"error": f"Failed to fetch contract {address} from {chain}"}
+                data = load_from_explorer(address, chain, api_key)
+            if data:
+                if w1:
+                    try:
+                        result = w1_explorer(app.config['W1_SERVICE'], chain, address, data, request.form.to_dict())
+                    except Exception:
+                        result = withheld('Explorer evidence unavailable or preservation failed')
+                else:
+                    result = data
+            else:
+                if w1:
+                    result = withheld('Explorer loader could not establish an original source package')
+                else:
+                    result = {"error": f"Failed to fetch contract {address} from {chain}"}
+    if w1:
+        return render_template('w1_collection.html', result=result, source='Explorer', fields=('address', 'chain', 'api_key'))
     return render_template('explorer.html', result=result,
                            chains=list_supported_chains())
 
@@ -605,6 +630,39 @@ def inhgraph_page():
 @requires_auth
 def project_page():
     from _shared import _handle_zip_upload
+    from w1_ui import opt_in, archive_intake
+    from w1.adapters.batch_service import withheld
+    try:
+        w1 = opt_in(request.form if request.method == 'POST' else request.args)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    if w1:
+        result = None
+        if request.method == 'POST':
+            service = app.config.get('W1_SERVICE')
+            if service is None:
+                return jsonify(withheld('W1 service is not explicitly configured')), 503
+            upload = request.files.get('zipfile')
+            if upload is None or not upload.filename:
+                result = withheld('W1 project intake requires a ZIP upload; local project paths remain legacy-only')
+            else:
+                try:
+                    intake = archive_intake(service, upload.read(), request.form.to_dict())
+                    upload.seek(0)
+                    if request.form.get('w1_preview') == 'true':
+                        result = intake.view()
+                    elif intake.blockers:
+                        result = intake.finish(service, '')
+                    else:
+                        # Preserve the legacy project detector result, without a Standard claim.
+                        legacy = _handle_zip_upload(upload)
+                        if isinstance(legacy, dict) and legacy.get('error'):
+                            result = dict(intake.view(), **withheld(legacy['error']))
+                        else:
+                            result = intake.finish(service, json.dumps(legacy, sort_keys=True))
+                except Exception:
+                    result = withheld('Project evidence unavailable or preservation failed')
+        return render_template('w1_collection.html', result=result, source='Project ZIP', fields=())
     result = None
     if request.method == 'POST':
         path = request.form.get('path', '').strip()

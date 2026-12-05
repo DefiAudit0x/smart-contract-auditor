@@ -373,6 +373,19 @@ def api_analyze_chain():
 @rate_limit(5)
 @require_api_key
 def api_analyze_github():
+    from flask import current_app
+    from w1_ui import opt_in, github_intake
+    from w1.adapters.batch_service import withheld
+    options = request.get_json(silent=True)
+    options = options if isinstance(options, dict) else {}
+    try:
+        w1 = opt_in(options)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    service = current_app.config.get('W1_SERVICE') if w1 else None
+    if w1 and service is None:
+        return jsonify(withheld('W1 service is not explicitly configured')), 503
+    intake = None
     from github_loader import download_contracts
     data = request.get_json()
     if not data or 'url' not in data:
@@ -383,7 +396,14 @@ def api_analyze_github():
         return jsonify({"error": "Invalid analysis_type"}), 400
     reservation = None
     try:
-        contracts = download_contracts(url, GITHUB_TOKEN if GITHUB_TOKEN else None)
+        if w1:
+            intake, contracts = github_intake(service, url, GITHUB_TOKEN, 'K06', options)
+            if options.get('w1_preview') in (True, 'true'):
+                return jsonify(intake.view())
+            if intake.blockers:
+                return jsonify(intake.finish(service, ''))
+        else:
+            contracts = download_contracts(url, GITHUB_TOKEN if GITHUB_TOKEN else None)
         if not contracts:
             return jsonify({"error": "No Solidity files found in the repository"}), 404
         reservation, quota_error = _reserve_code_audit_usage()
@@ -392,19 +412,39 @@ def api_analyze_github():
         combined_code = "\n\n// ====== " + "=" * 40 + "\n\n".join(
             f"// File: {c['name']}\n{c['code'][:2000]}" for c in contracts[:10]
         )[:5000]
+        if w1:
+            intake.prepare(service, combined_code)
         report = dispatch_analysis(combined_code, analysis_type)
+        if w1:
+            record = intake.finish(service, report)
+            if record['disposition'] == 'WITHHELD':
+                _release_code_audit_usage(reservation)
+                return jsonify(record)
+            report = record['report']
         ts = int(time.time())
         label = url.rstrip('/').split('/')[-1] or "github"
         fn_txt = f"github_{label}_{ts}.txt"
         fn_html = f"github_{label}_{ts}.html"
+        if w1:
+            fn_txt = 'W1_UNMAPPED_' + fn_txt
+            fn_html = 'W1_UNMAPPED_' + fn_html
         save_report_txt(fn_txt, report)
         _save_html_report(fn_html, report, label, analysis_type)
         _complete_code_audit_usage(reservation)
-        return jsonify({"report": report, "filename": fn_txt, "filename_html": fn_html})
+        response = {"report": report, "filename": fn_txt, "filename_html": fn_html}
+        if w1:
+            response.update(record)
+        return jsonify(response)
     except ImportError:
+        if w1:
+            _release_code_audit_usage(reservation)
+            return jsonify(withheld('GitHub intake unavailable')), 503
         _release_code_audit_usage(reservation)
         return jsonify({"error": "PyGithub not installed. Run: pip install PyGithub"}), 500
     except Exception as e:
+        if w1:
+            _release_code_audit_usage(reservation)
+            return jsonify(withheld('GitHub evidence unavailable or preservation failed')), 503
         _release_code_audit_usage(reservation)
         logger.exception("GitHub analysis failed")
         return jsonify({"error": "An internal error occurred"}), 500
@@ -414,6 +454,19 @@ def api_analyze_github():
 @rate_limit(5)
 @require_api_key
 def api_github_stream():
+    from flask import current_app
+    from w1_ui import opt_in, github_intake, guarded_stream
+    from w1.adapters.batch_service import withheld
+    options = request.get_json(silent=True)
+    options = options if isinstance(options, dict) else {}
+    try:
+        w1 = opt_in(options)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    service = current_app.config.get('W1_SERVICE') if w1 else None
+    if w1 and service is None:
+        return jsonify(withheld('W1 service is not explicitly configured')), 503
+    intake = None
     from github_loader import extract_repo_info
     data = request.get_json()
     if not data or 'url' not in data:
@@ -423,6 +476,16 @@ def api_github_stream():
     if quota_error:
         return quota_error
 
+    if w1:
+        try:
+            intake, w1_contracts = github_intake(service, url, GITHUB_TOKEN, 'K07', options)
+            if options.get('w1_preview') in (True, 'true') or intake.blockers:
+                _release_code_audit_usage(reservation)
+                return jsonify(intake.view() if options.get('w1_preview') in (True, 'true') else intake.finish(service, ''))
+        except Exception:
+            _release_code_audit_usage(reservation)
+            return jsonify(withheld('GitHub evidence unavailable or preservation failed')), 503
+
     def gen():
         from github_loader import get_all_sol_files
         username, repo_name = extract_repo_info(url)
@@ -431,7 +494,7 @@ def api_github_stream():
             return
 
         yield 'data: {}\n\n'.format(json.dumps({'type': 'progress', 'step': 'github', 'text': f'Connecting to {username}/{repo_name}, scanning files...'}))
-        contracts = get_all_sol_files(username, repo_name, GITHUB_TOKEN)
+        contracts = w1_contracts if w1 else get_all_sol_files(username, repo_name, GITHUB_TOKEN)
         if not contracts:
             yield 'data: {}\n\n'.format(json.dumps({'type': 'error', 'message': 'No Solidity files found in the repository'}))
             return
@@ -441,6 +504,8 @@ def api_github_stream():
             f"// File: {c['name']}\n{c['code'][:2000]}" for c in contracts
         )[:5000]
 
+        if w1:
+            intake.prepare(service, combined)
         from agents.llm_client import _stream_ollama, _stream_openrouter
         from agents.prompts import SYSTEM_PROMPT
         from config import API_PROVIDER, ACTIVE_MODEL, FREE_MODELS, OLLAMA_MODEL
@@ -460,7 +525,8 @@ def api_github_stream():
                     edata = json.loads(event[6:])
                     if 'token' in edata:
                         full += edata['token']
-                        yield 'data: {}\n\n'.format(json.dumps({'type': 'token', 'text': edata['token']}))
+                        if not w1:
+                            yield 'data: {}\n\n'.format(json.dumps({'type': 'token', 'text': edata['token']}))
                         continue
                     elif 'error' in edata:
                         yield 'data: {}\n\n'.format(json.dumps({'type': 'error', 'message': edata['error']}))
@@ -468,13 +534,18 @@ def api_github_stream():
                 except json.JSONDecodeError:
                     logger.warning(f"SSE stream: JSON decode error in event: {event[:200]}")
                     continue
-            yield event
+            if not w1:
+                yield event
         if not full or len(full.strip()) < 20:
             yield 'data: {}\n\n'.format(json.dumps({'type': 'error', 'message': 'The AI model returned an empty response. Please try again.'}))
             return
-        yield 'data: {}\n\n'.format(json.dumps({'type': 'final', 'report': full}))
+        if w1:
+            record = intake.finish(service, full)
+            yield 'data: {}\n\n'.format(json.dumps(dict(record, type='final' if 'report' in record else 'withheld')))
+        else:
+            yield 'data: {}\n\n'.format(json.dumps({'type': 'final', 'report': full}))
 
-    return Response(stream_with_context(_track_code_audit_stream(gen(), reservation)), mimetype='text/event-stream', headers={
+    return Response(stream_with_context(_track_code_audit_stream(guarded_stream(gen()) if w1 else gen(), reservation)), mimetype='text/event-stream', headers={
         'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache',
     })
 
@@ -488,7 +559,8 @@ def api_history_list():
         items = get_history(user_id=uid)
     else:
         items = get_history(code=code)
-    return jsonify({"items": items})
+    from w1_ui import history_record
+    return jsonify({"items": [history_record(item) for item in items]})
 
 
 @api_bp.route('/history/<int:history_id>', methods=['GET'])
@@ -502,7 +574,8 @@ def api_history_detail(history_id):
         item = get_history_item(history_id, code=code)
     if not item:
         return jsonify({"error": "Not found"}), 404
-    return jsonify(item)
+    from w1_ui import history_record
+    return jsonify(history_record(item))
 
 
 @api_bp.route('/history', methods=['POST'])
@@ -514,6 +587,22 @@ def api_history_save():
     code = session.get('access_code', '')
     title = data.get('title', 'Audit ' + time.strftime('%Y-%m-%d %H:%M'))
     report = data['report']
+    from w1_ui import MARKER, history_record, report_text
+    metadata = data.get('w1')
+    if metadata is None and isinstance(report, str) and report.startswith(MARKER):
+        metadata = history_record({'full_report': report}).get('w1')
+    if metadata is not None:
+        if not isinstance(metadata, dict) or metadata.get('disposition') not in ('WITHHELD', 'LIMITED ANALYSIS', 'UNMAPPED', 'RELEASED'):
+            return jsonify({'error': 'Invalid W1 history disposition'}), 400
+        disposition = metadata['disposition']
+        parent = metadata.get('parent_id') or metadata.get('run_id')
+        if not isinstance(parent, str) or not parent.strip():
+            return jsonify({'error': 'W1 parent record reference is required'}), 400
+        if disposition == 'WITHHELD':
+            report = report_text('Substantive findings withheld.', metadata)
+        elif not report.startswith(MARKER):
+            report = report_text(report, metadata)
+        title = '[W1 ' + disposition.replace(' ', '_') + ' ' + parent + ']'
     snippet = report[:500]
     uid = current_user.id if current_user.is_authenticated else None
     save_history(code, title, snippet, report, data.get('severity_counts', ''), user_id=uid)
@@ -611,6 +700,18 @@ def api_knowledge_ingest():
 @rate_limit(5)
 @require_api_key
 def api_analyze_project():
+    from flask import current_app
+    from w1_ui import opt_in, archive_intake, guarded_stream
+    from w1.adapters.batch_service import withheld
+    options = request.form.to_dict()
+    try:
+        w1 = opt_in(options)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    service = current_app.config.get('W1_SERVICE') if w1 else None
+    if w1 and service is None:
+        return jsonify(withheld('W1 service is not explicitly configured')), 503
+    intake = None
     ensure_report_dir()
     # Cheap shape check only: presence + filename. No ZIP validation,
     # extraction, or project parsing happens before the quota check.
@@ -631,13 +732,24 @@ def api_analyze_project():
     entry_contract = request.form.get('entry_contract', '')
     tmp = None
     try:
+        if w1:
+            original = f.read()
+            f.seek(0)
+            intake = archive_intake(service, original, options)
+            if options.get('w1_preview') == 'true' or intake.blockers:
+                _release_code_audit_usage(reservation)
+                return jsonify(intake.view() if options.get('w1_preview') == 'true' else intake.finish(service, ''))
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix='.zip')
         f.save(tmp.name)
         tmp.close()
         sol_files = []
         with zipfile.ZipFile(tmp.name, 'r') as zf:
             try:
-                members = validate_zip_infos(zf)
+                if w1:
+                    chosen = {i.entry_id for i in intake.selection.selected}
+                    members = [(info, info.filename) for index, info in enumerate(zf.infolist()) if 'zip:' + str(index) in chosen]
+                else:
+                    members = validate_zip_infos(zf)
             except ValueError as exc:
                 _release_code_audit_usage(reservation)
                 return jsonify({"error": f"Unsafe ZIP archive: {exc}"}), 400
@@ -659,6 +771,8 @@ def api_analyze_project():
                 lib_code += "\n\n// File: {}\n{}".format(path, code[:1500])
         combined = entry_code + lib_code
         combined = combined[:8000]
+        if w1:
+            intake.prepare(service, combined)
 
         def generate():
             from agents.llm_client import _stream_ollama, _stream_openrouter
@@ -679,7 +793,8 @@ def api_analyze_project():
                         edata = json.loads(event[6:])
                         if 'token' in edata:
                             full += edata['token']
-                            yield 'data: {}\n\n'.format(json.dumps({'type': 'token', 'text': edata['token']}))
+                            if not w1:
+                                yield 'data: {}\n\n'.format(json.dumps({'type': 'token', 'text': edata['token']}))
                             continue
                         elif 'error' in edata:
                             yield 'data: {}\n\n'.format(json.dumps({'type': 'error', 'message': edata['error']}))
@@ -687,13 +802,18 @@ def api_analyze_project():
                     except json.JSONDecodeError:
                         logger.warning(f"SSE stream: JSON decode error in event: {event[:200]}")
                         continue
-                yield event
+                if not w1:
+                    yield event
             if not full or len(full.strip()) < 20:
                 yield 'data: {}\n\n'.format(json.dumps({'type': 'error', 'message': 'The AI model returned an empty response. Please try again.'}))
                 return
-            yield 'data: {}\n\n'.format(json.dumps({'type': 'final', 'report': full}))
+            if w1:
+                record = intake.finish(service, full)
+                yield 'data: {}\n\n'.format(json.dumps(dict(record, type='final' if 'report' in record else 'withheld')))
+            else:
+                yield 'data: {}\n\n'.format(json.dumps({'type': 'final', 'report': full}))
 
-        return Response(stream_with_context(_track_code_audit_stream(generate(), reservation)), mimetype='text/event-stream', headers={
+        return Response(stream_with_context(_track_code_audit_stream(guarded_stream(generate()) if w1 else generate(), reservation)), mimetype='text/event-stream', headers={
             'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache',
         })
     except zipfile.BadZipFile:
@@ -704,6 +824,9 @@ def api_analyze_project():
         _release_code_audit_usage(reservation)
         return jsonify({"error": "Invalid ZIP file"}), 400
     except Exception as e:
+        if w1:
+            _release_code_audit_usage(reservation)
+            return jsonify(withheld('Project evidence unavailable or preservation failed')), 503
         _release_code_audit_usage(reservation)
         logger.exception("Project analysis failed")
         return jsonify({"error": "An internal error occurred"}), 500
