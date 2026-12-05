@@ -14,12 +14,21 @@ function analysisHeaders(extra) {
 function processStream(resp) {
   if (!resp.ok) {
     return resp.json().then(function (errData) {
-      var msg = errData.error || ('Server error: ' + resp.status);
+      if (errData.disposition) showW1(errData, document.querySelector('.w1-selection'));
+      var msg = errData.error || (errData.blockers ? errData.blockers.join('; ') : ('Server error: ' + resp.status));
       if (resp.status === 402 && typeof loadQuota === 'function') loadQuota();
       throw new Error(msg);
     }).catch(function (e) {
       if (e.message.indexOf('Server error') >= 0) throw e;
       throw new Error(e.message || ('Server error: ' + resp.status));
+    });
+  }
+  if ((resp.headers.get('Content-Type') || '').indexOf('application/json') >= 0) {
+    return resp.json().then(function (data) {
+      if (data.disposition) showW1(data, document.querySelector('.w1-selection'));
+      if (data.report) { currentReportText = data.report; renderFinalReport(data.report); }
+      else el.resultsTitle.textContent = data.disposition || 'No report delivered';
+      finalizeAnalysis();
     });
   }
   if (!resp.body) throw new Error('Response has no body stream');
@@ -50,6 +59,8 @@ function processStream(resp) {
             if (data === '[DONE]') { done = true; finalizeAnalysis(); resolve(); return; }
             try {
               const parsed = JSON.parse(data);
+              if (parsed.disposition) showW1(parsed, document.querySelector('.w1-selection'));
+              if (parsed.type === 'withheld') { done = true; finalizeAnalysis(); resolve(); return; }
               if (parsed.error) { done = true; reject(new Error(parsed.error)); return; }
               if (parsed.type === 'progress' && parsed.text) updateStep(parsed.text);
               else if (parsed.step) updateStep(parsed.step);
@@ -98,6 +109,7 @@ function handleJsonResponse(resp) {
     });
   }
   return resp.json().then(function (data) {
+    if (data.disposition) showW1(data, document.querySelector('.w1-selection'));
     if (data.error) throw new Error(data.error);
     var md = '';
     if (data.report) md = data.report;
@@ -118,6 +130,14 @@ function getActiveTab() {
 function startAnalysis() {
   if (abortController) { abortController.abort(); abortController = null; }
   const tab = getActiveTab();
+  var surface = document.querySelector('.w1-selection');
+  var w1 = null;
+  if (surface) {
+    try {
+      if (tab !== 'github' && tab !== 'project') throw new Error('W1 is available here for GitHub and project ZIP only.');
+      w1 = w1Options(surface, true);
+    } catch (error) { showW1({disposition: 'WITHHELD', blockers: [error.message]}, surface); return; }
+  }
   let code, endpoint = '/api/analyze/stream', body;
 
   if (tab === 'github') {
@@ -127,7 +147,7 @@ function startAnalysis() {
       return;
     }
     endpoint = '/api/analyze/github';
-    body = JSON.stringify({ url: url });
+    body = JSON.stringify(Object.assign({ url: url }, w1 || {}));
   } else if (tab === 'project') {
     const file = el.projectInput.files[0];
     if (!file) {
@@ -137,6 +157,7 @@ function startAnalysis() {
     endpoint = '/api/analyze/project';
     body = new FormData();
     body.append('project', file);
+    if (w1) Object.keys(w1).forEach(function (key) { body.append(key, typeof w1[key] === 'object' ? JSON.stringify(w1[key]) : String(w1[key])); });
     var entry = el.entryContract.value;
     if (entry) body.append('entry_contract', entry);
     doProjectAnalysis(endpoint, body);
@@ -310,6 +331,7 @@ function exportHackerone() {
     body: JSON.stringify({ report: currentReportText, code: code, label: 'Smart Contract' })
   }).then(function (r) { if (!r.ok) throw new Error('Server error: ' + r.status); return r.json(); }).then(function (data) {
     if (data.report && navigator.clipboard) {
+      if (currentReportText.indexOf('W1-RECORD: ') === 0) data.report = currentReportText.split('\n')[0] + '\n\n' + data.report;
       navigator.clipboard.writeText(data.report).then(function () { alert('HackerOne report copied to clipboard!'); });
     }
   }).catch(function (err) { alert('Error: ' + err.message); });
@@ -376,6 +398,11 @@ function loadHistoryItem(id) {
     el.resultsBody.innerHTML = buildAccordion(item.full_report || item.snippet);
     el.resultsActions.style.display = 'flex';
     el.resultsTitle.textContent = 'History - ' + new Date(item.created_at * 1000).toLocaleString();
+    if (item.w1) {
+      currentReportText = item.full_report || item.snippet;
+      el.resultsTitle.textContent = item.w1.disposition + ' — ' + el.resultsTitle.textContent;
+      showW1(item.w1, document.querySelector('.w1-selection'));
+    }
   });
 }
 
@@ -434,6 +461,7 @@ function downloadReport(format) {
   }
   if (format === 'sarif') {
     var sarif = convertToSARIF(currentReportText);
+    if (currentReportText.indexOf('W1-RECORD: ') === 0) sarif.runs[0].properties = {w1: JSON.parse(currentReportText.split('\n')[0].slice(11))};
     var blob = new Blob([JSON.stringify(sarif, null, 2)], { type: 'application/json' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a'); a.href = url; a.download = 'audit-report.sarif'; a.click();
