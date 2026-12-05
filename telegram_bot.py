@@ -1,6 +1,7 @@
 import os, sys, json, time, logging, threading, re, tempfile, zipfile, itertools
 from concurrent.futures import ThreadPoolExecutor
 from difflib import unified_diff
+from uuid import uuid4
 sys.path.insert(0, os.path.dirname(__file__))
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,663 @@ class RateLimiter:
             return True
 
 
+class TelegramExecutionContext:
+    """Opt-in, invocation-local W1 accounting for Telegram's seven Q chains.
+
+    The bot injects its send/callback surface. A W1Service is always supplied
+    by the caller; no store, identity, support variant, GitHub token, Explorer
+    provider, or AutoPoC environment is selected here.
+    """
+    def __init__(self, service, *, support_variant=None, github_provider=None,
+                 autopoc_factory=None, excerpt_limit=1600):
+        self.service = service
+        self.support_variant = support_variant
+        self.github_provider = github_provider
+        self.autopoc_factory = autopoc_factory
+        self.excerpt_limit = excerpt_limit
+        self.bot = None
+        self.pending_selection = {}
+        self.pending_consent = {}
+        self.records = []
+        self.linked_runs = {}
+
+    def attach(self, bot):
+        self.bot = bot
+
+    def persist(self, chain, kind, **data):
+        record = dict(telegram_schema=1, chain_id=chain, kind=kind, **data)
+        ref = self.service.put(chain, json.dumps(record, sort_keys=True, ensure_ascii=False))
+        if not self.service.check(self.service.refs(chain)).valid:
+            raise OSError("Telegram W1 evidence unavailable")
+        self.records.append(record)
+        return ref
+
+    def begin(self, row, raw, requested, *, chat_id, user_id, **parsed):
+        chain = uuid4().hex
+        self.persist(chain, "command", row_id=row, raw=raw, parsed=parsed,
+            requested_dispatch=requested, chat_id=chat_id, user_id=user_id,
+            lexical_capture="exact Telegram message text",
+            source_reduction="none at command capture")
+        self.persist(chain, "requested-dispatch", row_id=row,
+            requested_dispatch=requested, chat_id=chat_id, user_id=user_id)
+        return chain
+
+    def effective(self, chain, row, dispatch, profile, **details):
+        self.persist(chain, "effective-dispatch", row_id=row,
+            effective_dispatch=dispatch, profile=profile,
+            registry_disposition=self._disposition(row), **details)
+
+    @staticmethod
+    def _disposition(row):
+        from w1.registry import draft_registry
+        try:
+            entry = draft_registry().lookup(row)
+        except KeyError:
+            return "Unmapped — no Telegram acceptance row"
+        return entry.variants[0].disposition
+
+    def blocked(self, chain, row, reason, *, profile=None, **details):
+        if not any(r.get("chain_id") == chain and r.get("kind") == "effective-dispatch" for r in self.records):
+            self.effective(chain, row, "blocked", profile,
+                blocker=reason, **details)
+        result = dict(disposition="WITHHELD", envelope=None, blockers=[reason], profile=profile, **details)
+        self._send_result(chain, row, result)
+        return result
+
+    def _excerpt(self, chain, row, result):
+        from w1.delivery import NON_CLAIMS
+        envelope = result.get("envelope")
+        child = result.get("run_id")
+        full_ref = child or chain
+        if child:
+            try:
+                disclosure_event = next((e for e in reversed(self.service.events(child))
+                                         if e.kind == "w1-disclosure"), None)
+                if disclosure_event:
+                    full_ref = disclosure_event.data.get("ref") or child
+            except Exception:
+                pass
+        material = {}
+        if isinstance(envelope, dict):
+            material = {k: v for k, v in envelope.items()
+                        if k not in ("report", "analytical_findings", "analytical_conclusions")}
+        metadata = dict(row_id=row, disposition=result.get("disposition"),
+            material_labels=material, blockers=result.get("blockers", ()),
+            disclosure_id=result.get("disclosure_id"),
+            full_disclosure_ref=full_ref, telegram_chain_ref=chain,
+            coverage_scope="child labels apply only to effective analyzer input; see Telegram intake/reductions",
+            non_claims=NON_CLAIMS,
+            operational_approval=False, evidence_verified=False)
+        report = (envelope.get("report") or "") if isinstance(envelope, dict) else ""
+        return "W1-TELEGRAM: " + json.dumps(metadata, sort_keys=True, ensure_ascii=False) + "\n\n" + report[:self.excerpt_limit]
+
+    def _send_result(self, chain, row, result):
+        from w1.delivery import NON_CLAIMS
+        record = dict(row_id=row, result=result, non_claims=NON_CLAIMS,
+            operational_approval=False, evidence_verified=False)
+        ref = self.persist(chain, "result", **record)
+        child = result.get("run_id")
+        if child:
+            self.persist(chain, "child-link", row_id=row, child_run_id=child)
+        refs = self.service.refs(chain)
+        if child:
+            refs += self.service.refs(child)
+        for linked in self.linked_runs.get(chain, ()):
+            refs += self.service.refs(linked)
+        if not self.service.check(refs).valid:
+            raise OSError("Telegram/child delivery dependencies unavailable")
+        chat_id = self._chat_for(chain)
+        if chat_id is not None:
+            text = self._excerpt(chain, row, result)
+            # _send has an existing 4000-character transport cap. Preserve all
+            # material metadata across messages; limit only the report excerpt.
+            for offset in range(0, len(text), 4000):
+                self.bot._send(chat_id, text[offset:offset + 4000])
+        return ref
+
+    def _chat_for(self, chain):
+        for record in reversed(self.records):
+            if record.get("chain_id") == chain and record.get("kind") == "command":
+                return record.get("chat_id")
+        return None
+
+    def source(self, chain, row, raw, code, filename, *, requested, reduction, original=None):
+        """Preserve received material and account for each source reduction."""
+        from w1.snapshot import digest, source_bytes
+        original = code.encode("utf-8") if original is None else original
+        self.service.put(chain, original, "telegram-intake")
+        unit = source_bytes(chain + ":source", filename, 0, original)
+        analyzer_input = code[:3000]
+        reduction = dict(reduction, run_audit_input_chars=len(analyzer_input),
+            run_audit_slice_chars=3000, run_audit_slice_applied=len(code) > 3000)
+        self.persist(chain, "source-separation", row_id=row, raw=raw,
+            filename=filename, original_digest=digest(original),
+            decoded_text=unit.decoded.text, reduction=reduction,
+            pre_audit_source=code, effective_source=analyzer_input,
+            effective_source_digest=digest(analyzer_input))
+        if len(analyzer_input) < 1:
+            return self.blocked(chain, row, "empty source after Telegram preparation")
+        self.effective(chain, row, requested, "Standard", filename=filename,
+            original_digest=digest(original), effective_source_digest=digest(analyzer_input),
+            reduction=reduction)
+        result = self.service.submit(analyzer_input.encode("utf-8"), filename,
+            support_variant=self.support_variant, parent=chain)
+        return self._handle_standard_result(chain, row, result)
+
+    def _handle_standard_result(self, chain, row, result):
+        disclosure_id = result.get("disclosure_id")
+        if disclosure_id:
+            disclosure = self.service.disclosure(result["run_id"])
+            dimensions = tuple(d for d, needed in (("source", disclosure.source_limited),
+                ("profile", disclosure.profile_limited)) if needed)
+            token = uuid4().hex
+            command = next((r for r in reversed(self.records)
+                            if r.get("chain_id") == chain and r.get("kind") == "command"), {})
+            pending = dict(token=token, chain=chain, row_id=row, run=result["run_id"],
+                disclosure_id=disclosure_id, dimensions=dimensions, index=0,
+                chat_id=command.get("chat_id"), user_id=command.get("user_id"))
+            self.pending_consent[token] = pending
+            self.persist(chain, "consent-offered", row_id=row, run_id=result["run_id"],
+                disclosure_id=disclosure_id, dimensions=dimensions,
+                chat_id=pending["chat_id"], user_id=pending["user_id"])
+            self._send_consent(pending, disclosure)
+            self._send_result(chain, row, result)
+            return result
+        self._send_result(chain, row, result)
+        return result
+
+    def _send_consent(self, pending, disclosure):
+        from w1.consent import CANCEL, REVISE
+        dimension = pending["dimensions"][pending["index"]]
+        actions = disclosure.actions(dimension)
+        buttons = []
+        for index, action in enumerate(actions):
+            buttons.append({"text": action, "callback_data": f"w1cons:{pending['token']}:{index}"})
+        keyboard = {"inline_keyboard": [[button] for button in buttons]}
+        self.bot._send(pending["chat_id"], disclosure.prompt, keyboard=keyboard)
+
+    def handle_callback(self, cb):
+        data = cb.get("data", "")
+        if data.startswith("w1sel:"):
+            return self._select_callback(cb)
+        if data.startswith("w1cons:"):
+            return self._consent_callback(cb)
+        return False
+
+    def _callback_identity(self, cb, pending):
+        message = cb.get("message", {})
+        sender = cb.get("from", {}).get("id")
+        chat = message.get("chat", {}).get("id")
+        return (sender is not None and chat is not None and
+                sender == pending.get("user_id") and chat == pending.get("chat_id"))
+
+    def _select_callback(self, cb):
+        parts = cb.get("data", "").split(":")
+        if len(parts) != 3:
+            return False
+        pending = self.pending_selection.get(parts[1])
+        if not pending or not self._callback_identity(cb, pending):
+            return False
+        try:
+            choice = int(parts[2])
+        except ValueError:
+            return False
+        try:
+            if choice < 1 or choice > len(pending["candidates"]) + (1 if pending["candidates"] else 0):
+                return False
+            if pending["inventory_identity"] != pending["inventory"].identity:
+                return False
+            del self.pending_selection[parts[1]]
+            self._answer(cb, "Selection recorded")
+            self._execute_selection(pending, choice)
+            return True
+        except Exception as exc:
+            logger.warning("Telegram W1 selection failed: %s", type(exc).__name__)
+            self._answer(cb, "Selection unavailable")
+            self.blocked(pending["chain"], pending["row_id"],
+                "Telegram selection or immutable adapter binding failed", profile=None)
+            return True
+
+    def _consent_callback(self, cb):
+        parts = cb.get("data", "").split(":")
+        if len(parts) != 3:
+            return False
+        pending = self.pending_consent.get(parts[1])
+        if not pending or not self._callback_identity(cb, pending):
+            return False
+        try:
+            from w1.consent import CANCEL, REVISE, confirm
+            from w1.snapshot import digest
+            index = int(parts[2])
+            disclosure = pending.get("disclosure") or self.service.disclosure(pending["run"])
+            dimension = pending["dimensions"][pending["index"]]
+            actions = disclosure.actions(dimension)
+            if index < 0 or index >= len(actions):
+                return False
+            action = actions[index]
+            proof = dict(chat_id=pending["chat_id"], user_id=pending["user_id"],
+                run_id=pending["run"], disclosure_id=pending["disclosure_id"],
+                dimension=dimension, action=action, callback_query_id=cb.get("id"))
+            self.persist(pending["chain"], "consent-callback", **proof)
+            confirmation_ref = "telegram:" + digest(proof)
+            if pending.get("context") is not None:
+                grant = confirm(disclosure, disclosure_id=pending["disclosure_id"],
+                    dimension=dimension, action=action, actor=self.service.actor,
+                    confirmation_ref=confirmation_ref,
+                    sequence=len(self.service.store.events(identity=self.service.actor)) + 1)
+                pending["context"].save(grant)
+                pending.setdefault("authorizations", []).append(grant)
+                result = None
+            else:
+                result = self.service.consent(pending["run"], dict(disclosure_id=pending["disclosure_id"],
+                    dimension=dimension, action=action, confirmation_ref=confirmation_ref))
+            if action in (CANCEL, REVISE):
+                del self.pending_consent[parts[1]]
+                if pending.get("context") is not None:
+                    pending["context"].release(authorizations=tuple(pending.get("authorizations", ())))
+                    result = self._profile_result(pending["context"])
+                self._send_result(pending["chain"], pending["row_id"], result)
+                self._answer(cb, "Request updated")
+                return True
+            pending["index"] += 1
+            if pending["index"] < len(pending["dimensions"]):
+                self._send_consent(pending, disclosure)
+            else:
+                del self.pending_consent[parts[1]]
+                if pending.get("context") is not None:
+                    pending["context"].release(authorizations=tuple(pending.get("authorizations", ())))
+                    result = self._profile_result(pending["context"])
+                if (pending.get("context") is None and result.get("disclosure_id") and
+                        result["disclosure_id"] != pending["disclosure_id"]):
+                    # Execution may discover new limitations. Offer new, bound
+                    # callbacks rather than treating earlier consent as current.
+                    self._handle_standard_result(pending["chain"], pending["row_id"], result)
+                else:
+                    self._send_result(pending["chain"], pending["row_id"], result)
+            self._answer(cb, "Consent recorded")
+            return True
+        except Exception as exc:
+            logger.warning("Telegram W1 consent failed: %s", type(exc).__name__)
+            self._answer(cb, "Consent unavailable")
+            return True
+
+    def _answer(self, cb, text):
+        self.bot._answer_callback(cb.get("id", ""), text)
+
+    def _offer_selection(self, *, chain, row, chat_id, user_id, inventory,
+                         observed, contents, candidates, selection_kind, filename,
+                         raw, reduction, source_object=None):
+        from w1.api import public
+        from w1.snapshot import digest
+        token = uuid4().hex
+        self.persist(chain, "enumeration", row_id=row, selection_kind=selection_kind,
+            inventory=public(inventory), inventory_identity=inventory.identity,
+            candidate_entry_ids=[i.entry_id for i in candidates],
+            excluded_entry_ids=[i.entry_id for i in inventory.items if i not in candidates],
+            reduction=reduction)
+        if source_object is not None and getattr(source_object, "parent_id", None):
+            adapter_run = source_object.parent_id
+            self.persist(chain, "adapter-child-link", row_id=row, adapter_row=inventory.row_id,
+                adapter_run_id=adapter_run, adapter_parent_ref=getattr(source_object, "parent_ref", None),
+                inventory_identity=inventory.identity)
+            self.linked_runs.setdefault(chain, set()).add(adapter_run)
+        self.pending_selection[token] = dict(token=token, chain=chain, row_id=row,
+            chat_id=chat_id, user_id=user_id, inventory=inventory,
+            inventory_identity=inventory.identity, observed=observed,
+            contents=contents, candidates=tuple(candidates), selection_kind=selection_kind,
+            filename=filename, raw=raw, reduction=reduction, source_object=source_object)
+        lines = [f"W1 selection required for {row}", f"Inventory: {inventory.identity}"]
+        for i, item in enumerate(candidates, 1):
+            lines.append(f"{i}. {item.path} [{item.digest}]")
+        lines.append("Choose one entry or explicitly choose all. Nothing is selected yet.")
+        buttons = [[{"text": str(i), "callback_data": f"w1sel:{token}:{i}"}]
+                   for i in range(1, len(candidates) + 1)]
+        if candidates:
+            buttons.append([{"text": "Select all", "callback_data": f"w1sel:{token}:{len(candidates)+1}"}])
+        self.bot._send(chat_id, "\n".join(lines), keyboard={"inline_keyboard": buttons})
+
+    def _execute_selection(self, pending, choice):
+        from w1.adapters.batch_service import save, selection_for
+        from w1.adapters.collection import CollectionExclusion, SelectedItem
+        from w1.adapters.github import GitHubSelection
+        from w1.api import public
+        from w1.snapshot import digest
+        chain, row, inv = pending["chain"], pending["row_id"], pending["inventory"]
+        candidates = pending["candidates"]
+        selected_candidates = candidates if choice == len(candidates) + 1 else (candidates[choice - 1],)
+        selected_ids = {i.entry_id for i in selected_candidates}
+        confirmation_ref = "telegram:" + str(pending["chat_id"]) + ":" + str(pending["user_id"]) + ":" + inv.identity + ":" + pending["token"]
+        exclusions = {}
+        candidate_ids = {i.entry_id for i in candidates}
+        failed_ids = {s.entry_id for s in inv.shortfalls}
+        for item in inv.items:
+            if item.entry_id in selected_ids or item.entry_id in failed_ids:
+                continue
+            if item.entry_id in candidate_ids:
+                reason = "not selected by Telegram user"
+            elif pending["selection_kind"] == "github":
+                reason = "existing GitHub extension, ordering, or file-cap reduction"
+            else:
+                continue
+            exclusions[item.path] = reason
+        selection = selection_for(inv, {"w1_selection": [i.path for i in selected_candidates],
+            "w1_exclusions": exclusions, "w1_confirmation_ref": confirmation_ref})
+        if pending["selection_kind"] == "github":
+            bound = GitHubSelection(pending["observed"].inventory, selection,
+                pending["observed"].invalidation_reason, pending["observed"].observed_revision)
+            save(self.service, chain, bound)
+            if bound.complete_blockers:
+                return self.blocked(chain, row, "; ".join(bound.complete_blockers), profile=None,
+                    adapter="GitHubSelection", inventory_identity=inv.identity)
+        elif pending["selection_kind"] == "explorer":
+            from dataclasses import replace
+            package = replace(pending["observed"], unit_selection=selection,
+                retrieved_units=tuple(i.entry_id for i in selected_candidates),
+                retrieval_completeness="complete", retrieval_reason=None)
+            save(self.service, chain, package)
+        else:
+            save(self.service, chain, pending["observed"])
+            save(self.service, chain, selection)
+        if any(i.path and i.path.lower().endswith(".move") for i in selected_candidates):
+            return self._blocked_move(chain, row, selected_candidates, inv.identity)
+        pieces, mapping = [], []
+        if pending["selection_kind"] == "github":
+            ordered = [i for i in inv.items if i.entry_id in selected_ids]
+            from github_loader import MAX_FILES_LIMIT
+            ordered = ordered[:MAX_FILES_LIMIT]
+            for item in ordered:
+                content = pending["contents"].get(item.entry_id)
+                if content is None or digest(content) != item.digest:
+                    return self.blocked(chain, row, "selected GitHub bytes differ from immutable inventory", profile=None)
+                try:
+                    text = content.decode("utf-8", errors="strict")
+                except UnicodeDecodeError:
+                    return self.blocked(chain, row, "GitHub source is not strict UTF-8", profile=None)
+                limited = text[:2000]
+                start = sum(len(p) for p in pieces) + (2 if pieces else 0)
+                pieces.append(limited)
+                mapping.append(dict(entry_id=item.entry_id, path=item.path, digest=item.digest,
+                    decoded_chars=len(text), file_chars=len(limited), joined_start=start,
+                    joined_end=start + len(limited), reduction="per-file source slice at 2000 characters"))
+            joined = "\n\n".join(pieces)[:3000]
+            details = dict(adapter="GitHubSelection", inventory_identity=inv.identity,
+                revision=public(pending["observed"].inventory.revision), selection=public(selection),
+                joined_entry_map=mapping, join_limit=3000, joined_characters=len(joined))
+            filename = "telegram-github.sol"
+        elif pending["selection_kind"] == "explorer":
+            ordered = [i for i in inv.items if i.entry_id in selected_ids]
+            for item in ordered:
+                content = pending["contents"].get(item.entry_id)
+                if content is None or digest(content) != item.digest:
+                    return self.blocked(chain, row, "selected Explorer bytes differ from package identity", profile=None)
+                try:
+                    text = content.decode("utf-8", errors="strict")
+                except UnicodeDecodeError:
+                    return self.blocked(chain, row, "Explorer source is not strict UTF-8", profile=None)
+                start = sum(len(p) for p in pieces) + (2 if pieces else 0)
+                pieces.append(text)
+                mapping.append(dict(entry_id=item.entry_id, path=item.path, digest=item.digest,
+                    decoded_chars=len(text), joined_start=start, joined_end=start + len(text),
+                    reduction="strict UTF-8; Explorer unit preserved"))
+            joined = "\n\n".join(pieces)[:5000]
+            details = dict(adapter="ExplorerPackage", inventory_identity=inv.identity,
+                package_identity=pending["observed"].package_identity,
+                explorer_chain=pending["observed"].chain, address=pending["observed"].address,
+                provider=pending["observed"].provider, selection=public(selection),
+                joined_entry_map=mapping, join_limit=5000, joined_characters=len(joined),
+                not_verified=pending["observed"].not_verified)
+            filename = pending["filename"]
+        else:
+            for item in selected_candidates:
+                content = pending["contents"].get(item.entry_id)
+                if content is None or digest(content) != item.digest:
+                    return self.blocked(chain, row, "selected ZIP bytes differ from entry map", profile=None)
+                try:
+                    text = content.decode("utf-8", errors="strict")
+                except UnicodeDecodeError:
+                    return self.blocked(chain, row, "selected ZIP entry is not strict UTF-8", profile=None)
+                limited = text[:2000]
+                piece = f"// === {item.path} ===\n{limited}"
+                start = sum(len(p) for p in pieces) + (2 if pieces else 0)
+                pieces.append(piece)
+                mapping.append(dict(entry_id=item.entry_id, path=item.path, digest=item.digest,
+                    decoded_chars=len(text), file_chars=len(limited), joined_start=start,
+                    joined_end=start + len(piece), reduction="UTF-8 strict; file slice at 2000 characters"))
+            joined = "\n\n".join(pieces)[:5000]
+            details = dict(adapter="ZipInventory", inventory_identity=inv.identity,
+                entry_map=public(pending["observed"]), selection=public(selection),
+                joined_entry_map=mapping, join_limit=5000, joined_characters=len(joined))
+            filename = pending["filename"]
+        self.persist(chain, "collection-preparation", row_id=row, **details)
+        if not joined:
+            return self.blocked(chain, row, "selected collection produced no source text", profile=None, **details)
+        prepared = joined[:3000]
+        self.persist(chain, "source-reduction", row_id=row, input_entries=mapping,
+            pre_audit_source=joined, run_audit_slice_chars=3000,
+            run_audit_slice_applied=len(joined) > 3000,
+            effective_source=prepared, effective_source_digest=digest(prepared),
+            source_reduction=pending["reduction"])
+        self.effective(chain, row, "audit", "Standard", **details)
+        result = self.service.submit(prepared.encode("utf-8"), filename,
+            support_variant=self.support_variant, parent=chain)
+        return self._handle_standard_result(chain, row, result)
+
+    def _blocked_move(self, chain, row, items, inventory_identity):
+        return self.blocked(chain, row,
+            "Unmapped — Move support and a separate language-specific profile table require owner approval",
+            profile=None, source_paths=[i.path for i in items], inventory_identity=inventory_identity)
+
+    def github(self, chat_id, url, user_id=None, raw=None):
+        row, request = "T05", "GitHub link"
+        chain = self.begin(row, raw or url, request, chat_id=chat_id, user_id=user_id,
+            parsed_source=url, classification="GitHub link")
+        try:
+            if user_id is None:
+                return self.blocked(chain, row, "Telegram sender identity unavailable for bound selection", profile=None)
+            if self.github_provider:
+                intake, _ = self.github_provider(self.service, url, None, "K06", {})
+            else:
+                from w1_ui import github_intake
+                intake, _ = github_intake(self.service, url, None, "K06", {})
+            inv = intake.selection.inventory
+            observed = intake.observed
+            from github_loader import SUPPORTED_EXTS, MAX_FILES_LIMIT
+            eligible = [i for i in inv.items if i.path and i.path.endswith(SUPPORTED_EXTS)]
+            eligible.sort(key=lambda i: "test" in i.path.lower() or "mock" in i.path.lower() or "migration" in i.path.lower())
+            candidates = tuple(eligible[:MAX_FILES_LIMIT])
+            self._offer_selection(chain=chain, row=row, chat_id=chat_id, user_id=user_id,
+                inventory=inv, observed=observed, contents=dict(intake.contents),
+                candidates=candidates, selection_kind="github", filename="telegram-github.sol",
+                raw=raw or url, reduction="existing GitHub extension/order/file cap; no source trimming at inventory",
+                source_object=intake)
+        except Exception as exc:
+            logger.warning("Telegram W1 GitHub intake failed: %s", type(exc).__name__)
+            self.blocked(chain, row, "GitHub intake or immutable revision unavailable", profile=None)
+
+    def zip_document(self, chat_id, user_id, raw, filename, original):
+        row = "T04"
+        chain = self.begin(row, raw, "ZIP document audit", chat_id=chat_id,
+            user_id=user_id, filename=filename, original_digest=__import__("w1.snapshot", fromlist=["digest"]).digest(original))
+        self.service.put(chain, original, "telegram-intake")
+        try:
+            from w1_ui import archive_intake
+            intake = archive_intake(self.service, original, {})
+            inv = intake.selection.inventory
+            candidates = tuple(i for i in inv.items if i.path and i.path.lower().endswith((".sol", ".vy", ".move"))
+                               and i.entry_id in dict(intake.contents))
+            self._offer_selection(chain=chain, row=row, chat_id=chat_id, user_id=user_id,
+                inventory=inv, observed=intake.observed, contents=dict(intake.contents),
+                candidates=candidates, selection_kind="zip", filename=filename, raw=raw,
+                reduction="Phase 4 ZIP validation/filtering; strict UTF-8; entry slices at 2000; joined source slice at 5000",
+                source_object=intake)
+        except Exception as exc:
+            logger.warning("Telegram W1 ZIP intake failed: %s", type(exc).__name__)
+            self.blocked(chain, row, "ZIP intake or entry-map preservation failed", profile=None)
+
+    def direct(self, row, chat_id, user_id, raw, code, filename, *, requested,
+               reduction, original=None, profile="Standard"):
+        chain = self.begin(row, raw, requested, chat_id=chat_id, user_id=user_id,
+            filename=filename, parsed_source=code)
+        if profile != "Standard":
+            return self.blocked(chain, row, "No qualified Telegram execution context for " + profile, profile=None)
+        return self.source(chain, row, raw, code, filename, requested="audit",
+            reduction=reduction, original=original)
+
+    def explorer_provider_offer(self, chat_id, address, user_id, raw):
+        chain = self.begin("T06", raw, "Explorer address", chat_id=chat_id,
+            user_id=user_id, parsed_source=address, classification="Explorer address")
+        if user_id is None:
+            return self.blocked(chain, "T06", "Telegram sender identity unavailable for provider selection", profile=None)
+        available = tuple(name for name, info in CHAIN_EXPLORERS.items() if os.environ.get(info["key_var"]))
+        if not available:
+            return self.blocked(chain, "T06", "No configured Explorer provider; chain/package identity unavailable", profile=None)
+        token = uuid4().hex
+        inventory = tuple(dict(name=n, api=CHAIN_EXPLORERS[n]["api"]) for n in available)
+        self.persist(chain, "provider-inventory", row_id="T06", providers=inventory,
+            address=address, inventory_identity=__import__("w1.snapshot", fromlist=["digest"]).digest(inventory))
+        self.pending_selection[token] = dict(token=token, chain=chain, row_id="T06",
+            chat_id=chat_id, user_id=user_id, provider_candidates=available,
+            address=address, raw=raw, selection_kind="explorer-provider")
+        keyboard = {"inline_keyboard": [[{"text": name,
+            "callback_data": f"w1provider:{token}:{i}"}] for i, name in enumerate(available, 1)]}
+        self.bot._send(chat_id, "T06 provider selection; choose one configured provider. Nothing is selected by default.", keyboard=keyboard)
+
+    def provider_callback(self, cb):
+        data = cb.get("data", "")
+        parts = data.split(":")
+        if len(parts) != 3 or parts[0] != "w1provider":
+            return False
+        pending = self.pending_selection.get(parts[1])
+        if not pending or pending.get("selection_kind") != "explorer-provider" or not self._callback_identity(cb, pending):
+            return False
+        try:
+            index = int(parts[2]) - 1
+            if index < 0 or index >= len(pending["provider_candidates"]):
+                return False
+            provider = pending["provider_candidates"][index]
+            del self.pending_selection[parts[1]]
+            self.persist(pending["chain"], "provider-selection", row_id="T06",
+                provider=provider, address=pending["address"], chat_id=pending["chat_id"],
+                user_id=pending["user_id"], confirmation_ref="telegram-provider:" + parts[1])
+            self._answer(cb, "Provider selected")
+            self._collect_explorer(pending, provider)
+            return True
+        except Exception as exc:
+            logger.warning("Telegram W1 Explorer retrieval failed: %s", type(exc).__name__)
+            self._answer(cb, "Provider unavailable")
+            self.blocked(pending["chain"], "T06", "Explorer retrieval or package identity unavailable", profile=None)
+            return True
+
+    def _collect_explorer(self, pending, provider):
+        from w1.adapters.collection import CollectionInventory, CollectionItem
+        from w1.adapters.explorer import ExplorerPackage, ProxyBoundary
+        from w1.adapters.batch_service import selection_for, save
+        from w1.snapshot import digest
+        address, chain = pending["address"], pending["chain"]
+        observed = self.bot._fetch_chain_code(address, provider=provider, with_identity=True)
+        if not observed or not observed.get("source"):
+            return self.blocked(chain, "T06", "Selected Explorer provider returned no source", profile=None, provider=provider)
+        units = observed.get("units") or (("contract.sol",
+            observed.get("original_source", observed["source"]).encode("utf-8")),)
+        self.service.put(chain, json.dumps(observed, sort_keys=True,
+            default=lambda value: {"bytes_hex": value.hex()}), "explorer-observation")
+        for _, content in units:
+            self.service.put(chain, content, "explorer-intake")
+        items, contents = [], {}
+        for index, (path, content) in enumerate(units):
+            entry = "explorer:" + str(index)
+            items.append(CollectionItem(entry, path, entry, digest(content)))
+            contents[entry] = content
+        package_identity = digest(dict(chain=provider, address=address, source=observed["source"],
+            units=[(path, digest(content)) for path, content in units]))
+        inv = CollectionInventory("K14", tuple(items), "Explorer", package_identity, "complete", None)
+        candidates = tuple(items)
+        selected = selection_for(inv, {"w1_selection": [], "w1_confirmation_ref": None})
+        package = ExplorerPackage(provider, address, provider, package_identity,
+            observed.get("compiler"), observed.get("compiler_version"), selected, tuple(),
+            "unknown", "retrieved units await explicit Telegram selection", ProxyBoundary(
+                observed.get("proxy_address"), observed.get("implementation_address"), None,
+                ("bytecode correspondence not verified",)), ("bytecode correspondence not verified",))
+        save(self.service, chain, package)
+        self._offer_selection(chain=chain, row="T06", chat_id=pending["chat_id"],
+            user_id=pending["user_id"], inventory=inv, observed=package, contents=contents,
+            candidates=candidates, selection_kind="explorer", filename="telegram-explorer.sol",
+            raw=pending["raw"], reduction="Explorer extraction; selected source joined; Telegram audit slice at 3000")
+
+    def _answer_selection(self, cb):
+        return self._select_callback(cb)
+
+    def _profile_result(self, context):
+        delivery = context.delivery
+        disclosure = context.disclosure
+        return dict(run_id=context.run, disposition=delivery.disposition,
+            envelope=__import__("w1.api", fromlist=["public"]).public(delivery.envelope),
+            blockers=delivery.blockers,
+            disclosure=__import__("w1.api", fromlist=["public"]).public(disclosure),
+            disclosure_id=disclosure.identity if disclosure else None,
+            profile="AutoPoC", non_claims=__import__("w1.delivery", fromlist=["NON_CLAIMS"]).NON_CLAIMS)
+
+    def autopoc(self, chat_id, code, *, raw, raw_body, user_id):
+        from w1.snapshot import digest
+        row, filename = "T07", "telegram-poc.sol"
+        parsed = raw_body.strip()
+        reduction = dict(command_separator="/poc", body_chars=len(raw_body),
+            leading_trimmed=len(raw_body) - len(raw_body.lstrip()),
+            trailing_trimmed=len(raw_body) - len(raw_body.rstrip()),
+            parsed_chars=len(parsed), legacy_poc_input_chars=min(len(parsed), 4000))
+        chain = self.begin(row, raw, "/poc", chat_id=chat_id, user_id=user_id,
+            command="/poc", command_body=raw_body, parsed_code=parsed,
+            reduction=reduction)
+        original = parsed.encode("utf-8")
+        self.service.put(chain, original, "telegram-intake")
+        prepared = parsed[:4000]
+        self.persist(chain, "source-reduction", row_id=row, original_digest=digest(original),
+            source_reduction=reduction, effective_source=prepared,
+            effective_source_digest=digest(prepared))
+        self.effective(chain, row, "AutoPoC", "AutoPoC", profile_variant=self.support_variant,
+            source_reduction=reduction, source_digest=digest(original),
+            effective_source_digest=digest(prepared))
+        if len(parsed) < 20:
+            return self.blocked(chain, row, "Telegram /poc requires at least 20 code characters", profile="AutoPoC")
+        if self.autopoc_factory is None:
+            return self.blocked(chain, row,
+                "Approved AutoPoC D1–D6 context unavailable; compiler, timeout and target environment remain undeclared",
+                profile="AutoPoC", support_variant=self.support_variant)
+        try:
+            from w1.autopoc import AutoPoCExecutionContext
+            context = self.autopoc_factory(self.service, filename, chain)
+            if (type(context) is not AutoPoCExecutionContext or context.service is not self.service or
+                    context.declaration is not None):
+                raise TypeError("fresh explicitly configured AutoPoCExecutionContext required")
+            self.service.put(chain, json.dumps(dict(child_context=type(context).__name__, row_id=row)))
+            from orchestrator import dispatch_analysis
+            dispatch_analysis(prepared, analysis_type="autopoc", execution_context=context)
+            if context.outcome is None:
+                raise ValueError("AutoPoC profile did not finalize its own evidence")
+            context.release()
+            disclosure = context.disclosure
+            if disclosure is not None:
+                token = uuid4().hex
+                dimensions = tuple(d for d, needed in (("source", disclosure.source_limited),
+                    ("profile", disclosure.profile_limited)) if needed)
+                pending = dict(token=token, chain=chain, row_id=row, run=context.run,
+                    disclosure_id=disclosure.identity, disclosure=disclosure,
+                    dimensions=dimensions, index=0, context=context,
+                    chat_id=chat_id, user_id=user_id, authorizations=[])
+                self.pending_consent[token] = pending
+                self.persist(chain, "consent-offered", row_id=row, run_id=context.run,
+                    disclosure_id=disclosure.identity, dimensions=dimensions,
+                    chat_id=chat_id, user_id=user_id)
+                self._send_consent(pending, disclosure)
+            result = self._profile_result(context)
+            self.persist(chain, "child-link", row_id=row, child_run_id=context.run)
+            self._send_result(chain, row, result)
+            return result
+        except Exception as exc:
+            logger.warning("Telegram W1 AutoPoC failed: %s", type(exc).__name__)
+            return self.blocked(chain, row, "Approved AutoPoC execution or evidence preservation failed", profile="AutoPoC")
+
+
 class TelegramNotifier:
     def __init__(self, token: str = "", chat_id: str = ""):
         self.token = token or os.environ.get("TELEGRAM_BOT_TOKEN", "")
@@ -86,7 +744,7 @@ class TelegramNotifier:
 
 
 class TelegramBot:
-    def __init__(self, token: str = ""):
+    def __init__(self, token: str = "", execution_context=None):
         self.token = token or os.environ.get("TELEGRAM_BOT_TOKEN", "")
         self.base = f"https://api.telegram.org/bot{self.token}"
         self._running = False
@@ -98,6 +756,11 @@ class TelegramBot:
         self._processing: set = set()
         self._processing_lock = threading.Lock()
         self._rate_limiter = RateLimiter(max_requests=5, window=60)
+        self._w1_context = execution_context
+        if execution_context is not None:
+            if not isinstance(execution_context, TelegramExecutionContext):
+                raise TypeError("Telegram W1 requires an explicit TelegramExecutionContext")
+            execution_context.attach(self)
 
     # ── Typing indicator ────────────────────────────────────────
     def _send_action(self, chat_id: int, action: str = "typing"):
@@ -238,8 +901,9 @@ class TelegramBot:
             self._save_stats(stats)
 
     # ── Multi-chain explorer ────────────────────────────────────
-    def _fetch_chain_code(self, address: str) -> str:
-        for chain, info in CHAIN_EXPLORERS.items():
+    def _fetch_chain_code(self, address: str, provider=None, with_identity=False):
+        providers = ((provider, CHAIN_EXPLORERS[provider]),) if provider in CHAIN_EXPLORERS else tuple(CHAIN_EXPLORERS.items())
+        for chain, info in providers:
             apikey = os.environ.get(info["key_var"], "")
             if not apikey:
                 continue
@@ -251,17 +915,32 @@ class TelegramBot:
                 data = resp.json()
                 if data.get("status") != "1":
                     continue
-                src = data["result"][0].get("SourceCode", "")
+                result = data["result"][0]
+                src = result.get("SourceCode", "")
+                units = []
                 if src.startswith("{"):
                     try:
                         meta = json.loads(src)
-                        src = "\n\n".join(
-                            v.get("content", "") for v in meta.get("sources", {}).values()
-                        ) or src
+                        sources = meta.get("sources", {})
+                        units = [(path, value.get("content", "").encode("utf-8"))
+                                 for path, value in sources.items() if isinstance(value, dict)]
+                        src = "\n\n".join(v.get("content", "") for v in sources.values()
+                                           if isinstance(v, dict)) or src
                     except Exception:
                         pass
                 if src.strip():
-                    return src[:5000]
+                    limited = src[:5000]
+                    if with_identity:
+                        return dict(source=limited, original_source=src, units=tuple(units),
+                            provider=chain, chain=chain, address=address,
+                            package_identity=result.get("ContractName"),
+                            compiler=result.get("CompilerVersion"),
+                            compiler_version=result.get("CompilerVersion"),
+                            proxy_address=result.get("Proxy"),
+                            implementation_address=result.get("Implementation"),
+                            reduction={"source_chars": len(src), "retained_chars": len(limited),
+                                       "slice": "Telegram Explorer source slice at 5000 characters"})
+                    return limited
             except Exception:
                 continue
         return ""
@@ -290,7 +969,7 @@ class TelegramBot:
             return ""
 
     # ── Message handler ─────────────────────────────────────────
-    def _handle_message(self, text: str, chat_id: int, msg_id: int = None):
+    def _handle_message(self, text: str, chat_id: int, msg_id: int = None, user_id: int = None):
         if not self._rate_limiter.allow(chat_id):
             self._send(chat_id, "⏳ Please wait a moment before sending another request.")
             return
@@ -328,19 +1007,36 @@ class TelegramBot:
             return
 
         if cmd == "/audit":
-            code = text[6:].strip()
+            raw_body = text[re.search(r"\S+", text).end():] if self._w1_context is not None else text[6:]
+            code = raw_body.strip()
             if len(code) < 20:
                 self._send(chat_id, "Send the code after /audit:\n`/audit pragma solidity ^0.8.0; ...`")
                 return
-            self._dispatch(self._run_audit, chat_id, code)
+            w1_call = None
+            if self._w1_context is not None:
+                w1_call = dict(row="T01", raw=text, requested="/audit", user_id=user_id,
+                    raw_body=raw_body, code=code, filename="telegram-audit.sol",
+                    reduction=dict(command_separator="/audit", body_chars=len(raw_body),
+                        leading_trimmed=len(raw_body) - len(raw_body.lstrip()),
+                        trailing_trimmed=len(raw_body) - len(raw_body.rstrip()),
+                        parsed_chars=len(code), source_slice_chars=min(len(code), 3000)))
+            if w1_call is None:
+                self._dispatch(self._run_audit, chat_id, code)
+            else:
+                self._dispatch(self._run_audit, chat_id, code, w1_call=w1_call)
             return
 
         if cmd == "/poc":
-            code = text[4:].strip()
+            raw_body = text[re.search(r"\S+", text).end():] if self._w1_context is not None else text[4:]
+            code = raw_body.strip()
             if len(code) < 20:
                 self._send(chat_id, "Send the code after /poc:\n`/poc pragma solidity ^0.8.0; ...`")
                 return
-            self._dispatch(self._run_poc, chat_id, code)
+            if self._w1_context is not None:
+                self._dispatch(self._run_poc, chat_id, code,
+                    w1_call=dict(raw=text, raw_body=raw_body, user_id=user_id))
+            else:
+                self._dispatch(self._run_poc, chat_id, code)
             return
 
         if cmd == "/gas":
@@ -361,16 +1057,30 @@ class TelegramBot:
 
         m = GITHUB_RE.search(text)
         if m:
-            self._dispatch(self._handle_github, chat_id, m.group(0))
+            if self._w1_context is not None:
+                self._dispatch(self._handle_github, chat_id, m.group(0), user_id, text)
+            else:
+                self._dispatch(self._handle_github, chat_id, m.group(0))
             return
 
         addr = ADDRESS_RE.search(text)
         if addr and len(text) < 50:
-            self._dispatch(self._handle_address, chat_id, addr.group(0))
+            if self._w1_context is not None:
+                self._dispatch(self._handle_address, chat_id, addr.group(0), user_id, text)
+            else:
+                self._dispatch(self._handle_address, chat_id, addr.group(0))
             return
 
         if len(text) > 30:
-            self._dispatch(self._run_audit, chat_id, text)
+            w1_call = None if self._w1_context is None else dict(row="T02", raw=text,
+                requested="generic free text", user_id=user_id, raw_body=text,
+                code=text, filename="telegram-message.sol",
+                reduction=dict(command_separator=None, source_trim="none", source_slice_chars=min(len(text), 3000),
+                    classification="generic free text", body_boundary="whole message"))
+            if w1_call is None:
+                self._dispatch(self._run_audit, chat_id, text)
+            else:
+                self._dispatch(self._run_audit, chat_id, text, w1_call=w1_call)
         else:
             self._send(chat_id, "Send a longer code, or use /help", keyboard=self._main_keyboard())
 
@@ -379,6 +1089,15 @@ class TelegramBot:
         data = cb.get("data", "")
         chat_id = cb["message"]["chat"]["id"]
         msg_id = cb["message"]["message_id"]
+
+        if self._w1_context is not None:
+            data = cb.get("data", "")
+            if data.startswith(("w1sel:", "w1cons:")):
+                if self._w1_context.handle_callback(cb):
+                    return
+            elif data.startswith("w1provider:"):
+                if self._w1_context.provider_callback(cb):
+                    return
 
         if data == "audit_help":
             self._answer_callback(cb_id, "Send the contract code")
@@ -426,7 +1145,7 @@ class TelegramBot:
         else:
             self._answer_callback(cb_id)
 
-    def _handle_document(self, doc, chat_id: int):
+    def _handle_document(self, doc, chat_id: int, user_id: int = None):
         if not self._rate_limiter.allow(chat_id):
             self._send(chat_id, "⏳ Please wait a moment before sending another request.")
             return
@@ -444,6 +1163,36 @@ class TelegramBot:
                 return
             dl = requests.get(f"https://api.telegram.org/file/bot{self.token}/{file_path}", timeout=30)
             if dl.status_code != 200:
+                return
+            if self._w1_context is not None:
+                original = dl.content
+                raw = dict(file_name=file_name, file_size=doc.get("file_size"),
+                    file_unique_id=doc.get("file_unique_id"))
+                if ext == ".zip":
+                    self._w1_context.zip_document(chat_id, user_id, raw, file_name, original)
+                    return
+                from w1.snapshot import digest
+                chain = self._w1_context.begin("T03", raw, "non-ZIP document audit",
+                    chat_id=chat_id, user_id=user_id, filename=file_name,
+                    extension=ext, downloaded_digest=digest(original), byte_count=len(original))
+                if ext == ".move":
+                    self._w1_context.effective(chain, "T03", "blocked Move source", None,
+                        filename=file_name, source_digest=digest(original))
+                    self._w1_context.service.put(chain, original, "blocked-intake")
+                    self._w1_context._blocked_move(chain, "T03", (type("PathItem", (), {"path": file_name})(),), None)
+                    return
+                try:
+                    decoded = original.decode("utf-8", errors="strict")
+                except UnicodeDecodeError:
+                    self._w1_context.service.put(chain, original, "blocked-intake")
+                    self._w1_context.blocked(chain, "T03", "document bytes are not valid strict UTF-8", profile="Standard",
+                        source_digest=digest(original), byte_count=len(original))
+                    return
+                effective = decoded[:5000]
+                reduction = dict(byte_count=len(original), decoded_chars=len(decoded), retained_chars=len(effective),
+                    encoding="strict UTF-8", source_slice_chars=5000, source_slice_applied=len(decoded) > 5000)
+                self._w1_context.source(chain, "T03", raw, effective, file_name,
+                    requested="non-ZIP document audit", reduction=reduction, original=original)
                 return
             tmp = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
             tmp.write(dl.content)
@@ -465,7 +1214,10 @@ class TelegramBot:
             # URL, which contains the bot token (…/file/bot<TOKEN>/…).
             logger.warning("File download failed: %s", type(e).__name__)
 
-    def _handle_github(self, chat_id: int, url: str):
+    def _handle_github(self, chat_id: int, url: str, user_id: int = None, raw: str = None):
+        if self._w1_context is not None:
+            self._w1_context.github(chat_id, url, user_id, raw)
+            return
         self._send(chat_id, f"🔄 Downloading `{url}`...")
         try:
             from github_loader import extract_repo_info, get_all_sol_files
@@ -531,7 +1283,10 @@ class TelegramBot:
         diff_text = "".join(diff)[:3500]
         self._send(chat_id, f"*📋 Diff Result:*\n```diff\n{diff_text}\n```", parse_mode="Markdown")
 
-    def _handle_address(self, chat_id: int, address: str):
+    def _handle_address(self, chat_id: int, address: str, user_id: int = None, raw: str = None):
+        if self._w1_context is not None:
+            self._w1_context.explorer_provider_offer(chat_id, address, user_id, raw or address)
+            return
         self._send(chat_id, f"🔄 Fetching code from `{address}`...")
         self._send_action(chat_id)
         code = self._fetch_chain_code(address)
@@ -542,7 +1297,15 @@ class TelegramBot:
         self._send(chat_id, f"✅ Code fetched ({len(code)} chars)\n🔄 Analyzing...")
         self._run_audit(chat_id, code)
 
-    def _run_audit(self, chat_id: int, code: str):
+    def _run_audit(self, chat_id: int, code: str, w1_call=None):
+        if self._w1_context is not None and w1_call is not None:
+            chain = self._w1_context.begin(w1_call["row"], w1_call["raw"], w1_call["requested"],
+                chat_id=chat_id, user_id=w1_call.get("user_id"), command=w1_call.get("requested"),
+                command_body=w1_call.get("raw_body"), parsed_code=w1_call.get("code"),
+                reduction=w1_call.get("reduction"), classification=w1_call.get("reduction", {}).get("classification"))
+            self._w1_context.source(chain, w1_call["row"], w1_call["raw"], code,
+                w1_call["filename"], requested="audit", reduction=w1_call["reduction"])
+            return
         try:
             from agents import analyze_code
         except Exception as e:
@@ -570,7 +1333,10 @@ class TelegramBot:
         finally:
             stop.set()
 
-    def _run_poc(self, chat_id: int, code: str):
+    def _run_poc(self, chat_id: int, code: str, w1_call=None):
+        if self._w1_context is not None and w1_call is not None:
+            self._w1_context.autopoc(chat_id, code, **w1_call)
+            return
         from orchestrator import dispatch_analysis
         dots = ["🔬 Auto-PoC Audit", "🔬 Auto-PoC Audit.", "🔬 Auto-PoC Audit..", "🔬 Auto-PoC Audit..."]
         stop = threading.Event()
@@ -636,12 +1402,13 @@ class TelegramBot:
                         continue
                     msg = update.get("message", {})
                     chat_id = msg.get("chat", {}).get("id")
+                    user_id = msg.get("from", {}).get("id")
                     text = msg.get("text", "")
                     doc = msg.get("document")
                     if doc and chat_id:
-                        self._handle_document(doc, chat_id)
+                        self._handle_document(doc, chat_id, user_id)
                     elif text and chat_id:
-                        self._handle_message(text, chat_id, msg.get("message_id"))
+                        self._handle_message(text, chat_id, msg.get("message_id"), user_id)
             except Exception:
                 # Failures were previously swallowed invisibly (M20
                 # remediation): log the full traceback, then cool down.
