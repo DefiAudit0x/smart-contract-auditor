@@ -239,6 +239,16 @@ def api_contract(chain, address):
     # Explorer API keys travel in a header, never the query string: URLs get
     # logged by gunicorn access logs and reverse proxies (M4 remediation).
     api_key = request.headers.get("X-Explorer-Key", "")
+    options = request.get_json(silent=True)
+    if not isinstance(options, dict):
+        options = request.form
+    from w1.adapters.batch_service import enabled, explorer, withheld
+    try:
+        w1 = enabled(options.get("w1_enabled", "false"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if w1 and app.config.get("W1_SERVICE") is None:
+        return jsonify(withheld("W1 service is not explicitly configured")), 503
     # Validate the chain before it reaches load_from_explorer so unsupported
     # values are rejected at the boundary (M4 remediation).
     if chain not in CHAIN_CONFIG:
@@ -247,6 +257,13 @@ def api_contract(chain, address):
     data = load_from_explorer(address, chain, api_key)
     if not data:
         return jsonify({"error": "Contract not found"}), 404
+    if w1:
+        try:
+            return jsonify(explorer(app.config["W1_SERVICE"], chain, address, data, options))
+        except (TypeError, ValueError) as exc:
+            return jsonify(withheld(str(exc))), 400
+        except Exception:
+            return jsonify(withheld("Explorer evidence unavailable or preservation failed")), 503
     result = analyze_code(data["code"])
     return jsonify({
         "contract": data["name"],
@@ -269,6 +286,23 @@ def api_batch():
     workers = data.get("workers", 4)
     if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= MAX_BATCH_WORKERS:
         return jsonify({"error": f"Field 'workers' must be an integer from 1 to {MAX_BATCH_WORKERS}"}), 400
+    from w1.adapters.batch_service import BatchExecutionContext, enabled, withheld
+    try:
+        w1 = enabled(data.get("w1_enabled", "false"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if w1:
+        service = app.config.get("W1_SERVICE")
+        if service is None:
+            return jsonify(withheld("W1 service is not explicitly configured")), 503
+        import json
+        try:
+            return jsonify(batch_audit(root, workers, execution_context=BatchExecutionContext(
+                service, "K15", json.dumps(data))))
+        except (TypeError, ValueError) as exc:
+            return jsonify(withheld(str(exc))), 400
+        except Exception:
+            return jsonify(withheld("Batch evidence unavailable or preservation failed")), 503
     result = batch_audit(root, workers)
     return jsonify(result)
 
