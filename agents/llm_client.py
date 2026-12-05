@@ -3,6 +3,9 @@ import json
 import logging
 import re
 import time
+from contextlib import contextmanager
+from dataclasses import replace
+
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Optional
 
@@ -16,6 +19,7 @@ from config import (
 )
 from cli_display import console
 from agents.cache import _cache_get, _cache_set
+from w1.transport import AttemptSeries
 
 logger = logging.getLogger(__name__)
 
@@ -102,13 +106,30 @@ def _validate_text_input(prompt: str) -> str:
 def _truncate_key(key: str) -> str:
     return f"...{key[-4:]}" if len(key) > 8 else "***"
 
-def _call_ollama(model_name: str, prompt: str, timeout: int = 0) -> str:
+
+@contextmanager
+def _transport_attempt(series, model_id, payload):
+    """Serialize once and send those exact UTF-8 bytes on the opt-in path."""
+    if series.observation is None:
+        yield {"json": payload}, None
+        return
+    serialized = json.dumps(payload, allow_nan=False)
+    with series.attempt(serialized, model_id) as observed:
+        yield {"data": serialized.encode("utf-8")}, observed
+
+
+def _call_ollama(model_name: str, prompt: str, timeout: int = 0, *, observation=None) -> str:
     """Call Ollama model API (local or cloud via OpenAI-compatible endpoint)."""
     prompt = _validate_text_input(prompt)
     if not prompt:
         return "ERROR: Image files are not supported. Please upload smart contract source code."
     cached = _cache_get(f"ollama:{model_name}", prompt)
     if cached is not None:
+        if observation is not None:
+            payload = ({"model": model_name, "messages": [{"role": "user", "content": prompt}],
+                        "stream": False, "temperature": TEMPERATURE} if OLLAMA_API_KEY else
+                       {"model": model_name, "prompt": prompt, "stream": False, "temperature": TEMPERATURE})
+            observation.cache_hit(cached, json.dumps(payload, allow_nan=False), model_name)
         return cached
     timeout = timeout or OLLAMA_TIMEOUT
     if OLLAMA_API_KEY:
@@ -130,19 +151,27 @@ def _call_ollama(model_name: str, prompt: str, timeout: int = 0) -> str:
         headers = {}
         payload = {"model": model_name, "prompt": prompt, "stream": False, "temperature": TEMPERATURE}
         console.log(f"[bold magenta]Ollama: {model_name}[/]")
+    if observation is not None:
+        headers = dict(headers, **{"Content-Type": "application/json"})
+    series = AttemptSeries(observation)
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
-            resp.raise_for_status()
-            data = resp.json()
-            if 'error' in data:
-                raise Exception(data['error'])
-            if OLLAMA_API_KEY:
-                result = data.get("message", {}).get("content", "")
-            else:
-                result = data.get("response", "")
-            _cache_set(f"ollama:{model_name}", prompt, result)
-            return result
+            with _transport_attempt(series, model_name, payload) as (wire, observed):
+                resp = requests.post(url, headers=headers, **wire, timeout=timeout)
+                if observed is not None:
+                    observed.received(resp)
+                resp.raise_for_status()
+                data = resp.json()
+                if 'error' in data:
+                    raise Exception(data['error'])
+                if OLLAMA_API_KEY:
+                    result = data.get("message", {}).get("content", "")
+                else:
+                    result = data.get("response", "")
+                if observed is not None:
+                    observed.response(result)
+                _cache_set(f"ollama:{model_name}", prompt, result)
+                return result
         except (requests.ConnectionError, requests.Timeout) as e:
             backoff = INITIAL_BACKOFF * (2 ** (attempt - 1))
             logger.warning(f"Ollama connection error (attempt {attempt}/{MAX_RETRIES}) — waiting {backoff:.0f}s...")
@@ -155,7 +184,7 @@ def _call_ollama(model_name: str, prompt: str, timeout: int = 0) -> str:
 
 
 def _stream_ollama(model_name: str, prompt: str, timeout: int = 300,
-                   total_timeout=None, idle_timeout=None):
+                   total_timeout=None, idle_timeout=None, *, observation=None):
     """Generator that yields tokens from Ollama as they arrive (SSE-style).
 
     Bounded (issue #26): the stream ends with a generic error once the
@@ -187,41 +216,53 @@ def _stream_ollama(model_name: str, prompt: str, timeout: int = 300,
         url = f"{OLLAMA_BASE_URL.rstrip('/')}/api/generate"
         headers = {}
         payload = {"model": model_name, "prompt": prompt, "stream": True, "temperature": TEMPERATURE}
+    if observation is not None:
+        headers = dict(headers, **{"Content-Type": "application/json"})
+    series = AttemptSeries(observation)
     resp = None
     try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=idle, stream=True)
-        resp.raise_for_status()
-        full = []
-        started = time.monotonic()
-        for line in resp.iter_lines(decode_unicode=True):
-            if time.monotonic() - started > total:
-                yield _stream_error_event()
-                return
-            if not line:
-                continue
-            if line.startswith("data: "):
-                line = line[6:]
-            try:
-                chunk = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            # Check if the model returned an API-level error. The provider
-            # text is logged (redacted) only; the caller gets the generic
-            # error, never the raw provider body.
-            if 'error' in chunk:
-                _log_stream_error("ollama", Exception(str(chunk['error'])))
-                yield _stream_error_event()
-                return
-            if OLLAMA_API_KEY:
-                delta = chunk.get("message", {}).get("content", "")
-            else:
-                delta = chunk.get("response", "")
-            if delta:
-                full.append(delta)
-                yield f"data: {json.dumps({'token': delta})}\n\n"
-            if chunk.get("done"):
-                yield f"data: {json.dumps({'done': True, 'full': ''.join(full)})}\n\n"
-                return
+        with _transport_attempt(series, model_name, payload) as (wire, observed):
+            resp = requests.post(url, headers=headers, **wire, timeout=idle, stream=True)
+            if observed is not None:
+                observed.received(resp)
+            resp.raise_for_status()
+            full = []
+            started = time.monotonic()
+            for line in resp.iter_lines(decode_unicode=True):
+                if time.monotonic() - started > total:
+                    if observed is not None:
+                        observed.outcome = "timeout"
+                    yield _stream_error_event()
+                    return
+                if not line:
+                    continue
+                if line.startswith("data: "):
+                    line = line[6:]
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                # Check if the model returned an API-level error. The provider
+                # text is logged (redacted) only; the caller gets the generic
+                # error, never the raw provider body.
+                if 'error' in chunk:
+                    _log_stream_error("ollama", Exception(str(chunk['error'])))
+                    if observed is not None:
+                        observed.outcome = "failure"
+                    yield _stream_error_event()
+                    return
+                if OLLAMA_API_KEY:
+                    delta = chunk.get("message", {}).get("content", "")
+                else:
+                    delta = chunk.get("response", "")
+                if delta:
+                    full.append(delta)
+                    if observed is not None:
+                        observed.response_chunk(delta)
+                    yield f"data: {json.dumps({'token': delta})}\n\n"
+                if chunk.get("done"):
+                    yield f"data: {json.dumps({'done': True, 'full': ''.join(full)})}\n\n"
+                    return
     except Exception as e:
         _log_stream_error("ollama", e)
         yield _stream_error_event()
@@ -234,7 +275,7 @@ def _stream_ollama(model_name: str, prompt: str, timeout: int = 300,
 
 
 def _stream_openrouter(model_id: str, prompt: str, timeout: int = 300,
-                       total_timeout=None, idle_timeout=None):
+                       total_timeout=None, idle_timeout=None, *, observation=None):
     """Generator that yields tokens from OpenRouter as they arrive (SSE-style).
 
     Same bounds and sanitization as :func:`_stream_ollama` (issues #26
@@ -249,40 +290,49 @@ def _stream_openrouter(model_id: str, prompt: str, timeout: int = 300,
         yield _stream_error_event()
         return
     total, idle = _resolve_stream_timeouts(timeout, total_timeout, idle_timeout)
+    payload = {"model": model_id, "messages": [{"role": "user", "content": prompt}], "stream": True, "temperature": TEMPERATURE}
+    series = AttemptSeries(observation)
     resp = None
     try:
-        resp = requests.post(
-            f"{OPENROUTER_BASE_URL}/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json={"model": model_id, "messages": [{"role": "user", "content": prompt}], "stream": True, "temperature": TEMPERATURE},
-            timeout=idle, stream=True
-        )
-        resp.raise_for_status()
-        full = []
-        started = time.monotonic()
-        for line in resp.iter_lines(decode_unicode=True):
-            if time.monotonic() - started > total:
-                yield _stream_error_event()
-                return
-            if not line or not line.startswith("data: "):
-                continue
-            data_str = line[6:].strip()
-            if data_str == "[DONE]":
-                break
-            try:
-                chunk = json.loads(data_str)
-            except json.JSONDecodeError:
-                continue
-            choices = chunk.get("choices", [])
-            if not choices:
-                continue
-            delta = choices[0].get("delta", {})
-            content = delta.get("content", "")
-            if content:
-                full.append(content)
-                yield f"data: {json.dumps({'token': content})}\n\n"
-        if full:
-            yield f"data: {json.dumps({'done': True, 'full': ''.join(full)})}\n\n"
+        with _transport_attempt(series, model_id, payload) as (wire, observed):
+            resp = requests.post(
+                f"{OPENROUTER_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                **wire,
+                timeout=idle, stream=True
+            )
+            if observed is not None:
+                observed.received(resp)
+            resp.raise_for_status()
+            full = []
+            started = time.monotonic()
+            for line in resp.iter_lines(decode_unicode=True):
+                if time.monotonic() - started > total:
+                    if observed is not None:
+                        observed.outcome = "timeout"
+                    yield _stream_error_event()
+                    return
+                if not line or not line.startswith("data: "):
+                    continue
+                data_str = line[6:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices", [])
+                if not choices:
+                    continue
+                delta = choices[0].get("delta", {})
+                content = delta.get("content", "")
+                if content:
+                    full.append(content)
+                    if observed is not None:
+                        observed.response_chunk(content)
+                    yield f"data: {json.dumps({'token': content})}\n\n"
+            if full:
+                yield f"data: {json.dumps({'done': True, 'full': ''.join(full)})}\n\n"
     except Exception as e:
         _log_stream_error("openrouter", e)
         yield _stream_error_event()
@@ -294,19 +344,23 @@ def _stream_openrouter(model_id: str, prompt: str, timeout: int = 300,
                 pass
 
 
-def call_model(model_id: str, prompt: str, timeout: int = 0) -> str:
+def call_model(model_id: str, prompt: str, timeout: int = 0, *, observation=None) -> str:
     try:
         asyncio.get_running_loop()
         logger.warning("call_model() is synchronous — use async_call_model() in async context")
     except RuntimeError:
         pass
     if API_PROVIDER == "ollama":
-        return _call_ollama(OLLAMA_MODEL, prompt, timeout)
+        return _call_ollama(OLLAMA_MODEL, prompt, timeout,
+                            **({"observation": observation} if observation else {}))
     prompt = _validate_text_input(prompt)
     if not prompt:
         return "ERROR: Image files are not supported. Please upload smart contract source code."
     cached = _cache_get(model_id, prompt)
     if cached is not None:
+        if observation is not None:
+            payload = {"model": model_id, "messages": [{"role": "user", "content": prompt}], "temperature": TEMPERATURE}
+            observation.cache_hit(cached, json.dumps(payload, allow_nan=False), model_id)
         return cached
     timeout = timeout or TIMEOUT
     current_key = get_api_key()
@@ -315,33 +369,36 @@ def call_model(model_id: str, prompt: str, timeout: int = 0) -> str:
     info = FREE_MODELS.get(model_id, {})
     ctx = info.get("context", 0)
     console.log(f"[bold cyan]{model_id}[/]  [dim]context: {ctx:,}  key: {key_suffix}[/]")
+    payload = {"model": model_id, "messages": [{"role": "user", "content": prompt}], "temperature": TEMPERATURE}
+    series = AttemptSeries(observation)
     last_err = None
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            resp = requests.post(
-                f"{OPENROUTER_BASE_URL}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {current_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": model_id,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": TEMPERATURE,
-                },
-                timeout=timeout,
-            )
-            if resp.status_code == 429:
-                backoff = INITIAL_BACKOFF * (2 ** (attempt - 1))
-                console.log(f"[yellow]Rate limit (attempt {attempt}/{MAX_RETRIES}) — waiting {backoff:.0f}s...[/]")
-                time.sleep(backoff)
-                continue
-            elif resp.status_code == 402:
-                raise requests.HTTPError("402 Payment Required — API key is invalid or has insufficient credits", response=resp)
-            resp.raise_for_status()
-            result = resp.json()["choices"][0]["message"]["content"]
-            _cache_set(model_id, prompt, result)
-            return result
+            with _transport_attempt(series, model_id, payload) as (wire, observed):
+                resp = requests.post(
+                    f"{OPENROUTER_BASE_URL}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {current_key}",
+                        "Content-Type": "application/json",
+                    },
+                    **wire,
+                    timeout=timeout,
+                )
+                if observed is not None:
+                    observed.received(resp)
+                if resp.status_code == 429:
+                    backoff = INITIAL_BACKOFF * (2 ** (attempt - 1))
+                    console.log(f"[yellow]Rate limit (attempt {attempt}/{MAX_RETRIES}) — waiting {backoff:.0f}s...[/]")
+                    time.sleep(backoff)
+                    continue
+                elif resp.status_code == 402:
+                    raise requests.HTTPError("402 Payment Required — API key is invalid or has insufficient credits", response=resp)
+                resp.raise_for_status()
+                result = resp.json()["choices"][0]["message"]["content"]
+                if observed is not None:
+                    observed.response(result)
+                _cache_set(model_id, prompt, result)
+                return result
         except requests.HTTPError as e:
             if e.response.status_code in (502, 503, 504):
                 backoff = INITIAL_BACKOFF * (2 ** (attempt - 1))
@@ -357,7 +414,7 @@ def call_model(model_id: str, prompt: str, timeout: int = 0) -> str:
     raise Exception(f"Failed after {MAX_RETRIES} attempts. API key is invalid or rate-limited.")
 
 
-def call_model_with_fallback(prompt: str, timeout: int = 0, model_chain: Optional[List[str]] = None) -> str:
+def call_model_with_fallback(prompt: str, timeout: int = 0, model_chain: Optional[List[str]] = None, *, observation=None) -> str:
     try:
         asyncio.get_running_loop()
         logger.warning("call_model_with_fallback() is synchronous — use async_call_model() in async context")
@@ -367,12 +424,14 @@ def call_model_with_fallback(prompt: str, timeout: int = 0, model_chain: Optiona
         model_chain = MODEL_FALLBACK_CHAIN
     last_error = ""
     timeout = timeout or TIMEOUT
-    for model_key in model_chain:
+    for chain_position, model_key in enumerate(model_chain):
         if model_key not in FREE_MODELS:
             continue
         model_id = FREE_MODELS[model_key]["id"]
         try:
-            return call_model(model_id, prompt, timeout)
+            return call_model(model_id, prompt, timeout,
+                              **({"observation": replace(observation, chain_position=chain_position)}
+                                 if observation else {}))
         except requests.HTTPError as e:
             last_error = str(e)
             if e.response.status_code == 402:
@@ -394,18 +453,21 @@ def _get_pool():
         _shared_pool = ThreadPoolExecutor(max_workers=PARALLEL_MAX_WORKERS)
     return _shared_pool
 
-def call_model_parallel(model_id: str, prompt: str, timeout: int = 0) -> str:
+def call_model_parallel(model_id: str, prompt: str, timeout: int = 0, *, observation=None) -> str:
     pool = _get_pool()
-    future = pool.submit(call_model, model_id, prompt, timeout)
+    future = pool.submit(call_model, model_id, prompt, timeout,
+                         **({"observation": observation} if observation else {}))
     return future.result()
 
 
-def run_parallel(work_items: List[Dict]) -> List[tuple]:
+def run_parallel(work_items: List[Dict], *, observation=None) -> List[tuple]:
     results: List[tuple] = []
     with ThreadPoolExecutor(max_workers=PARALLEL_MAX_WORKERS) as executor:
         futures = {}
         for i, item in enumerate(work_items):
-            future = executor.submit(call_model, item["model_id"], item["prompt"], item.get("timeout", 0))
+            item_observation = item.get("observation", observation)
+            future = executor.submit(call_model, item["model_id"], item["prompt"], item.get("timeout", 0),
+                                     **({"observation": item_observation} if item_observation else {}))
             futures[future] = item.get("label", item["model_id"])
         for future in as_completed(futures):
             label = futures[future]
@@ -417,45 +479,51 @@ def run_parallel(work_items: List[Dict]) -> List[tuple]:
     return results
 
 
-async def async_call_model(model_id: str, prompt: str, timeout: int = 0) -> str:
+async def async_call_model(model_id: str, prompt: str, timeout: int = 0, *, observation=None) -> str:
     import aiohttp
     if API_PROVIDER == "ollama":
         raise NotImplementedError("Async not supported for Ollama")
     cached = _cache_get(model_id, prompt)
     if cached is not None:
+        if observation is not None:
+            payload = {"model": model_id, "messages": [{"role": "user", "content": prompt}], "temperature": TEMPERATURE}
+            observation.cache_hit(cached, json.dumps(payload, allow_nan=False), model_id)
         return cached
     timeout = timeout or TIMEOUT
     info = FREE_MODELS.get(model_id, {})
     current_key = get_api_key()
+    payload = {"model": model_id, "messages": [{"role": "user", "content": prompt}], "temperature": TEMPERATURE}
+    series = AttemptSeries(observation)
     last_err = None
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    f"{OPENROUTER_BASE_URL}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {current_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": model_id,
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": TEMPERATURE,
-                    },
-                    timeout=aiohttp.ClientTimeout(total=timeout),
-                ) as resp:
-                    if resp.status == 429:
-                        backoff = INITIAL_BACKOFF * (2 ** (attempt - 1))
-                        console.log(f"[yellow]Async rate limit (attempt {attempt}/{MAX_RETRIES}) — waiting {backoff:.0f}s...[/]")
-                        await asyncio.sleep(backoff)
-                        continue
-                    elif resp.status == 402:
-                        raise aiohttp.ClientResponseError(resp.request_info, resp.history, status=402, message="402 Payment Required — API key is invalid or has insufficient credits")
-                    resp.raise_for_status()
-                    data = await resp.json()
-                    result = data["choices"][0]["message"]["content"]
-                    _cache_set(model_id, prompt, result)
-                    return result
+            with _transport_attempt(series, model_id, payload) as (wire, observed):
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        f"{OPENROUTER_BASE_URL}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {current_key}",
+                            "Content-Type": "application/json",
+                        },
+                        **wire,
+                        timeout=aiohttp.ClientTimeout(total=timeout),
+                    ) as resp:
+                        if observed is not None:
+                            observed.outcome = "success" if 200 <= resp.status < 300 else "failure"
+                        if resp.status == 429:
+                            backoff = INITIAL_BACKOFF * (2 ** (attempt - 1))
+                            console.log(f"[yellow]Async rate limit (attempt {attempt}/{MAX_RETRIES}) — waiting {backoff:.0f}s...[/]")
+                            await asyncio.sleep(backoff)
+                            continue
+                        elif resp.status == 402:
+                            raise aiohttp.ClientResponseError(resp.request_info, resp.history, status=402, message="402 Payment Required — API key is invalid or has insufficient credits")
+                        resp.raise_for_status()
+                        data = await resp.json()
+                        result = data["choices"][0]["message"]["content"]
+                        if observed is not None:
+                            observed.response(result)
+                        _cache_set(model_id, prompt, result)
+                        return result
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             backoff = INITIAL_BACKOFF * (2 ** (attempt - 1))
             logger.warning(f"Async connection error (attempt {attempt}/{MAX_RETRIES}) — waiting {backoff:.0f}s...")
@@ -464,11 +532,25 @@ async def async_call_model(model_id: str, prompt: str, timeout: int = 0) -> str:
     raise Exception(f"Async call failed after {MAX_RETRIES} attempts. API key is invalid or rate-limited. Last: {last_err}")
 
 
-def _call_groq(prompt: str) -> str:
+def _call_groq(prompt: str, *, observation=None) -> str:
     from groq import Groq
     from config import GROQ_API_KEY, GROQ_MODEL
     logger.info("Calling Groq (Llama 3)...")
-    client = Groq(api_key=GROQ_API_KEY)
+    client_options = {}
+    if observation is not None:
+        import httpx
+        series = AttemptSeries(observation)
+
+        class ObservedClient(httpx.Client):
+            def send(self, request, *args, **kwargs):
+                with series.attempt(request.content.decode("utf-8"), GROQ_MODEL) as observed:
+                    response = super().send(request, *args, **kwargs)
+                    observed.received(response)
+                    observed.response(response.read())
+                    return response
+
+        client_options["http_client"] = ObservedClient()
+    client = Groq(api_key=GROQ_API_KEY, **client_options)
     response = client.chat.completions.create(
         model=GROQ_MODEL,
         messages=[{"role": "user", "content": prompt}],
