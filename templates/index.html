@@ -72,7 +72,7 @@
       </div>
     </div>
 
-    <div class="editor-body" id="editorBody">
+{% if request.args.get('w1_enabled') == 'true' %}{% include '_w1_selection.html' %}{% endif %}    <div class="editor-body" id="editorBody">
       <div class="tab-content active" id="tab-paste">
         <div class="multi-file-bar">
           <input type="text" id="fileName" class="file-name-input" placeholder="filename.sol" value="contract.sol">

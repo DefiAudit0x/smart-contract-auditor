@@ -50,7 +50,8 @@ footer { text-align:center; padding:1.5rem; color:var(--text-secondary); border-
     <form method="POST">
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="text" name="path" placeholder="Full path to Solidity files directory..." required>
-      <button type="submit" class="btn">Start Batch Audit</button>
+{% if request.args.get('w1_enabled') == 'true' %}{% include '_w1_selection.html' %}
+{% endif %}      <button type="submit" class="btn">Start Batch Audit</button>
     </form>
   </div>
 
@@ -63,7 +64,8 @@ footer { text-align:center; padding:1.5rem; color:var(--text-secondary); border-
         <input type="file" name="zipfile" id="fileInput" accept=".zip" style="display:none" onchange="handleFile(event)">
       </div>
       <div id="fileInfo" class="hidden file-name"></div>
-      <button type="submit" class="btn mt-1">Upload & Audit</button>
+{% if request.args.get('w1_enabled') == 'true' %}{% include '_w1_selection.html' %}
+{% endif %}      <button type="submit" class="btn mt-1">Upload & Audit</button>
     </form>
   </div>
 </div>
@@ -88,7 +90,10 @@ footer { text-align:center; padding:1.5rem; color:var(--text-secondary); border-
 
 <footer>VulnAudit — Smart Contract Security Analysis Engine</footer>
 
-<script nonce="{{ csp_nonce }}">
+{% if request.args.get('w1_enabled') == 'true' %}
+<script src="{{ url_for('static', filename='js/main.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/api.js') }}" defer></script>
+{% endif %}<script nonce="{{ csp_nonce }}">
 let uploadedFile = null;
 function switchTab(name, el) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
