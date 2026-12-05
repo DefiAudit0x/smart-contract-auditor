@@ -648,7 +648,7 @@ MENU_ITEMS = [
 ]
 
 
-def interactive_mode() -> None:
+def interactive_mode(execution_context=None) -> None:
     show_banner("Smart Contract Auditor")
     while True:
         if HAS_RICH:
@@ -662,7 +662,8 @@ def interactive_mode() -> None:
             console.print("Choose source:")
             for k, desc in MENU_ITEMS:
                 console.print(f"  {k}. {desc}")
-        choice = prompt_input("Enter choice")
+        choice = (prompt_input("Enter choice") if execution_context is None
+                  else execution_context.read("Enter choice: "))
 
         if choice == "0":
             console.print("[yellow]Exiting...[/]")
@@ -670,7 +671,8 @@ def interactive_mode() -> None:
 
         handler = INTERACTIVE_DISPATCH.get(choice)
         if handler:
-            handler()
+            if execution_context is None or not execution_context.interactive(choice):
+                handler()
         else:
             console.log("[red]Invalid choice, try again[/]")
 
@@ -679,7 +681,7 @@ class CLIApp:
     """Separated CLI interface from business logic"""
 
     @staticmethod
-    def run() -> None:
+    def run(execution_context=None) -> None:
         setup_output()
         ensure_report_dir()
 
@@ -728,9 +730,9 @@ class CLIApp:
             return
 
         if len(sys.argv) == 1:
-            interactive_mode()
+            interactive_mode(execution_context=execution_context)
         else:
-            cli_mode(args)
+            cli_mode(args, execution_context=execution_context)
 
 
 def _output_json(data: dict) -> None:
@@ -741,7 +743,9 @@ def _output_json(data: dict) -> None:
     console.log(f"[green]JSON saved:[/] {rpath}")
 
 
-def cli_mode(args: argparse.Namespace) -> None:
+def cli_mode(args: argparse.Namespace, execution_context=None) -> None:
+    if execution_context is not None:
+        return execution_context.flags(args, argv=tuple(sys.argv[1:]))
     show_banner("Smart Contract Auditor")
     code: Optional[str] = None
     label: str = "contract"
