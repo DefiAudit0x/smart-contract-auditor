@@ -222,7 +222,9 @@ def _extract_contract(code: str, focus_name: str) -> str:
 
 
 def hierarchical_audit(code: str, protocol_name: str = "Protocol", repo_url: str = "",
-                       focus: str = "") -> str:
+                       focus: str = "", execution_context=None) -> str:
+    if execution_context is not None:
+        return _w1_hierarchical_audit(code, protocol_name, focus, execution_context)
     if focus:
         code = _extract_contract(code, focus)
 
@@ -263,6 +265,53 @@ def hierarchical_audit(code: str, protocol_name: str = "Protocol", repo_url: str
     final += storage_report + "\n"
     final += inheritance_report + "\n"
     return final
+
+
+def _w1_hierarchical_audit(code, protocol_name, focus, context):
+    # Fix the original scope before extraction or any auxiliary analysis.
+    context.start_hierarchy(code, LAYER1_AGENTS, LAYER2_AGENTS,
+                            auxiliary=('opcode', 'storage', 'inheritance', 'slither', 'mythril'))
+    if focus and _extract_contract(code, focus) != code:
+        context.problems.append('focus extraction narrows original source; revise submission')
+        return context.finish('')
+    if context.g0.state != 'passed':
+        return context.finish('')
+    external_text = []
+    def observed_tool(tool):
+        from w1.api import public
+        from w1.snapshot import artifact
+        findings = run_external_analyzers(code, tools=[tool])
+        raw = artifact(context.run + ':external:' + tool, json.dumps(public(tuple(findings)), sort_keys=True))
+        context.save((tool, 'raw external findings; execution status unknown', raw))
+        return findings_to_text(findings, max_per_tool=15) or 'No findings returned'
+    for tool in ('slither', 'mythril'):
+        try:
+            available = tool_available(tool)
+        except Exception as exc:
+            context.unavailable(tool, 'external availability unknown: ' + type(exc).__name__)
+            continue
+        if available:
+            # The legacy wrapper returns findings only, suppressing subprocess
+            # failures. Preserve that observation without inventing success.
+            text = context.auxiliary_stage(tool, lambda tool=tool: observed_tool(tool), observed_only=True)
+            external_text.append(text)
+        else:
+            context.unavailable(tool, 'external tool unavailable; no execution observed')
+    opcode = context.auxiliary_stage('opcode', lambda: analyze_opcodes(code))
+    context.auxiliary_stage('storage', lambda: analyze_storage_single(code))
+    context.auxiliary_stage('inheritance', lambda: analyze_inheritance(code))
+    extra = '### Opcode Analysis\n' + opcode[:2000] + '\n' + '\n'.join(external_text)
+    # This derived context is observed before any model call and tied to the
+    # fixed auxiliary source stages; it does not replace source/upstream duties.
+    context._extra_context = extra
+    context.save(('auxiliary-context', extra))
+    context.defer_finish = True
+    auditor = HierarchicalAuditor(LAYER1_AGENTS, LAYER2_AGENTS,
+        default_model='llama-3.3-70b', protocol_name=protocol_name, execution_context=context)
+    _, _, final = auditor.run(code, extra_context=extra)
+    context.defer_finish = False
+    report = context.attachment_report(final)
+    return context.finish(report, observed_merge=not context.critic_complete())
 
 
 def run_hierarchical_audit_interactive(code: str, focus: str = "",

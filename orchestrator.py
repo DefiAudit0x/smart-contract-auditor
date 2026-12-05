@@ -77,7 +77,8 @@ def dispatch_analysis(
         return multi_audit(code, team) if execution_context is None else multi_audit(code, team, execution_context=execution_context)
 
     if analysis_type == "hierarchical":
-        return hierarchical_audit(code, protocol_name, repo_url, focus=focus)
+        return (hierarchical_audit(code, protocol_name, repo_url, focus=focus) if execution_context is None else
+                hierarchical_audit(code, protocol_name, repo_url, focus=focus, execution_context=execution_context))
 
     return analyze_code(code)
 

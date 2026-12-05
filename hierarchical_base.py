@@ -56,11 +56,13 @@ class HierarchicalAuditor:
     """Reusable hierarchical auditor with configurable agents."""
 
     def __init__(self, layer1_agents: List[dict], layer2_agents: List[dict],
-                 default_model: str = "llama-3.3-70b", protocol_name: str = "Protocol"):
+                 default_model: str = "llama-3.3-70b", protocol_name: str = "Protocol",
+                 execution_context=None):
         self.layer1_agents = layer1_agents
         self.layer2_agents = layer2_agents
         self.default_model = default_model
         self.protocol_name = protocol_name
+        self.execution_context = execution_context
 
     def _save_progress(self, stage_key: str, data: dict) -> None:
         os.makedirs(REPORT_DIR, exist_ok=True)
@@ -124,6 +126,17 @@ class HierarchicalAuditor:
             logger.error(f"{agent_name} failed: {e}")
             return None
 
+    def _w1_source(self, code):
+        return truncate_code(code, self.default_model)
+
+    def _w1_call(self, agent, prompt, position, observation):
+        from config import FREE_MODELS
+        key = agent.chain_keys[position]
+        if key not in FREE_MODELS or FREE_MODELS[key]['id'] != agent.chain[position]:
+            raise ValueError('configured model changed after roster fixed')
+        return call_model_with_fallback(prompt, timeout=600, model_chain=[key],
+                                        observation=observation)
+
     def _summarize(self, reports: Dict[str, str], max_chars: int = 2000) -> str:
         out = ""
         for key, text in reports.items():
@@ -167,6 +180,8 @@ class HierarchicalAuditor:
 
     def run_layer1(self, code: str) -> Dict[str, str]:
         """Run layer 1 agents in parallel (independent specialized views)."""
+        if self.execution_context is not None:
+            return self.execution_context.layer1(self, code, self._w1_call)
         console.rule("[bold cyan]Layer 1: Specialized analysis[/]")
         key = self._progress_key("layer1", code)
         saved = self._load_progress(key)
@@ -202,6 +217,8 @@ class HierarchicalAuditor:
     def run_layer2(self, code: str, layer1_results: Dict[str, str],
                    extra_context: str = "") -> Dict[str, str]:
         """Run Layer 2: The Crucible (investigator, skeptic, critic)."""
+        if self.execution_context is not None:
+            return self.execution_context.layer2(self, code, layer1_results, extra_context, self._w1_call)
         console.rule("[bold magenta]Layer 2: The Crucible[/]")
         context = json.dumps(
             {"layer1_results": layer1_results, "extra_context": extra_context},
@@ -248,14 +265,26 @@ class HierarchicalAuditor:
     def run(self, code: str,
             extra_context: str = "") -> Tuple[Dict[str, str], Dict[str, str], str]:
         """Run full hierarchical analysis. Returns (layer1, layer2, final_report)."""
+        context = self.execution_context
+        if context is not None and context.declaration is None:
+            context.start_hierarchy(code, self.layer1_agents, self.layer2_agents, extra_context)
+        if context is not None:
+            context.preflight(self, code)
+        if context is not None and context.g0.state != 'passed':
+            return {}, {}, context.finish('')
         layer1 = self.run_layer1(code)
         layer2 = self.run_layer2(code, layer1, extra_context)
 
         critic_report = layer2.get("Critic")
-        if critic_report and critic_report != "(failed)":
+        if critic_report and critic_report != "(failed)" and (context is None or context.critic_complete()):
             final = critic_report
         else:
             logger.warning("Critic failed — using manual merge")
             final = self._merge_fallback(layer1, layer2)
 
+        if context is not None and not context.defer_finish:
+            final = context.finish(final, observed_merge=not context.critic_complete())
+            if context.delivery.envelope is None:
+                layer1 = {name: '(withheld)' for name in layer1}
+                layer2 = {name: '(withheld)' for name in layer2}
         return layer1, layer2, final

@@ -74,8 +74,9 @@ class AuditService:
     @staticmethod
     def run_hierarchical(code: str, protocol: str = "Protocol",
                           focus: str = "",
-                          repo_url: str = "") -> str:
-        return hierarchical_audit(code, protocol, repo_url, focus=focus)
+                          repo_url: str = "", execution_context=None) -> str:
+        return (hierarchical_audit(code, protocol, repo_url, focus=focus) if execution_context is None else
+                hierarchical_audit(code, protocol, repo_url, focus=focus, execution_context=execution_context))
 
     @staticmethod
     def run_parallel(code: str, n_workers: int = 3) -> Tuple[str, list]:
