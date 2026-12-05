@@ -17,7 +17,7 @@ DEFAULT_TEAM: List[str] = ["openrouter-free", "qwen3-coder", "nemotron-3-ultra"]
 LEAD_MODEL: str = "openrouter-free"
 
 
-def multi_audit(code: str, team: Optional[List[str]] = None) -> str:
+def multi_audit(code: str, team: Optional[List[str]] = None, execution_context=None) -> str:
     if team is None:
         team = DEFAULT_TEAM
 
@@ -25,6 +25,10 @@ def multi_audit(code: str, team: Optional[List[str]] = None) -> str:
     if not team:
         console.log("[red]❌ No valid models in the team[/]")
         return ""
+
+    if execution_context is not None:
+        if not execution_context.start("Multi", code, tuple(team), lead=LEAD_MODEL, fallback="openrouter-free"):
+            return execution_context.finish("")
 
     banner("🧠 Multi-Model Analysis")
     console.log(f"[bold]Team:[/] {', '.join(team)}")
@@ -35,14 +39,16 @@ def multi_audit(code: str, team: Optional[List[str]] = None) -> str:
         label = f"Analyst #{i} ({model_key})"
         console.rule(f"[bold cyan]{label}[/]" if HAS_RICH else f"\n--- {label} ---")
         try:
-            result = analyze_code(code, model_key=model_key)
+            result = (analyze_code(code, model_key=model_key) if execution_context is None else
+                      execution_context.analyst(i - 1, code, model_key, analyze_code))
             reports[label] = result
             console.log(f"[green]✅ {label} completed analysis[/]")
         except Exception as e:
             console.log(f"[red]❌ {label} failed: {e}[/]")
             try:
                 console.log("[yellow]🔄 Trying fallback...[/]")
-                result = analyze_code(code, model_key="openrouter-free")
+                result = (analyze_code(code, model_key="openrouter-free") if execution_context is None else
+                          execution_context.analyst(i - 1, code, "openrouter-free", analyze_code, fallback=True))
                 reports[f"{label} (fallback)"] = result
                 console.log("[green]✅ Success via fallback[/]")
             except:
@@ -52,22 +58,24 @@ def multi_audit(code: str, team: Optional[List[str]] = None) -> str:
 
     if not reports:
         console.log("[red]❌ All models failed![/]")
-        return "Analysis failed - all models currently unavailable. Try again later."
+        failure = "Analysis failed - all models currently unavailable. Try again later."
+        return failure if execution_context is None else execution_context.finish(failure)
 
     # ─── Phase 2: Discussion between models ───
     banner("🗣️ Phase 2: Discussion")
 
     discussion_prompt = _build_discussion_prompt(code, reports)
 
-    for lead_key in [LEAD_MODEL, "openrouter-free"]:
+    for lead_attempt, lead_key in enumerate([LEAD_MODEL, "openrouter-free"]):
         if lead_key not in FREE_MODELS:
             continue
         lead_id = FREE_MODELS[lead_key]["id"]
         try:
             console.log(f"[bold]🤖 Lead: {lead_key}[/] — generating final report...")
-            final_report = call_model(lead_id, discussion_prompt, timeout=300)
+            final_report = (call_model(lead_id, discussion_prompt, timeout=300) if execution_context is None else
+                            execution_context.discussion(discussion_prompt, call_model, lead_id, retry=bool(lead_attempt)))
             console.log("[green]✅ Final report ready![/]")
-            return final_report
+            return final_report if execution_context is None else execution_context.finish(final_report)
         except Exception as e:
             console.log(f"[yellow]⚠️ Lead model {lead_key} failed: {e}[/]")
 
@@ -75,7 +83,7 @@ def multi_audit(code: str, team: Optional[List[str]] = None) -> str:
     merged = "Multi-Model Report (without discussion):\n\n"
     for model, report in reports.items():
         merged += f"\n{'='*60}\n## Analysis: {model}\n{'='*60}\n{report}\n"
-    return merged
+    return merged if execution_context is None else execution_context.finish(merged, observed_merge=True)
 
 
 def _build_discussion_prompt(code: str, reports: Dict[str, str]) -> str:
