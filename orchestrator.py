@@ -39,6 +39,7 @@ def dispatch_analysis(
     repo_url: str = "",
     name: str = "Contract",
     team: Optional[list[str]] = None,
+    execution_context=None,
 ) -> str:
     """Route a code analysis request to the correct handler based on type."""
     if analysis_type == "opcodes":
@@ -73,7 +74,7 @@ def dispatch_analysis(
         return validate_with_poc_silent(critique, code)
 
     if analysis_type == "multi":
-        return multi_audit(code, team)
+        return multi_audit(code, team) if execution_context is None else multi_audit(code, team, execution_context=execution_context)
 
     if analysis_type == "hierarchical":
         return hierarchical_audit(code, protocol_name, repo_url, focus=focus)
@@ -84,6 +85,7 @@ def dispatch_analysis(
 def run_parallel_analysis(
     code: str,
     n_workers: int = 3,
+    execution_context=None,
 ) -> tuple[str, list]:
     """Run parallel analysis using multiple models."""
     from agents import run_parallel as _run_parallel
@@ -99,13 +101,32 @@ def run_parallel_analysis(
         {"model_id": FREE_MODELS[m]["id"], "prompt": prompt, "label": m}
         for m in models
     ]
-    results = _run_parallel(work_items)
+    if execution_context is not None:
+        if not execution_context.start("Parallel", code, tuple(models)):
+            return execution_context.finish(""), []
+        try:
+            results = _run_parallel(execution_context.work_items(work_items))
+        except Exception as exc:
+            results = [(model, None, str(exc)) for model in models]
+        execution_context.parallel_results(prompt, results)
+    else:
+        results = _run_parallel(work_items)
 
     combined = "# Parallel Analysis Report\n\n"
     for label, result, error in results:
         combined += f"\n--- {label} ---\n"
-        combined += result or f"Failed: {error}"
+        if execution_context is not None and error:
+            combined += f"Worker failure (no completed result): {error}"
+        else:
+            combined += result or f"Failed: {error}"
         combined += "\n"
+    if execution_context is not None:
+        # The aggregation input binds complete outputs OR explicit failures.
+        execution_context.aggregate(combined)
+        combined = execution_context.finish(combined)
+        if execution_context.delivery.envelope is None:
+            results = [(label, None, error or "W1 WITHHELD: substantive worker result preserved in the run record")
+                       for label, result, error in results]
     return combined, results
 
 

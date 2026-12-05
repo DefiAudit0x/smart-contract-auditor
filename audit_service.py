@@ -68,8 +68,8 @@ class AuditService:
         return initial, critique
 
     @staticmethod
-    def run_multi(code: str, team: Optional[List[str]] = None) -> str:
-        return multi_audit(code, team)
+    def run_multi(code: str, team: Optional[List[str]] = None, execution_context=None) -> str:
+        return multi_audit(code, team) if execution_context is None else multi_audit(code, team, execution_context=execution_context)
 
     @staticmethod
     def run_hierarchical(code: str, protocol: str = "Protocol",
