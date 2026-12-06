@@ -1,26 +1,40 @@
 """Real K13 evidence and fail-closed tampering checks.
 
-The positive test requires an environment key and executes the actual provider.
-Other tests deliberately retain their offline, unresolved baseline.
+Positive provider tests execute a reachable real provider. Offline tests retain
+the unresolved baseline and never install test model responses in production.
 """
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+import json
 import os
+import socket
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from w1.acceptance import EvidenceState, build_evidence_matrix
 from w1.authority import PROTECTED_FINDINGS
 from w1.governance import DeferralRecord, Governance
-from w1.k13_evidence import FIXTURE, produce_k13_evidence, qualified_registry_copy
-from w1.models import CheckResult, Status
+from w1.k13_evidence import (FIXTURE, _authorize_ollama_request,
+                             produce_k13_evidence, qualified_registry_copy)
+from w1.models import CheckResult, StageIdentity, Status
 from w1.registry import ConditionalState, draft_registry
-from w1.snapshot import digest
+from w1.snapshot import artifact, digest
 from w1.store import AccessPolicy, LocalEvidenceStore, Purpose
+from w1.transport import TransportAttempt, prove_json_round_trip
 
 OWNER = "k13-verifier"
+LOCAL_MODEL = "qwen2.5:0.5b"
+
+
+def ollama_reachable():
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 class K13EvidenceTests(unittest.TestCase):
@@ -47,6 +61,59 @@ class K13EvidenceTests(unittest.TestCase):
         production = produce_k13_evidence(self.store, self.governance, actor=OWNER)
         self.assertEqual(production.entry.state, EvidenceState.PASSED)
         self.assertEqual(production.review.partial_claim.combinations, ("K13",))
+
+    @unittest.skipUnless(ollama_reachable(), "Ollama loopback 127.0.0.1:11434 unavailable")
+    def test_k13_passes_with_real_local_ollama_pipeline_evidence(self):
+        import config
+        from agents import llm_client
+
+        settings = dict(API_PROVIDER="ollama", OLLAMA_MODEL=LOCAL_MODEL,
+                        OLLAMA_BASE_URL="http://127.0.0.1:11434", OLLAMA_API_KEY="",
+                        OLLAMA_TIMEOUT=1200)
+        with (patch.multiple(config, **settings),
+              patch.multiple(llm_client, **settings),
+              patch.dict(os.environ, {"OPENROUTER_API_KEY": ""})):
+            production = produce_k13_evidence(self.store, self.governance, actor=OWNER)
+        self.assertEqual(production.entry.state, EvidenceState.PASSED,
+                         production.entry.blockers)
+        self.assertEqual(production.review.partial_claim.combinations, ("K13",))
+
+    def test_local_ollama_guard_rejects_wrong_endpoint_model_and_credentials(self):
+        good = SimpleNamespace(url="http://127.0.0.1:11434/api/generate", method="POST",
+                               body=b'{"model":"qwen2.5:0.5b","prompt":"p","stream":false}',
+                               headers={})
+        self.assertEqual(_authorize_ollama_request(good, model=LOCAL_MODEL,
+            base_url="http://127.0.0.1:11434", api_key="")["prompt"], "p")
+        for changed, base_url, api_key in (
+            (dict(url="http://127.0.0.1:11435/api/generate"), "http://127.0.0.1:11434", ""),
+            (dict(body=b'{"model":"other","prompt":"p","stream":false}'),
+             "http://127.0.0.1:11434", ""),
+            ({}, "http://localhost:11434", ""),
+            ({}, "http://127.0.0.1:11434", "secret"),
+        ):
+            with self.subTest(changed=changed, base_url=base_url, api_key=api_key):
+                with self.assertRaises(RuntimeError):
+                    request = SimpleNamespace(**(vars(good) | changed))
+                    _authorize_ollama_request(request, model=LOCAL_MODEL,
+                                              base_url=base_url, api_key=api_key)
+
+    def test_local_wire_tampering_and_response_mismatch_remain_unproven(self):
+        stage = StageIdentity("Standard", "Source audit", "v1", "attempt", LOCAL_MODEL, "audit")
+        prompt = artifact("prompt", "exact local prompt")
+        result = artifact("result", "real response")
+
+        def transport(prompt_text="exact local prompt", response_text="real response"):
+            body = json.dumps(dict(model=LOCAL_MODEL, prompt=prompt_text,
+                                   stream=False, temperature=0.3))
+            wire = artifact(digest(body), body)
+            return TransportAttempt("attempt-id", "run", stage, wire, LOCAL_MODEL, 0,
+                                     "success", digest(response_text), ("local-transport-ref",))
+
+        for record, response in ((transport("tampered prompt"), result),
+                                 (transport(), artifact("swapped-result", "different response"))):
+            with self.subTest(wire=record.serialized_input.digest,
+                              response=response.digest), self.assertRaises(ValueError):
+                prove_json_round_trip(record, prompt, response, run_id="run", stage=stage)
 
     def test_k13_real_run_reports_missing_match_without_fabrication(self):
         production = self.produce()
