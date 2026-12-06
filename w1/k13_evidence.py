@@ -63,9 +63,31 @@ def _denied(*args, **kwargs):
     raise RuntimeError("K13 verifier forbids network and external execution")
 
 
+def _authorize_ollama_request(request, *, model, base_url, api_key):
+    """Authorize only the configured, unauthenticated local Ollama API call."""
+    endpoint = urlsplit(base_url)
+    url = urlsplit(request.url)
+    if (api_key or endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or
+            endpoint.port != 11434 or endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment or
+            url.scheme != "http" or url.hostname != "127.0.0.1" or url.port != 11434 or
+            url.path != "/api/generate" or url.query or url.fragment or
+            url.username is not None or url.password is not None or
+            request.method.upper() != "POST" or
+            getattr(request, "headers", {}).get("Authorization")):
+        return _denied()
+    try:
+        payload = json.loads(request.body)
+    except (TypeError, ValueError):
+        return _denied()
+    if (not isinstance(payload, dict) or payload.get("model") != model or
+            not isinstance(payload.get("prompt"), str) or payload.get("stream") is not False):
+        return _denied()
+    return payload
+
+
 @contextmanager
 def _provider_guard(failures):
-    """Isolated-process guard: verified HTTPS to OpenRouter, or fully offline.
+    """Isolated-process guard: OpenRouter HTTPS, Ollama loopback, or offline.
 
     URL authorization precedes DNS and sockets. Only addresses resolved for the
     approved request may connect; redirects are disabled. A transport failure
@@ -84,6 +106,7 @@ def _provider_guard(failures):
     """
     import requests
     import subprocess
+    import config
     from agents import llm_client
 
     proxy_url = urlsplit(os.environ.get("https_proxy") or
@@ -98,7 +121,8 @@ def _provider_guard(failures):
     def guarded_resolve(host, port, *args, **kwargs):
         addresses = scope.get()
         allowed = (host == "openrouter.ai" and port == 443) or (
-            proxy_host is not None and host == proxy_host and port == proxy_port)
+            proxy_host is not None and host == proxy_host and port == proxy_port) or (
+            config.API_PROVIDER == "ollama" and host == "127.0.0.1" and port == 11434)
         if addresses is None or not allowed:
             return _denied()
         result = resolve(host, port, *args, **kwargs)
@@ -114,6 +138,22 @@ def _provider_guard(failures):
     def guarded_send(session, request, **kwargs):
         key = os.environ.get("OPENROUTER_API_KEY", "")
         url = urlsplit(request.url)
+        if config.API_PROVIDER == "ollama":
+            if failures:
+                return _denied()
+            _authorize_ollama_request(request, model=config.OLLAMA_MODEL,
+                                      base_url=config.OLLAMA_BASE_URL,
+                                      api_key=config.OLLAMA_API_KEY)
+            # Local Ollama calls must not inherit the VM's ambient egress proxy.
+            kwargs.update(proxies={"http": "", "https": ""}, allow_redirects=False)
+            token = scope.set(set())
+            try:
+                return send(session, request, **kwargs)
+            except requests.RequestException as exc:
+                failures.append(type(exc).__name__ + ": " + str(exc))
+                raise
+            finally:
+                scope.reset(token)
         if (not key or failures or url.scheme != "https" or url.hostname != "openrouter.ai"
                 or url.port not in (None, 443) or url.username is not None or url.password is not None):
             return _denied()
@@ -177,6 +217,14 @@ def produce_k13_evidence(store, governance, *, actor, http=False):
     """
     import config
     key = os.environ.get("OPENROUTER_API_KEY", "")
+    if config.API_PROVIDER == "ollama":
+        endpoint = urlsplit(config.OLLAMA_BASE_URL)
+        if (key or config.OLLAMA_API_KEY or endpoint.scheme != "http" or
+                endpoint.hostname != "127.0.0.1" or endpoint.port != 11434 or
+                endpoint.path not in ("", "/")):
+            raise RuntimeError("K13 local mode requires unauthenticated Ollama at http://127.0.0.1:11434")
+    elif config.API_PROVIDER != "openrouter":
+        raise RuntimeError("K13 verifier permits only OpenRouter or loopback Ollama")
     if key and config.API_PROVIDER != "openrouter":
         raise RuntimeError("K13 verifier permits only the OpenRouter provider")
     model = (config.OLLAMA_MODEL if config.API_PROVIDER == "ollama" else
@@ -271,7 +319,8 @@ def collect_k13_evidence(service, run, response, *, http=False, consent_response
     mapping = _check(admission.profile == "Standard" and admission.status == "ADMITTED",
                      (created["admission"], created["declaration"]), "admission/mapping unresolved")
     variant = _check(admission.support_variant is not None,
-                     (created["admission"], created["snapshot"]), "no qualified deployment support variant")
+                     (created["admission"], created["snapshot"]),
+                     "deployment support variant is not explicitly qualified")
     chain = _check(len(proofs) == 2 and own_outcome is not None and own_outcome.complete,
                    tuple(r for r, _ in stages + outcomes), "required stages did not complete with independent MATCH")
     consent = _check(disclosure is not None and bool(consent_refs) and
