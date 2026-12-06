@@ -24,10 +24,12 @@ NON_CLAIMS = (
 def observe_final(*, observation_id: str, run_id: str, snapshot_digest: str, stage: StageIdentity,
                   serialized_input: Artifact, after_controlled_limits: bool | None,
                   downstream_preserved: bool | None, observer: str, evidence_ref: str) -> BoundaryObservation:
-    """Capture the artifact AFTER controlled assembly/serialization/limits.
+    """Capture the input AFTER controlled assembly/serialization/limits.
 
-    Transport success is intentionally not an availability input. Unknown later
-    provider handling must remain None and Phase 1 blocks successful Match.
+    For JSON transport this can be the locally round-trip-verified decoded
+    content; the HTTP entity remains separate transport evidence. Neither a
+    successful round trip nor a result-bound response proves later provider
+    handling. That uncertainty remains None and Phase 1 blocks successful Match.
     """
     if serialized_input.digest != digest(serialized_input.text):
         raise ValueError("final serialized input artifact identity differs")

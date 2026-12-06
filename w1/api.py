@@ -30,7 +30,7 @@ from .outcomes import StageEvidence, build_outcome
 from .reconcile import evaluate_match
 from .snapshot import _canonical, artifact, create_snapshot, digest, source_bytes
 from .store import DependencyCheck, Purpose
-from .transport import CacheCheck, TransportAttempt, TransportObservation
+from .transport import CacheCheck, TransportAttempt, TransportObservation, prove_json_round_trip
 
 VERSION = "w1-api-v1"
 SERVICE = "K13 Standard source audit and report validation"
@@ -170,12 +170,10 @@ class ExecutionContext:
                 transport = successes[-1]
                 # Establish the transport's actual prompt, not an earlier string.
                 try:
-                    payload = json.loads(transport.serialized_input.text)
-                    messages = payload.get("messages", [])
-                    carried = (payload.get("prompt") == prompt or any(
-                        m.get("content") == prompt for m in messages if isinstance(m, dict)))
-                    if not carried or payload.get("model") != slot.stage.participant:
-                        raise ValueError("serialized prompt/model differs")
+                    decoded, proof = prove_json_round_trip(transport, prompt_art, result,
+                        run_id=self.run, stage=slot.stage)
+                    proof_ref = svc.put(self.run, proof, slot.stage.attempt)
+                    svc.put(self.run, decoded.text, slot.stage.attempt)
                     if svc.boundary_observer is not None:
                         boundary = svc.boundary_observer(transport, prompt_art, self.snapshot, slot)
                         if not isinstance(boundary, BoundaryObservation) or (
@@ -187,9 +185,9 @@ class ExecutionContext:
                     else:
                         boundary = observe_final(observation_id=uuid4().hex, run_id=self.run,
                             snapshot_digest=self.snapshot.digest, stage=slot.stage,
-                            serialized_input=transport.serialized_input, after_controlled_limits=True,
-                            downstream_preserved=None, observer="local HTTP entity observer",
-                            evidence_ref=transport.attempt_id)
+                            serialized_input=decoded, after_controlled_limits=True,
+                            downstream_preserved=None, observer="local HTTP JSON round-trip and result observer",
+                            evidence_ref=proof_ref)
                 except Exception:
                     boundary = None
                     problems.append("final input attestation unavailable or inconsistent")
@@ -403,10 +401,18 @@ class W1Service:
                                tuple(mappings), tuple(literals), self.actor, run + ":assembly-proof:" + str(index))
         events = (event,)
         if stage.boundary and stage.boundary.artifact_id != prompt.artifact_id:
-            wire = next(t.serialized_input for t in reversed(stage.transport) if t.outcome == "success")
-            artifacts.append(wire)
-            events += (Transformation(run + ":serialize:" + str(index), 1, "http-json-serialization-unproven",
-                (prompt.artifact_id,), wire.artifact_id, None, None, self.actor, wire.digest),)
+            transport = next(t for t in reversed(stage.transport) if t.outcome == "success")
+            decoded, proof = prove_json_round_trip(transport, prompt, stage.result,
+                run_id=run, stage=stage.completion.stage)
+            if (stage.boundary.artifact_id != decoded.artifact_id or
+                    stage.boundary.evidence_ref != digest(proof)):
+                raise ValueError("decoded boundary differs from round-trip proof")
+            artifacts.append(decoded)
+            events += (Transformation(run + ":serialize:" + str(index), 1, "exact-copy",
+                (prompt.artifact_id,), decoded.artifact_id,
+                (RegionMapping(Region(prompt.artifact_id, 0, len(prompt.text)),
+                               Region(decoded.artifact_id, 0, len(decoded.text))),),
+                (), self.actor, digest(proof)),)
         return events, tuple(artifacts)
 
     def execute(self, run):

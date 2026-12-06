@@ -5,11 +5,63 @@ including SDK requests at the HTTP-client send boundary. No clocks or I/O.
 Sinks receive TransportAttempt or CacheCheck; sink failures never affect transport.
 """
 from dataclasses import dataclass
+import json
 import re
 from uuid import uuid4
 
 from .models import Artifact, Immutable, StageIdentity
 from .snapshot import digest
+
+
+def prove_json_round_trip(transport, prompt, result, *, run_id, stage):
+    """Prove local request decoding and result binding, never provider handling.
+
+    Only the single-input JSON shapes emitted by our adapters are supported.
+    Reject duplicate keys and competing input fields rather than assuming which
+    value a remote parser will choose. The returned artifact is decoded from
+    the observed HTTP entity, not copied from the prepared prompt.
+    """
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("ambiguous duplicate JSON key")
+            obj[key] = value
+        return obj
+
+    wire = transport.serialized_input
+    if (transport.run_id != run_id or transport.stage != stage or
+            transport.model_id != stage.participant or transport.outcome != "success" or
+            transport.response_digest != digest(result.text) or
+            result.digest != digest(result.text) or prompt.digest != digest(prompt.text) or
+            wire.artifact_id != digest(wire.text) or wire.digest != digest(wire.text)):
+        raise ValueError("request/result transport binding differs")
+    payload = json.loads(wire.text, object_pairs_hook=unique_object)
+    if not isinstance(payload, dict) or payload.get("model") != stage.participant:
+        raise ValueError("serialized model differs")
+    if "prompt" in payload and "messages" not in payload:
+        content = payload["prompt"]
+        field = "prompt"
+    elif "messages" in payload and "prompt" not in payload:
+        messages = payload["messages"]
+        if (not isinstance(messages, list) or len(messages) != 1 or
+                not isinstance(messages[0], dict) or
+                set(messages[0]) != {"role", "content"} or messages[0]["role"] != "user"):
+            raise ValueError("unsupported serialized messages")
+        content = messages[0]["content"]
+        field = "messages[0].content"
+    else:
+        raise ValueError("missing or competing serialized input")
+    if (not isinstance(content, str) or
+            content.encode("utf-8", errors="strict") != prompt.text.encode("utf-8", errors="strict")):
+        raise ValueError("serialized prompt bytes differ")
+    decoded = Artifact(prompt.artifact_id + ":decoded:" + transport.attempt_id, content, digest(content))
+    proof = json.dumps(dict(version="w1-json-round-trip-v1", run_id=run_id,
+        stage_digest=digest(stage), attempt_id=transport.attempt_id, wire_ref=wire.digest,
+        prompt_ref=prompt.digest, decoded_id=decoded.artifact_id, decoded_ref=decoded.digest,
+        model=transport.model_id, input_field=field, outcome=transport.outcome,
+        response_ref=transport.response_digest, downstream_preserved=None), sort_keys=True)
+    return decoded, proof
 
 
 @dataclass(frozen=True)
