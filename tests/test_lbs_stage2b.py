@@ -6,7 +6,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-import test_lbs_stage2a as a2
+from tests import test_lbs_stage2a as a2
 from w1.lbs import evidence as e
 from w1.lbs import verifier as v
 from w1.lbs import registry as reg
