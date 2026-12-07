@@ -172,3 +172,30 @@ from the recovered deliverables. Muse verified independently from disk:
   0 skipped** (9.720s).
 - Stage 2A regression + full W1 suite re-run by Muse from the main shell
   (offline, keys unset): results recorded below once complete.
+
+## Addendum — CI collection failure on PR #70 (2026-12-07)
+
+PR #70 (Actions run #206) failed at pytest collection:
+`ModuleNotFoundError: No module named 'test_lbs_stage2a'` at
+`tests/test_lbs_stage2b.py` line 23 (`import test_lbs_stage2a as a2`).
+Lint passed. `tests/test_lbs_stage2a.py` was present on the branch; the
+failure was import resolution, not a missing file.
+
+Root cause: `tests/` is a package (`tests/__init__.py` exists), so under
+pytest collection the modules import as `tests.test_lbs_stage2b` with the
+repo root on `sys.path`, and a bare top-level `import test_lbs_stage2a`
+does not resolve. Locally the 39 tests had passed under `unittest
+discover -s tests`, which puts `tests/` itself on `sys.path` — the
+difference in runners masked the failure.
+
+Fix (one line, test only, no production code changed):
+`import test_lbs_stage2a as a2` → `from tests import test_lbs_stage2a
+as a2`, the same package-import pattern already used elsewhere in the
+suite (e.g. `tests/test_w1_cli.py`, `tests/test_w1_transport.py`).
+
+Re-verified after the fix, from the main shell:
+- `pytest tests/` collection: 1294 tests collected, no collection error
+  (CI had collected 1255 items before erroring on this file).
+- `pytest tests/test_lbs_stage2b.py tests/test_lbs_stage2a.py`: 62
+  passed, 61 subtests passed.
+- `unittest discover -s tests -p 'test_lbs_stage2*.py'`: 62 tests, OK.
