@@ -51,9 +51,13 @@ def code_hash():
 def verify_loaded_package():
     """Reject changed disk bytes and changed loaded source functions/methods.
 
-    Nested code constants are included. Generated dataclass methods are outside
-    the source check. This detects stale imports/replacements, NOT an attacker
+    Attribute-reachable code only (top-level functions and class methods,
+    nested classes included). Generated dataclass methods are outside the
+    source check. This detects stale imports/replacements, NOT an attacker
     controlling the checker, globals, dependencies or concurrent mutation.
+    Python 3.10 compatible: paths are built from co_name, never co_qualname
+    (added in 3.11). Nested functions are not collected: they are not module
+    attributes, so they cannot be reached by the getattr walk below.
     PROPOSAL for owner: authenticated immutable deployment/runtime boundary.
     """
     for name, data in _PACKAGE:
@@ -64,24 +68,26 @@ def verify_loaded_package():
         compiled = compile(data, str(path), "exec", dont_inherit=True, optimize=sys.flags.optimize)
         expected = {}
 
-        def visit(code):
+        def visit(code, prefix=""):
             for item in code.co_consts:
-                if isinstance(item, types.CodeType):
-                    expected[item.co_qualname] = item
-                    visit(item)
+                if not isinstance(item, types.CodeType) or item.co_name.startswith("<"):
+                    continue
+                item_path = prefix + item.co_name
+                if item.co_flags & inspect.CO_NEWLOCALS:
+                    expected[item_path] = item
+                else:
+                    visit(item, item_path + ".")  # class body: recurse for methods
         visit(compiled)
-        for qualname, code in expected.items():
-            if "<" in qualname or not code.co_flags & inspect.CO_NEWLOCALS:
-                continue
+        for path, code in expected.items():
             obj = module
-            for part in qualname.split("."):
+            for part in path.split("."):
                 obj = inspect.getattr_static(obj, part, None)
             if isinstance(obj, property):
                 obj = obj.fget
             obj = inspect.unwrap(obj)
             if (type(obj) is not types.FunctionType or
                     obj.__code__ != code):
-                raise ValueError("loaded package code mismatch: " + name + ":" + qualname)
+                raise ValueError("loaded package code mismatch: " + name + ":" + path)
 
 
 def _bounded_output(process, limit=160, timeout=15):
