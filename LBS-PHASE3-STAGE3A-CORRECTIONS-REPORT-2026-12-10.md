@@ -99,6 +99,36 @@ service restart that wiped /tmp):
   required changes satisfied; residual change-1 limitation remains explicit
   and is not a blocker for Stage 3A.
 
+### Post-approval CI fix (2026-12-10 ~05:28 CET) — PR #73, CI run 213
+
+PR #73 opened 2026-12-10 ~04:59 CET (branch `feat/w1-lbs-phase3`, head
+`03e9248`, diff exactly the 10 Stage 3A files, +2,347/−0). CI runs Python
+3.10.22: all 24 Stage 3A tests failed in `setUp` with `AttributeError:
+'code' object has no attribute 'co_qualname'` — `co_qualname` exists only
+in Python 3.11+. Local verification had used Python 3.12. All other CI
+tests passed (1,379 passed, 2 skipped); lint passed; CodeRabbit skipped
+("manual review required for this OSS repository", no findings). The PR
+was correctly NOT merged (its own test check failed on its own code).
+
+Fix (Muse, one function, `w1/lbs/sealing.py::verify_loaded_package`):
+build the expected code-object map from `co_name` paths instead of
+`co_qualname`; recurse only into class bodies (no `CO_NEWLOCALS`), never
+into functions, so nested functions stay excluded exactly as the
+`"<locals>"` filter excluded them before. Muse verified by comparing the
+old and new walks over all four package files — checked sets identical
+(canonical 34, registration 20, sealing 14, sealing_worker 2) — and
+re-ran: Stage 3A **24/24 OK**, LBS stages **173/173 OK** (Python 3.12;
+no Python 3.10 available locally, CI is the 3.10 verification). ChatGPT
+fix check in (28)(9) 2026-12-10 ~05:31 CET: **APPROVED**
+(`CHATGPT-VERDICT-LBS-STAGE3A-FIX-2026-12-10.md`, SHA bdb651fb…) —
+checked-set equivalence confirmed, change-1 properties preserved, actual
+3.10 execution still dependent on CI. NOTE (Muse): ChatGPT's finding 2
+says nested functions are excluded "because their names begin with <" —
+that reasoning is imprecise (a nested function has a plain name); the
+true reason, stated in the check request, is that the walk never descends
+into functions and nested functions are not module attributes. The
+conclusion stands on the measured identical counts.
+
 ## Repository evidence
 
 Branch: `feat/w1-lbs-phase3`.
