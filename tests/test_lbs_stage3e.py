@@ -359,3 +359,211 @@ class WiringPolicyTests(unittest.TestCase):
         omitted = json.dumps(dict(prompt='omitted', unused=source.decode())).encode()
         with self.assertRaisesRegex(ValueError, 'omits full source'):
             replace(env, request=omitted).measure(spec, scope, 's1')
+
+
+from w1.lbs import anchor_process, deployment
+
+
+class ProcessAnchorTests(d.Fixture, unittest.TestCase):
+    """Real pipes/process and SQLite; synthetic TEST authority only."""
+    def setUp(self):
+        super().setUp()
+        self.directory = Path(self.tmp.name) / 'anchor'
+        self.base = self.la.base
+        self.bases = {self.ns: self.base}
+        self.port = self.open_anchor(initialize=True)
+        self.log = d.rec.EventLog(self.store, self.ctx, self.signatures, self.port)
+
+    def open_anchor(self, **kwargs):
+        port = anchor_process.AnchorProcess(self.directory, initial_heads=self.bases, **kwargs)
+        self.addCleanup(port.close)
+        return port
+
+    def test_roundtrip_exact_bytes_current_head_and_idempotent_old_persist(self):
+        self.assertNotEqual(self.port.process.pid, os.getpid())
+        self.assertEqual(self.port.initial_head(self.ns), (0, self.base))
+        self.assertIs(self.port.confirm_ledger(self.ns, self.base), True)
+        first = self.append()
+        second = self.append('next')
+        self.assertIs(self.port.confirm(first), True)
+        self.assertIs(self.port.persist(first), True)
+        self.assertIs(self.port.confirm_ledger(self.ns, first.ref), False)
+        self.assertIs(self.port.confirm_ledger(self.ns, second.ref), True)
+        self.assertEqual(self.log.replay()[0], second.ref)
+        self.assertEqual((self.directory / 'anchor.sqlite').stat().st_mode & 0o777, 0o600)
+        env = first.envelope
+        env['signature']['value'] = '0' * 128
+        env['seal']['digest'] = c.seal_digest(env['core'], env['signature'])
+        changed = c.SignedRecord(c.canonical_json(env))
+        self.assertIs(self.port.confirm(changed), False)
+
+    def test_kill_restart_preserves_records_head_and_allows_continuation(self):
+        record = self.append()
+        self.port.process.kill()
+        self.port.process.wait(timeout=5)
+        reopened = self.open_anchor()
+        self.assertIs(reopened.confirm(record), True)
+        self.assertIs(reopened.confirm_ledger(self.ns, record.ref), True)
+        self.assertEqual(reopened.initial_head(self.ns), (0, self.base))
+        self.log = d.rec.EventLog(self.store, self.ctx, self.signatures, reopened)
+        next_record = self.append('after-restart')
+        self.assertNotEqual(next_record.ref, record.ref)
+        self.assertEqual(self.log.replay()[0], next_record.ref)
+
+    def test_main_store_coherent_rollback_detected_by_anchor_head(self):
+        self.append()
+        # Remove all local history and its projections, including the head.
+        # Local sequence-zero state is coherent; only the anchor exposes it.
+        for table in ('events', 'heads', 'stage3d_published', 'stage3d_issued'):
+            self.store.db.execute('DELETE FROM ' + table)
+        with self.assertRaisesRegex(ValueError, 'current independent ledger head'):
+            self.log.replay()
+        with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
+            self.append()
+
+    def test_process_death_fails_closed_and_marks_main_log_uncertain(self):
+        record = self.append()
+        self.port.process.kill()
+        self.port.process.wait(timeout=5)
+        for operation in (lambda: self.port.persist(record), lambda: self.port.confirm(record),
+                          lambda: self.port.confirm_ledger(self.ns, record.ref),
+                          lambda: self.port.initial_head(self.ns), self.log.replay):
+            with self.assertRaisesRegex(ValueError, 'anchor process'):
+                operation()
+        with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
+            self.append()
+
+    def test_restart_refuses_missing_database_and_changed_base(self):
+        self.port.close()
+        changed = replace(self.base, digest='c' * 64)
+        with self.assertRaisesRegex(ValueError, 'anchor process'):
+            anchor_process.AnchorProcess(self.directory, initial_heads={self.ns: changed})
+        (self.directory / 'anchor.sqlite').unlink()
+        with self.assertRaisesRegex(ValueError, 'anchor process'):
+            self.open_anchor()
+        self.assertFalse((self.directory / 'anchor.sqlite').exists())
+
+    def test_conflicting_sequence_refused_without_overwriting_head(self):
+        record = self.append()
+        env = record.envelope
+        env['core']['payload']['bindings_json'] = '{"changed":true}'
+        env['seal']['digest'] = c.seal_digest(env['core'], env['signature'])
+        conflicting = c.SignedRecord(c.canonical_json(env))
+        with self.assertRaisesRegex(ValueError, 'anchor process'):
+            self.port.persist(conflicting)
+        reopened = self.open_anchor()
+        self.assertIs(reopened.confirm(record), True)
+        self.assertIs(reopened.confirm(conflicting), False)
+        self.assertIs(reopened.confirm_ledger(self.ns, record.ref), True)
+
+    def test_uncertain_main_append_is_not_automatically_repaired_on_restart(self):
+        # Fail after the local allocation commit, before external persistence.
+        persist = self.port.persist
+        def crash(record):
+            self.port.process.kill()
+            self.port.process.wait(timeout=5)
+            return persist(record)
+        with patch.object(self.port, 'persist', side_effect=crash):
+            with self.assertRaisesRegex(ValueError, 'anchor process'):
+                self.log.allocate(('ProcessingEventID',), now=self.clock)
+        reopened = self.open_anchor()
+        self.log = d.rec.EventLog(self.store, self.ctx, self.signatures, reopened)
+        with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
+            self.log.replay()
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM events').fetchone()[0], 1)
+
+
+class DeploymentFileTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.key = Path(self.tmp.name) / 'role.key'
+        self.key.write_bytes(b'S' * 32)
+        self.key.chmod(0o600)
+
+    def test_key_requires_owner_only_0600_regular_file(self):
+        self.assertEqual(deployment._protected(self.key, key=True), b'S' * 32)
+        for mode in (0o644, 0o604, 0o640, 0o660, 0o400, 0o700):
+            self.key.chmod(mode)
+            with self.subTest(mode=oct(mode)), self.assertRaisesRegex(ValueError, '0600'):
+                deployment._protected(self.key, key=True)
+        self.key.chmod(0o600)
+        linked = self.key.with_name('linked')
+        linked.symlink_to(self.key)
+        with self.assertRaisesRegex(ValueError, '0600'):
+            deployment._protected(linked, key=True)
+        self.key.write_bytes(b'S' * 33)
+        with self.assertRaisesRegex(ValueError, '0600'):
+            deployment._protected(self.key, key=True)
+
+    def test_factory_refuses_missing_config_and_authority_ports(self):
+        for config in (None, {}, {'key': b'S' * 32}):
+            with self.subTest(config=type(config)), self.assertRaisesRegex(ValueError, 'configuration'):
+                deployment.assemble(config, history=None, grants=None,
+                    service_arguments={}, invocation_arguments={})
+        config = deployment.DeploymentConfig(str(self.key), {'role': str(self.key)},
+            str(self.key.parent / 'main.sqlite'), str(self.key.parent / 'anchor'))
+        with self.assertRaisesRegex(ValueError, 'authority ports'):
+            deployment.assemble(config, history=None, grants=None,
+                service_arguments={}, invocation_arguments={})
+        with self.assertRaisesRegex(ValueError, 'paths'):
+            deployment.DeploymentConfig(str(self.key), {'role': b'S' * 32}, 'main', 'anchor')
+
+
+class DeploymentAssemblyTests(d.GateFixture, unittest.TestCase):
+    def test_factory_real_service_invocation_and_file_configuration_failures(self):
+        config = service.ServiceConfig(stages=self.specification.stages, source_limit=1000,
+            report_limit=1000, request_limit=30000, listener=self.epoint.listener,
+            process=self.epoint.process, namespace=self.epoint.namespace)
+        base = replace(self.la.base, issuer_namespace=self.ctx_a.issuer_namespace)
+        settings = dict(service=c.primitive(config), context=c.primitive(self.ctx_a),
+            initial_heads={self.ctx_a.issuer_namespace: c.primitive(base)})
+        settings_path = Path(self.tmp.name) / 'settings.json'
+        settings_path.write_bytes(c.canonical_json(settings)); settings_path.chmod(0o600)
+        key = Path(self.tmp.name) / 'admission.key'
+        key.write_bytes(self.signatures.secrets['a']); key.chmod(0o600)
+        paths = deployment.DeploymentConfig(str(settings_path), {'a': str(key)},
+            str(Path(self.tmp.name) / 'deployed.sqlite'), str(Path(self.tmp.name) / 'anchor'))
+        class Reconciliation:
+            def authorize(self, *args): return False
+            def confirm_reconciliation(self, *args): return False
+        args = dict(reconciliation_owner=Reconciliation(), run=self.b.run, scope=self.b.scope,
+            terms=self.terms, profile='limited-test', owner=self.owner,
+            disclosures=d.DisclosureBridge(self.work, self.release), outcomes=d.Outcomes(),
+            verifier=self.b.verifier, receiver=self.b.receiver, tickets=self.tc.authority,
+            attestations=d.Attestations(), envelopes=self.envelopes, live=self.live, clock=lambda: 20)
+        pins = probes.EndpointProbes(pid=1, port=11434, process_pin=self.epoint.process,
+            namespace_pin=self.epoint.namespace)
+        listener = self.epoint.listener
+        class TestPins(type(pins)):
+            @property
+            def listener_pin(self): return listener
+        pins.__class__ = TestPins
+        invocation = dict(admission=self.b.event, scope=self.b.scope.ref, profile='limited-test',
+            endpoint_ref=self.epoint.ref, probes=pins, observation_ref=self.b.live.expected_observation,
+            clock=lambda: 20)
+        def assemble(paths=paths, **changes):
+            return deployment.assemble(paths, history=self.history, grants=self.grants,
+                service_arguments=args, invocation_arguments=invocation, **changes)
+        key.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, '0600'):
+            assemble(initialize_anchor=True)
+        self.assertFalse(Path(paths.anchor_directory).exists())
+        key.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'protected deployment settings'):
+            assemble(replace(paths, settings_path=str(settings_path.with_name('missing'))))
+        with self.assertRaisesRegex(ValueError, 'separate'):
+            assemble(replace(paths, anchor_directory=self.tmp.name))
+        key.write_bytes(b'X' * 32)
+        with self.assertRaisesRegex(ValueError, 'key mismatch'):
+            assemble(initialize_anchor=True)
+        key.write_bytes(self.signatures.secrets['a'])
+        with assemble(initialize_anchor=True) as assembled:
+            self.assertIsInstance(assembled.service, service.LocalService)
+            self.assertIs(assembled.invocation.client, assembled.service)
+            self.assertEqual(assembled.service.identity()['spec_digest'], assembled.service.spec.spec_digest)
+            self.assertIs(assembled._anchor.confirm(assembled.service.boundary_record), True)
+            self.assertNotIn(key.read_bytes().hex(), repr(assembled))
+        with assemble() as reopened:
+            self.assertEqual(reopened.service.spec.spec_digest, assembled.service.spec.spec_digest)
