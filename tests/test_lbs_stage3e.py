@@ -567,3 +567,282 @@ class DeploymentAssemblyTests(d.GateFixture, unittest.TestCase):
             self.assertNotIn(key.read_bytes().hex(), repr(assembled))
         with assemble() as reopened:
             self.assertEqual(reopened.service.spec.spec_digest, assembled.service.spec.spec_digest)
+
+
+from w1.lbs import anchor_remote
+
+
+class MemoryObjectStore:
+    """TEST store: retained versions; listings include delete-marked keys."""
+    def __init__(self):
+        self.versions = {}
+        self.calls = []
+        self.fail_put = None
+
+    def put_if_absent(self, key, data):
+        self.calls.append(('put', key, data))
+        if key in self.versions:
+            return False
+        fault = self.fail_put(key) if self.fail_put else None
+        if fault == 'before':
+            raise TimeoutError('TEST before write')
+        self.versions[key] = [data]
+        if fault == 'after':
+            raise TimeoutError('TEST lost acknowledgement')
+        return True
+
+    def get(self, key):
+        self.calls.append(('get', key))
+        return self.versions.get(key, [None])[-1]
+
+    def list_prefix(self, prefix):
+        self.calls.append(('list', prefix))
+        return sorted(key for key in self.versions if key.startswith(prefix))
+
+    def delete_marker(self, key):
+        self.versions[key].append(None)
+
+    def force_version(self, key, raw):
+        # Attack helper bypasses conditional writes, never used by adapter.
+        self.versions[key].append(raw)
+
+
+class RemoteAnchorTests(d.Fixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.remote = MemoryObjectStore()
+        self.base = self.la.base
+        self.bases = {self.ns: self.base}
+        self.port = self.open_remote(initialize=True)
+        self.log = d.rec.EventLog(self.store, self.ctx, self.signatures, self.port)
+
+    def open_remote(self, **kwargs):
+        return anchor_remote.RemoteAnchor(self.remote, initial_heads=self.bases, **kwargs)
+
+    def changed(self, record, **core):
+        env = record.envelope
+        env['core'].update(core)
+        env['seal']['digest'] = c.seal_digest(env['core'], env['signature'])
+        return c.SignedRecord(c.canonical_json(env))
+
+    def test_roundtrip_exact_bytes_current_head_and_publication_order(self):
+        self.assertEqual(self.port.initial_head(self.ns), (0, self.base))
+        self.assertIs(self.port.confirm_ledger(self.ns, self.base), True)
+        self.remote.calls.clear()
+        first = self.append()
+        calls = self.remote.calls
+        key = self.port._record_key(first)
+        head_key = self.port._head_key(self.ns, first.core['sequence'])
+        put_record = calls.index(('put', key, first.encoded))
+        read_record = calls.index(('get', key), put_record)
+        put_head = next(i for i, call in enumerate(calls) if call[:2] == ('put', head_key))
+        self.assertLess(put_record, read_record)
+        self.assertLess(read_record, put_head)
+        self.assertEqual(self.remote.get(key), first.encoded)
+        second = self.append('second')
+        self.assertIs(self.port.confirm(first), True)
+        self.assertIs(self.port.confirm_ledger(self.ns, first.ref), False)
+        self.assertIs(self.port.confirm_ledger(self.ns, second.ref), True)
+        self.assertIs(self.port.confirm_ledger(self.ns, self.base), False)
+        changed = self.changed(first, occurred_at=first.core['occurred_at'] + 1)
+        self.assertIs(self.port.confirm(changed), False)
+        self.assertEqual(self.log.replay()[0], second.ref)
+
+    def test_duplicate_and_conflicting_sequences_refused_without_new_objects(self):
+        record = self.append()
+        for candidate in (record, self.changed(record, occurred_at=record.core['occurred_at'] + 1)):
+            port = self.open_remote()
+            snapshot = {key: list(versions) for key, versions in self.remote.versions.items()}
+            with self.subTest(exact=candidate == record), self.assertRaisesRegex(ValueError, 'remote anchor'):
+                port.persist(candidate)
+            self.assertEqual(self.remote.versions, snapshot)
+            self.assertIs(self.open_remote().confirm(record), True)
+
+    def test_fake_conditional_put_retains_versions_and_delete_markers(self):
+        store = MemoryObjectStore()
+        self.assertIs(store.put_if_absent('key', b'first'), True)
+        self.assertIs(store.put_if_absent('key', b'second'), False)
+        store.delete_marker('key')
+        self.assertIsNone(store.get('key'))
+        self.assertEqual(store.list_prefix('k'), ['key'])
+        self.assertIs(store.put_if_absent('key', b'third'), False)
+        self.assertEqual(store.versions['key'], [b'first', None])
+
+    def test_delete_marker_on_record_or_head_fails_closed_after_restart(self):
+        record = self.append()
+        for key in (self.port._record_key(record), self.port._head_key(self.ns, record.core['sequence'])):
+            self.remote.delete_marker(key)
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'remote anchor'):
+                self.open_remote()
+            self.assertIsNotNone(self.remote.versions[key][0])
+            self.remote.versions[key].pop()
+        self.assertIs(self.open_remote().confirm(record), True)
+
+    def test_head_object_replayed_into_newer_slot_is_detected(self):
+        first = self.append()
+        second = self.append('second')
+        old_key = self.port._head_key(self.ns, first.core['sequence'])
+        key = self.port._head_key(self.ns, second.core['sequence'])
+        self.remote.force_version(key, self.remote.get(old_key))
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.port.confirm_ledger(self.ns, first.ref)
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.open_remote()
+        self.assertEqual(len(self.remote.versions[key]), 2)
+
+    def test_missing_head_with_retained_record_detected_after_restart(self):
+        record = self.append()
+        del self.remote.versions[self.port._head_key(self.ns, record.core['sequence'])]
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.open_remote()
+
+    def test_coherent_suffix_hiding_detected_by_observed_head(self):
+        self.append()
+        snapshot = dict(self.remote.versions)
+        self.append('second')
+        for key in set(self.remote.versions) - set(snapshot):
+            del self.remote.versions[key]
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.port.initial_head(self.ns)
+
+    def test_main_ledger_rollback_detected_by_current_remote_head(self):
+        self.append()
+        for table in ('events', 'heads', 'stage3d_published', 'stage3d_issued'):
+            self.store.db.execute('DELETE FROM ' + table)
+        with self.assertRaisesRegex(ValueError, 'current independent ledger head'):
+            self.log.replay()
+
+    def test_uncertain_record_write_leaves_orphan_and_no_head_or_repair(self):
+        self.remote.fail_put = lambda key: 'after' if '/records/' in key else None
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.append()
+        self.assertEqual(len([key for key in self.remote.versions if '/records/' in key]), 1)
+        self.assertEqual(len([key for key in self.remote.versions if '/heads/' in key]), 1)
+        self.remote.fail_put = None
+        snapshot = dict(self.remote.versions)
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.open_remote()
+        with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
+            self.log.replay()
+        self.assertEqual(self.remote.versions, snapshot)
+        with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
+            self.port.initial_head(self.ns)
+
+    def test_uncertain_head_ack_never_clears_durable_stage3d_incident(self):
+        self.remote.fail_put = lambda key: 'after' if '/heads/' in key else None
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.append()
+        self.remote.fail_put = None
+        reopened = self.open_remote()
+        record = c.SignedRecord(self.store.db.execute('SELECT encoded FROM events').fetchone()[0])
+        self.assertIs(reopened.confirm(record), True)
+        self.assertIs(reopened.confirm_ledger(self.ns, record.ref), True)
+        self.log = d.rec.EventLog(self.store, self.ctx, self.signatures, reopened)
+        with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
+            self.log.replay()
+        with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
+            self.port.confirm(record)
+
+    def test_failed_head_publication_is_not_repaired_on_restart(self):
+        self.remote.fail_put = lambda key: 'before' if '/heads/' in key else None
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.append()
+        self.remote.fail_put = None
+        snapshot = dict(self.remote.versions)
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.open_remote()
+        self.assertEqual(self.remote.versions, snapshot)
+
+    def test_new_adapter_restart_continuity_and_pinned_initial_base(self):
+        first = self.append()
+        reopened = self.open_remote()
+        self.assertIs(reopened.confirm(first), True)
+        self.assertEqual(reopened.initial_head(self.ns), (0, self.base))
+        self.log = d.rec.EventLog(self.store, self.ctx, self.signatures, reopened)
+        second = self.append('after-restart')
+        self.assertEqual(second.core['sequence'], first.core['sequence'] + 2)
+        allocation = c.SignedRecord(self.store.db.execute(
+            'SELECT encoded FROM events ORDER BY rowid DESC LIMIT 1 OFFSET 1').fetchone()[0])
+        self.assertEqual(allocation.core['previous_head_ref'], c.primitive(first.ref))
+        self.assertEqual(second.core['previous_head_ref'], c.primitive(allocation.ref))
+        self.assertEqual(self.log.replay()[0], second.ref)
+        self.assertIs(self.port.confirm_ledger(self.ns, second.ref), True)
+
+    def test_reopen_requires_existing_store_matching_pins_and_explicit_provision(self):
+        for bases in ({}, {self.ns: replace(self.base, digest='c' * 64)}):
+            with self.subTest(bases=bases), self.assertRaises(ValueError):
+                anchor_remote.RemoteAnchor(self.remote, initial_heads=bases)
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.open_remote(initialize=True)
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            anchor_remote.RemoteAnchor(MemoryObjectStore(), initial_heads=self.bases)
+
+    def test_remote_read_and_listing_errors_poison_instance(self):
+        record = self.append()
+        for operation in ('get', 'list_prefix'):
+            port = self.open_remote()
+            with self.subTest(operation=operation), patch.object(self.remote, operation, side_effect=TimeoutError):
+                with self.assertRaisesRegex(ValueError, 'remote anchor'):
+                    port.confirm(record)
+            with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
+                port.confirm(record)
+
+    def test_readback_drift_prevents_head_publication(self):
+        original_get = self.remote.get
+        def drift(key):
+            raw = original_get(key)
+            return raw + bytes([10]) if '/records/' in key and raw is not None else raw
+        with patch.object(self.remote, 'get', side_effect=drift):
+            with self.assertRaisesRegex(ValueError, 'remote anchor'):
+                self.append()
+        self.assertEqual(len([key for key in self.remote.versions if '/heads/' in key]), 1)
+
+    def test_nonliteral_conditional_acknowledgement_fails_closed(self):
+        # Build the authenticated candidate using the fixture's TEST anchor.
+        log = d.rec.EventLog(self.store, self.ctx, self.signatures, self.la)
+        log.append('candidate', {}, now=self.clock, expected_head=self.la.base)
+        record = c.SignedRecord(self.store.db.execute(
+            'SELECT encoded FROM events ORDER BY rowid LIMIT 1').fetchone()[0])
+        for reply in (None, False, 1):
+            port = self.open_remote()
+            with self.subTest(reply=repr(reply)), patch.object(self.remote, 'put_if_absent', return_value=reply):
+                with self.assertRaisesRegex(ValueError, 'remote anchor'):
+                    port.persist(record)
+
+    def test_forked_record_at_existing_sequence_is_detected_on_restart(self):
+        record = self.append()
+        fork = self.changed(record, occurred_at=record.core['occurred_at'] + 1)
+        self.assertIs(self.remote.put_if_absent(self.port._record_key(fork), fork.encoded), True)
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.open_remote()
+
+    def test_record_tampering_detected_without_losing_retained_original(self):
+        record = self.append()
+        key = self.port._record_key(record)
+        self.remote.force_version(key, record.encoded + bytes([10]))
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            self.open_remote()
+        self.assertEqual(self.remote.versions[key][0], record.encoded)
+
+    def test_gapped_sequence_and_wrong_previous_head_refused_before_write(self):
+        record = self.append()
+        for candidate in (
+            self.changed(record, sequence=record.core['sequence'] + 2),
+            self.changed(record, sequence=record.core['sequence'] + 1,
+                         previous_head_ref=c.primitive(self.base)),
+        ):
+            port = self.open_remote()
+            snapshot = dict(self.remote.versions)
+            with self.subTest(ref=candidate.ref), self.assertRaisesRegex(ValueError, 'remote anchor'):
+                port.persist(candidate)
+            self.assertEqual(self.remote.versions, snapshot)
+
+    def test_namespaces_have_separate_pinned_bases_and_heads(self):
+        other = self.ns.rsplit(':', 1)[0] + ':other'
+        other_base = replace(self.base, issuer_namespace=other)
+        port = anchor_remote.RemoteAnchor(self.remote, initial_heads={other: other_base}, initialize=True)
+        self.append()
+        self.assertEqual(port.initial_head(other), (0, other_base))
+        self.assertIs(port.confirm_ledger(other, other_base), True)
+        reopened = anchor_remote.RemoteAnchor(self.remote, initial_heads={**self.bases, other: other_base})
+        self.assertIs(reopened.confirm_ledger(other, other_base), True)
