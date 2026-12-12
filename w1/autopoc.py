@@ -494,7 +494,7 @@ class AutoPoCExecutionContext(ParticipantExecutionContext):
             if self.stage_call:
                 return self.stage_call(self.contract.participants[index], prompt, observation)
             return ExecutionContext._call(SimpleNamespace(
-                transport=observation,
+                service=self.service, transport=observation,
                 declaration=SimpleNamespace(stages=(self.declaration.stages[index],))), 0, prompt)
         text = self.invoke(index, prompt, call, self.code)
         if self.failures.get(index) or not text:

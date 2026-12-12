@@ -189,6 +189,8 @@ class CLIExecutionContext:
         return original
 
     def context(self, profile, path):
+        if self.service.lbs_mode:
+            raise ValueError("LBS mode supports only gated two-stage Standard")
         if profile in self.factories:
             ctx = self.factories[profile](self.service, path)
         elif profile == 'Multi' or profile == 'Parallel':
@@ -306,6 +308,9 @@ class CLIExecutionContext:
                 '4': ('I06', 'multi'), '5': ('I09', 'hierarchical'), '13': ('I12', 'critique'),
                 '15': ('I13', 'parallel'), '16': ('I14', 'move'), '21': ('I16', 'audit')}
         if choice not in menu:
+            if self.service.lbs_mode:
+                self.write('LBS mode refuses excluded legacy menu dispatch')
+                return True
             return False
         row, mode = menu[choice]
         chain = self.begin(choice, mode, menu_choice=choice)
@@ -377,6 +382,8 @@ class CLIExecutionContext:
             # helpers keep their legacy execution, with no W1 capability claim.
             early = next((k for k in ('cache_stats', 'kb_stats', 'init_config', 'bytecode', 'agentic') if values.get(k)), None)
             if early or not row:
+                if self.service.lbs_mode:
+                    return self.blocked(chain, row, 'LBS mode refuses excluded legacy dispatch')
                 self.persist(chain, 'excluded-dispatch', row_id=None, effective_dispatch=early or mode,
                              reason='No declared I/FQ audit capability')
                 from main import cli_mode

@@ -96,6 +96,17 @@ class ExecutionContext:
         self.observations = []
         self.sink_failures = []
         self.stages = []
+        self.lbs = None
+        # Pin the execution mode at context establishment; later mutation of
+        # service.lbs_mode can never reroute this context to legacy sending.
+        self._lbs_mode = service.lbs_mode
+        if self._lbs_mode:
+            if service.lbs_factory is None:
+                raise ValueError("LBS mode requires a configured gate client factory")
+            from .lbs.wiring import LBSInvocation
+            self.lbs = service.lbs_factory(run, snapshot, declaration)
+            if type(self.lbs) is not LBSInvocation or self.lbs.next_stage != 0 or self.lbs.previous is not None:
+                raise ValueError("fresh run-bound LBS invocation required")
         self.validation_state = CompletionState.UNATTEMPTED
         # One run-scoped sink; only the stage identity changes for stage 2.
         self.transport = TransportObservation(run, declaration.stages[0].stage, self.sink, cache_allowed=False)
@@ -122,11 +133,20 @@ class ExecutionContext:
             raise
 
     def _call(self, index, prompt):
-        from agents import llm_client
-        from config import API_PROVIDER
         slot = self.declaration.stages[index]
         observation = replace(self.transport, stage=slot.stage)
         model = slot.stage.participant
+        if self.service.lbs_mode is not self._lbs_mode:
+            raise ValueError("execution mode changed after context establishment")
+        if self._lbs_mode:
+            if self.lbs is None:
+                raise ValueError("LBS gate client unavailable")
+            source = self.snapshot.units[0].original
+            report = self.stages[0].result.text.encode('utf-8') if index else b''
+            return self.lbs.call(index, model, prompt, source, report, observation)
+        # Explicit legacy non-LBS provider path; never reached in LBS mode.
+        from agents import llm_client
+        from config import API_PROVIDER
         if API_PROVIDER == "groq":
             from config import GROQ_MODEL
             if model != GROQ_MODEL:
@@ -222,6 +242,14 @@ class ExecutionContext:
         return validated if self.validation_state == CompletionState.COMPLETE else ""
 
     def validate(self, prompt, report, code):
+        if self.service.lbs_mode is not self._lbs_mode:
+            raise ValueError("execution mode changed after context establishment")
+        if self._lbs_mode:
+            original = self.snapshot.units[0].original.decode('utf-8', 'strict')
+            marker = "## Original Code:\n```solidity\n" + (code or "")[:3000] + "\n```"
+            if marker not in prompt:
+                raise ValueError("unexpected validation prompt construction")
+            prompt = prompt.replace(marker, "## Original Code:\n```solidity\n" + original + "\n```", 1)
         result = self.stage(1, prompt, (code or "")[:3000])
         self.validation_state = self.stages[-1].completion.state
         return result or report
@@ -240,8 +268,17 @@ class W1Service:
     `models` fixes the actual two model identities before work; no fallback or
     support qualification is inferred. `clock` is a caller-supplied ISO timestamp
     function. `governance` must be the explicitly configured Phase 2 service.
+    `lbs_mode=True` requires a trusted per-run `lbs_factory(run, snapshot,
+    declaration)` returning LBSInvocation on a matching admitted LBS Run.
+    The compatibility default is explicitly labelled LEGACY NON-LBS through
+    `execution_mode`; supplying a factory alone never changes the mode.
     """
-    def __init__(self, store, *, actor, models, clock, governance, boundary_observer=None, qualified_variants=()):
+    def __init__(self, store, *, actor, models, clock, governance, boundary_observer=None, qualified_variants=(),
+                 lbs_mode=False, lbs_factory=None):
+        if type(lbs_mode) is not bool:
+            raise ValueError("explicit boolean LBS mode required")
+        self._lbs_mode, self.lbs_factory = lbs_mode, lbs_factory
+        self.execution_mode = "LBS" if lbs_mode else "LEGACY NON-LBS"
         store.access.require_owner(actor)
         if len(models) != 2 or any(not isinstance(m, str) or not m.strip() for m in models):
             raise ValueError("two explicit concrete model identities required")
@@ -252,6 +289,12 @@ class W1Service:
         # An explicit deployment allowlist carries the supplied qualification;
         # a client string alone cannot establish it. This is not route acceptance.
         self.qualified_variants = tuple(qualified_variants)
+
+    @property
+    def lbs_mode(self):
+        # Immutable after construction: no setter, so an established LBS
+        # service/context can never be switched into legacy execution.
+        return self._lbs_mode
 
     def event(self, kind, run, **data):
         return self.store.append_event(kind, dict(run_id=run, **data), actor=self.actor, when=self.clock())

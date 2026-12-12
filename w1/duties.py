@@ -138,6 +138,8 @@ class ParticipantExecutionContext:
     consent is presumed: the failed original remains an incomplete duty.
     """
     def __init__(self, service, *, support_variant=None):
+        if service.lbs_mode:
+            raise ValueError('LBS mode supports only gated two-stage Standard')
         self.service = service
         self.support_variant = support_variant
         self.declaration = None
