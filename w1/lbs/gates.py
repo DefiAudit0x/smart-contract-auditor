@@ -1,6 +1,6 @@
 """Six mandatory, explicitly chained, single-use processing boundaries.
 
-No application routes are wired. The upload boundary calls the existing 3B
+The W1 adapter wires these gates without model I/O here. Upload calls the 3B
 ProtectedReceiver (including its durable single-intake claim); all later paths
 must present this facade's exact anchored predecessor. No model/network I/O.
 A stopped/ended Run is refused explicitly at EVERY boundary and at invocation
@@ -11,6 +11,7 @@ The 3B StructuralVerifier performs the thirteen QualificationRecord bindings;
 """
 from dataclasses import dataclass
 import io
+import json
 from . import canonical as c, admission as a, isolation
 from .rolekeys import require
 from .service_spec import GATES, VARIANT, sha, verify_deployed
@@ -36,7 +37,23 @@ class Envelope:
         if (stage == spec.stages[0] and self.first_report) or (stage == spec.stages[1] and not self.first_report):
             raise ValueError('mandatory first-report accounting')
         s, r = self.source_offset, self.report_offset
-        if self.request[s:s+len(self.source)] != self.source or self.request[r:r+len(self.first_report)] != self.first_report:
+        content = self.request
+        # Measure the exact HTTP entity; offsets refer to its decoded prompt.
+        try:
+            payload = json.loads(self.request)
+        except (ValueError, UnicodeError):
+            payload = None
+        if isinstance(payload, dict):
+            if isinstance(payload.get('prompt'), str) and 'messages' not in payload:
+                content = payload['prompt'].encode('utf-8')
+            elif ('prompt' not in payload and isinstance(payload.get('messages'), list)
+                    and len(payload['messages']) == 1 and isinstance(payload['messages'][0], dict)
+                    and payload['messages'][0].get('role') == 'user'
+                    and isinstance(payload['messages'][0].get('content'), str)):
+                content = payload['messages'][0]['content'].encode('utf-8')
+            else:
+                raise ValueError('single model prompt required')
+        if content[s:s+len(self.source)] != self.source or content[r:r+len(self.first_report)] != self.first_report:
             raise ValueError('request omits full source/first report')
         if self.first_report and not (s+len(self.source) <= r or r+len(self.first_report) <= s):
             raise ValueError('source/report overlap')
@@ -158,14 +175,17 @@ class ProcessingGates:
                     b['receipt'] = c.primitive(receipt.ref)
                 else:
                     prior = self._permit(previous)
-                    if prior['boundary'] != GATES[GATES.index(boundary)-1]:
+                    next_stage = (boundary == 'dispatch' and prior['boundary'] == 'release'
+                        and prior['stage'] == self.spec.stages[0] and stage == self.spec.stages[1])
+                    if not next_stage and prior['boundary'] != GATES[GATES.index(boundary)-1]:
                         raise ValueError('gate skipped/reordered')
                     seeded = [p for _,p in self.log.events('gate-permit')
                         if p.get('previous') == c.primitive(previous.ref)]
                     continuation = boundary == 'dispatch' and bool(seeded)
-                    # Only upload may seed more than one dispatch. Every other
-                    # predecessor remains single-use, including across retries.
-                    if seeded and boundary != 'dispatch':
+                    # Upload can seed fresh retries. A first-stage release can
+                    # seed exactly one second-stage dispatch; all other
+                    # predecessors remain single-use.
+                    if seeded and (boundary != 'dispatch' or next_stage):
                         raise ValueError('single-use predecessor already consumed')
                     # A continuation's own fresh stage grant is its authority;
                     # the original upload grant may have been superseded.

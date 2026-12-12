@@ -454,7 +454,9 @@ class Stage2DTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         files = sorted(p for p in (root / 'w1').rglob('*.py') if 'lbs' not in p.relative_to(root / 'w1').parts)
         manifest = b''.join(p.relative_to(root).as_posix().encode() + b'\0' + p.read_bytes() + b'\0' for p in files)
-        self.assertEqual(e.digest(manifest), '6971be7b7cdacf0f6a8a70b2f7fb0e0f8509a2569d4ab666b1ff75abafbbaabd')
+        # Pin updated 2026-12-12 for owner-authorized Stage 3E W1 wiring
+        # (api/autopoc/cli/duties); guard still detects any further drift.
+        self.assertEqual(e.digest(manifest), '87c8d6dffadf76c941d5603ff2de8b7d8c215322e3b4e2728498d93c250b7086')
 
 
 if __name__ == '__main__':
