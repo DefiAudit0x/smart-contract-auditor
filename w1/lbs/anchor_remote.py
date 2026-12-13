@@ -1,21 +1,24 @@
 """Simulated off-host anchor port; no network, credentials, or trust defaults.
 
-The injected client supplies put_if_absent(key, bytes) -> literal bool,
-get(key) -> bytes | None, and list_prefix(prefix) -> iterable of key strings.
-Listings MUST be complete, strongly consistent, and include retained keys
-hidden by delete markers; get returns None for missing/deleted objects. A
-provider binding must implement and live-test this contract, including version
-and delete-marker handling. This module does not supply that binding.
+The injected client supplies put(key, bytes) -> literal bool, get(key) ->
+bytes | None, and list_prefix(prefix) -> iterable of (key, sha256 | None).
+Each entry describes ONE retained version; None denotes a delete marker.
+Listings MUST be complete, strongly consistent, and include hidden versions and
+markers. Hashes describe exact stored bytes, not caller metadata. A provider
+binding must implement and live-test this contract; this module supplies none.
 
-Head objects are immutable sequence slots, published after exact record
-readback. Full chain validation rejects gaps, forks, orphan records, and visible
-deletions. An instance remembers its highest observed head. A new instance
-cannot detect a completely hidden coherent suffix without an external checkpoint.
-Signatures/authority and durable incident reconciliation belong to Stage 3D.
-Write-once requires provider conditional writes AND object lock: unverified
-until the live duplicate-write gate. This adapter alone proves no independence.
+Uploads need not be conditional: duplicate names create versions and change
+latest readback. Every object name includes the SHA-256 of its exact bytes.
+Preflight and post-upload listings reject collisions, versions, and deletions.
+Heads are published only after record verification. These checks detect races;
+they do not provide atomic write-once storage or object lock. Full chain
+validation rejects gaps, forks, and orphan records. Instances remember observed
+heads; a new instance cannot detect a completely hidden coherent suffix without
+an external checkpoint. Signatures/authority and durable incident reconciliation
+belong to Stage 3D. This adapter alone proves no independence.
 """
 from contextlib import contextmanager
+import hashlib
 import json
 import threading
 from typing import Iterable, Protocol
@@ -24,9 +27,9 @@ from . import canonical as c
 
 
 class ObjectStore(Protocol):
-    def put_if_absent(self, key: str, data: bytes) -> bool: ...
+    def put(self, key: str, data: bytes) -> bool: ...
     def get(self, key: str) -> bytes | None: ...
-    def list_prefix(self, prefix: str) -> Iterable[str]: ...
+    def list_prefix(self, prefix: str) -> Iterable[tuple[str, str | None]]: ...
 
 
 class RemoteAnchor:
@@ -47,7 +50,8 @@ class RemoteAnchor:
                 if initialize:
                     if self._keys(self._prefix(namespace)):
                         raise ValueError('anchor namespace already provisioned')
-                    self._put(self._head_key(namespace, 0), self._head_bytes(0, base, None))
+                    raw = self._head_bytes(0, base, None)
+                    self._put(self._head_key(namespace, 0, raw), raw)
                 self._scan(namespace)
 
     @contextmanager
@@ -65,35 +69,52 @@ class RemoteAnchor:
     def _prefix(namespace):
         return 'lbs-anchor-v1/' + namespace + '/'
 
-    def _head_key(self, namespace, sequence):
-        return self._prefix(namespace) + 'heads/' + str(sequence)
+    def _head_key(self, namespace, sequence, raw):
+        return self._prefix(namespace) + 'heads/' + str(sequence) + '/' + self._hash(raw)
 
     def _record_key(self, record):
         ref = record.ref
         return (self._prefix(ref.issuer_namespace) + 'records/' + str(record.core['sequence'])
-                + '/' + ref.record_type + '/' + ref.digest)
+                + '/' + ref.record_type + '/' + ref.digest + '/' + self._hash(record.encoded))
 
     @staticmethod
     def _head_bytes(sequence, ref, previous):
         return c.canonical_json(dict(sequence=sequence, ref=ref, previous_head_ref=previous))
 
+    @staticmethod
+    def _hash(raw):
+        return hashlib.sha256(raw).hexdigest()
+
     def _keys(self, prefix):
-        keys = list(self._client.list_prefix(prefix))
-        if any(type(key) is not str or not key.startswith(prefix) for key in keys):
-            raise ValueError('invalid complete listing')
-        if len(set(keys)) != len(keys):
-            raise ValueError('duplicate listing keys')
-        return set(keys)
+        keys = set()
+        for entry in self._client.list_prefix(prefix):
+            if type(entry) is not tuple or len(entry) != 2:
+                raise ValueError('version listing required')
+            key, digest = entry
+            if (type(key) is not str or not key.startswith(prefix)
+                    or type(digest) is not str or len(digest) != 64
+                    or any(ch not in '0123456789abcdef' for ch in digest)
+                    or key.rsplit('/', 1)[-1] != digest):
+                raise ValueError('invalid version hash/name or delete marker')
+            if key in keys:
+                raise ValueError('multiple retained versions')
+            keys.add(key)
+        return keys
 
     def _get(self, key):
         raw = self._client.get(key)
-        if type(raw) is not bytes:
-            raise ValueError('missing/deleted object or non-exact bytes')
+        if type(raw) is not bytes or self._hash(raw) != key.rsplit('/', 1)[-1]:
+            raise ValueError('missing/deleted object or content hash mismatch')
         return raw
 
     def _put(self, key, raw):
-        if self._client.put_if_absent(key, raw) is not True:
-            raise ValueError('conditional write refused or uncertain')
+        # Never knowingly create another version, even with identical bytes.
+        if key in self._keys(key):
+            raise ValueError('object name already exists')
+        if self._client.put(key, raw) is not True:
+            raise ValueError('upload refused or uncertain')
+        if self._keys(key) != {key}:
+            raise ValueError('write version verification failed')
         if self._get(key) != raw:
             raise ValueError('exact write readback mismatch')
 
@@ -116,23 +137,34 @@ class RemoteAnchor:
         base = self._bases[namespace]
         prefix = self._prefix(namespace)
         keys = self._keys(prefix)
-        head_keys = {key for key in keys if key.startswith(prefix + 'heads/')}
-        expected_keys = {self._head_key(namespace, i) for i in range(len(head_keys))}
-        if not head_keys or head_keys != expected_keys:
+        head_keys = {}
+        for key in keys:
+            if key.startswith(prefix + 'heads/'):
+                slot, digest = key[len(prefix + 'heads/'):].split('/')
+                sequence = int(slot)
+                if str(sequence) != slot or sequence in head_keys:
+                    raise ValueError('conflicting head sequence')
+                head_keys[sequence] = key
+        if not head_keys or set(head_keys) != set(range(len(head_keys))):
             raise ValueError('head gap/rollback')
-        if self._get(self._head_key(namespace, 0)) != self._head_bytes(0, base, None):
+        expected_keys = set(head_keys.values())
+        if self._get(head_keys[0]) != self._head_bytes(0, base, None):
             raise ValueError('base pin mismatch')
         previous = base
         chain = {0: base}
         for sequence in range(1, len(head_keys)):
-            raw = self._get(self._head_key(namespace, sequence))
+            raw = self._get(head_keys[sequence])
             head = json.loads(raw)
             ref = c.decode_value(c.SealRef, head['ref'])
             if ref.issuer_namespace != namespace or raw != self._head_bytes(sequence, ref, previous):
                 raise ValueError('head replay/conflict')
-            key = prefix + 'records/' + str(sequence) + '/' + ref.record_type + '/' + ref.digest
+            record_prefix = prefix + 'records/' + str(sequence) + '/' + ref.record_type + '/' + ref.digest + '/'
+            matches = [key for key in keys if key.startswith(record_prefix)]
+            if len(matches) != 1:
+                raise ValueError('missing/conflicting record')
+            key = matches[0]
             record = self._record(c.SignedRecord(self._get(key)))
-            if (record.ref != ref or record.core['sequence'] != sequence
+            if (key != self._record_key(record) or record.ref != ref or record.core['sequence'] != sequence
                     or record.core['previous_head_ref'] != c.primitive(previous)):
                 raise ValueError('record sequence/head mismatch')
             expected_keys.add(key)
@@ -172,8 +204,8 @@ class RemoteAnchor:
                     or record.core['previous_head_ref'] != c.primitive(head)):
                 raise ValueError('duplicate/conflicting sequence')
             self._put(self._record_key(record), record.encoded)
-            self._put(self._head_key(namespace, sequence + 1),
-                      self._head_bytes(sequence + 1, record.ref, head))
+            raw = self._head_bytes(sequence + 1, record.ref, head)
+            self._put(self._head_key(namespace, sequence + 1, raw), raw)
             if self._scan(namespace) != (sequence + 1, record.ref):
                 raise ValueError('current head mismatch')
             return True
