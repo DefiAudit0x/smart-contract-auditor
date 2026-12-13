@@ -2,6 +2,8 @@
 # Template: replace __REPO__ and __INSTANCE_DIR__ before installing.
 # The service binds 127.0.0.1 only, enforced in w1/lbs/service.py;
 # this unit must not add any public bind or proxy route.
+# Provision the protected bundle with --ollama-port (default 11434; e.g. 11435).
+# Its service configuration and Ollama listener/probe pins must agree exactly.
 [Unit]
 Description=LBS local instance (deny-by-default, loopback only)
 After=network.target

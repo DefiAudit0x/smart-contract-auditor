@@ -25,6 +25,7 @@ from .anchor_process import AnchorProcess
 from .probes import EndpointProbes
 from .receiver import ReceiverStore
 from .service import LocalService, ServiceConfig
+from .endpoint import destination
 
 PROFILE = 'lbs-local-instance'
 BUNDLE_VERSION = 'lbs-local-instance/v1'
@@ -199,7 +200,8 @@ def assemble_instance(instance_dir, *, clock=None):
         ollama = bundle['ollama']
         if set(ollama) != {'pid', 'port', 'process_pin', 'namespace_pin'}:
             raise ValueError('ollama pins')
-        if (config.listener != 'tcp:127.0.0.1:{}'.format(ollama['port'])
+        if (type(ollama['port']) is not int or ollama['port'] != config.ollama_port
+                or config.listener != 'tcp:' + destination(config.ollama_port)
                 or config.process != ollama['process_pin']
                 or config.namespace != ollama['namespace_pin']):
             raise ValueError('endpoint pin mismatch')

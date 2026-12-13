@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from . import canonical as c
+from .endpoint import DEFAULT_OLLAMA_PORT, endpoint_urls
 
 GATES = ('upload', 'dispatch', 'preparation', 'invocation', 'acceptance', 'release')
 VARIANT = 'single-sol'
@@ -53,6 +54,7 @@ class InstalledServiceSpec(c.Value):
     process: str
     namespace: str
     gates: tuple[str, ...]
+    ollama_port: int = DEFAULT_OLLAMA_PORT
 
     def __post_init__(self):
         for limit in (self.source_limit, self.report_limit, self.request_limit):
@@ -66,7 +68,7 @@ class InstalledServiceSpec(c.Value):
         if (not self.spec_version.startswith('lbs-installed-service/v') or self.variant != VARIANT
                 or self.encoding != 'utf-8-strict-lossless' or self.suffix != '.sol' or self.upload_count != 1
                 or self.gates != GATES
-                or self.endpoint_urls != ('http://127.0.0.1:11434/api/generate', 'http://127.0.0.1:11434/api/chat')):
+                or self.endpoint_urls != endpoint_urls(self.ollama_port)):
             raise ValueError('fixed candidate/service gate/isolation policy mismatch')
 
     @property

@@ -11,18 +11,21 @@ from .gates import Envelope
 from . import canonical as c
 from .service_spec import sha
 from .isolation import Endpoint
+from .endpoint import DEFAULT_OLLAMA_PORT, destination, endpoint_urls
 from ..transport import AttemptSeries
 
 
 class LoopbackTransport:
     """One HTTP request, no proxy/environment routing and no redirects."""
+    def __init__(self, *, ollama_port=DEFAULT_OLLAMA_PORT):
+        destination(ollama_port)
+        self.ollama_port = ollama_port
+
     def send(self, endpoint, request):
-        url = urlsplit(endpoint.configured_url)
-        if (url.scheme, url.netloc, url.path) not in (
-                ('http', '127.0.0.1:11434', '/api/generate'),
-                ('http', '127.0.0.1:11434', '/api/chat')) or url.query or url.fragment:
+        if endpoint.configured_url not in endpoint_urls(self.ollama_port):
             raise ValueError('fixed loopback model route required')
-        connection = http.client.HTTPConnection('127.0.0.1', 11434, timeout=300)
+        url = urlsplit(endpoint.configured_url)
+        connection = http.client.HTTPConnection('127.0.0.1', self.ollama_port, timeout=300)
         try:
             connection.request('POST', url.path, body=request, headers={'Content-Type': 'application/json'})
             response = connection.getresponse()
@@ -40,19 +43,22 @@ class LoopbackTransport:
 class LBSInvocation:
     """Fresh per-W1-run coordinator; gates remain the authority for every send."""
     def __init__(self, client, *, admission, scope, profile, endpoint_ref, probes,
-                 observation_ref, clock, transport=None, route='/api/generate'):
+                 observation_ref, clock, transport=None, route='/api/generate',
+                 ollama_port=DEFAULT_OLLAMA_PORT):
         if client is None or any(not callable(getattr(client, n, None)) for n in ('gate', 'consume_invocation')):
             raise ValueError('configured LBS gate client required')
-        if route not in ('/api/generate', '/api/chat') or probes.port != 11434:
+        peer = destination(ollama_port)
+        if (route not in ('/api/generate', '/api/chat') or probes.port != ollama_port
+                or client.spec.ollama_port != ollama_port):
             raise ValueError('fixed Ollama endpoint required')
         self.client, self.clock = client, clock
         self.admission, self.scope, self.profile = admission, scope, profile
         self.observation_ref = observation_ref
-        self.endpoint = Endpoint(ref=endpoint_ref, configured_url='http://127.0.0.1:11434' + route,
-            requested_destination='127.0.0.1:11434', actual_peer='127.0.0.1:11434',
+        self.endpoint = Endpoint(ref=endpoint_ref, configured_url='http://' + peer + route,
+            requested_destination=peer, actual_peer=peer,
             proxy_enabled=False, redirect_enabled=False, listener=probes.listener_pin,
             process=probes.process_pin, namespace=probes.namespace_pin)
-        self.transport = transport if transport is not None else LoopbackTransport()
+        self.transport = transport if transport is not None else LoopbackTransport(ollama_port=ollama_port)
         self.previous = None
         self.next_stage = 0
         self.failed = False

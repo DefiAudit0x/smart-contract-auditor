@@ -10,6 +10,8 @@ import re
 from typing import get_type_hints, get_origin, get_args, Union
 import types
 
+from .endpoint import DEFAULT_OLLAMA_PORT, destination, endpoint_urls
+
 STANDARD = "LBS-1.0.0"
 BOUNDARY = "loopback-http-submission-v1"
 POLICY_DIGEST = "96b2b840e5a0ac5d32ec895ab1c5bcf61ed29d169f25721147e392c571ea0bb0"
@@ -209,11 +211,12 @@ class Connection(Record):
     redirects_disabled: bool
     dns_aliases_disabled: bool
     fallback_disabled: bool
+    ollama_port: int = DEFAULT_OLLAMA_PORT
 
     def validate(self):
-        if (self.configured_url != "http://127.0.0.1:11434/api/generate" or
-                self.requested_destination != "127.0.0.1:11434" or
-                self.actual_peer != "127.0.0.1:11434"):
+        peer = destination(self.ollama_port)
+        if (self.configured_url != endpoint_urls(self.ollama_port)[0] or
+                self.requested_destination != peer or self.actual_peer != peer):
             raise ValueError("explicit direct loopback identities required")
         if not all((self.proxies_disabled, self.redirects_disabled,
                     self.dns_aliases_disabled, self.fallback_disabled)):
