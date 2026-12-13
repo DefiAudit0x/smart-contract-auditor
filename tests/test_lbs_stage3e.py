@@ -1,6 +1,7 @@
 """Real local sockets/proc readback, synthetic TEST authority/anchor ports."""
 import base64
 from dataclasses import replace
+import hashlib
 import http.client
 import json
 import os
@@ -573,20 +574,18 @@ from w1.lbs import anchor_remote
 
 
 class MemoryObjectStore:
-    """TEST store: retained versions; listings include delete-marked keys."""
+    """TEST B2 semantics: uploads add versions and replace latest readback."""
     def __init__(self):
         self.versions = {}
         self.calls = []
         self.fail_put = None
 
-    def put_if_absent(self, key, data):
+    def put(self, key, data):
         self.calls.append(('put', key, data))
-        if key in self.versions:
-            return False
         fault = self.fail_put(key) if self.fail_put else None
         if fault == 'before':
             raise TimeoutError('TEST before write')
-        self.versions[key] = [data]
+        self.versions.setdefault(key, []).append(data)
         if fault == 'after':
             raise TimeoutError('TEST lost acknowledgement')
         return True
@@ -597,13 +596,15 @@ class MemoryObjectStore:
 
     def list_prefix(self, prefix):
         self.calls.append(('list', prefix))
-        return sorted(key for key in self.versions if key.startswith(prefix))
+        return [(key, hashlib.sha256(raw).hexdigest() if raw is not None else None)
+                for key in sorted(self.versions) if key.startswith(prefix)
+                for raw in self.versions[key]]
 
     def delete_marker(self, key):
         self.versions[key].append(None)
 
     def force_version(self, key, raw):
-        # Attack helper bypasses conditional writes, never used by adapter.
+        # Simulate another upload or retained delete marker.
         self.versions[key].append(raw)
 
 
@@ -619,6 +620,17 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
     def open_remote(self, **kwargs):
         return anchor_remote.RemoteAnchor(self.remote, initial_heads=self.bases, **kwargs)
 
+    def head_key(self, sequence):
+        prefix = self.port._prefix(self.ns) + 'heads/' + str(sequence) + '/'
+        return next(key for key in self.remote.versions if key.startswith(prefix))
+
+    def candidate(self):
+        log = d.rec.EventLog(self.store, self.ctx, self.signatures, self.la)
+        if not self.store.db.execute('SELECT 1 FROM events').fetchone():
+            log.append('candidate', {}, now=self.clock, expected_head=self.la.base)
+        return c.SignedRecord(self.store.db.execute(
+            'SELECT encoded FROM events ORDER BY rowid LIMIT 1').fetchone()[0])
+
     def changed(self, record, **core):
         env = record.envelope
         env['core'].update(core)
@@ -632,11 +644,15 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
         first = self.append()
         calls = self.remote.calls
         key = self.port._record_key(first)
-        head_key = self.port._head_key(self.ns, first.core['sequence'])
+        head_key = self.head_key(first.core['sequence'])
         put_record = calls.index(('put', key, first.encoded))
         read_record = calls.index(('get', key), put_record)
+        preflight = calls.index(('list', key))
+        verified = calls.index(('list', key), put_record)
         put_head = next(i for i, call in enumerate(calls) if call[:2] == ('put', head_key))
-        self.assertLess(put_record, read_record)
+        self.assertLess(preflight, put_record)
+        self.assertLess(put_record, verified)
+        self.assertLess(verified, read_record)
         self.assertLess(read_record, put_head)
         self.assertEqual(self.remote.get(key), first.encoded)
         second = self.append('second')
@@ -658,19 +674,22 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
             self.assertEqual(self.remote.versions, snapshot)
             self.assertIs(self.open_remote().confirm(record), True)
 
-    def test_fake_conditional_put_retains_versions_and_delete_markers(self):
+    def test_duplicate_upload_creates_version_and_overwrites_latest(self):
         store = MemoryObjectStore()
-        self.assertIs(store.put_if_absent('key', b'first'), True)
-        self.assertIs(store.put_if_absent('key', b'second'), False)
+        self.assertIs(store.put('key', b'first'), True)
+        self.assertIs(store.put('key', b'second'), True)
+        self.assertEqual(store.get('key'), b'second')
         store.delete_marker('key')
         self.assertIsNone(store.get('key'))
-        self.assertEqual(store.list_prefix('k'), ['key'])
-        self.assertIs(store.put_if_absent('key', b'third'), False)
-        self.assertEqual(store.versions['key'], [b'first', None])
+        self.assertEqual(store.list_prefix('k'), [
+            ('key', hashlib.sha256(b'first').hexdigest()),
+            ('key', hashlib.sha256(b'second').hexdigest()), ('key', None)])
+        self.assertIs(store.put('key', b'third'), True)
+        self.assertEqual(store.versions['key'], [b'first', b'second', None, b'third'])
 
     def test_delete_marker_on_record_or_head_fails_closed_after_restart(self):
         record = self.append()
-        for key in (self.port._record_key(record), self.port._head_key(self.ns, record.core['sequence'])):
+        for key in (self.port._record_key(record), self.head_key(record.core['sequence'])):
             self.remote.delete_marker(key)
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'remote anchor'):
                 self.open_remote()
@@ -681,8 +700,8 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
     def test_head_object_replayed_into_newer_slot_is_detected(self):
         first = self.append()
         second = self.append('second')
-        old_key = self.port._head_key(self.ns, first.core['sequence'])
-        key = self.port._head_key(self.ns, second.core['sequence'])
+        old_key = self.head_key(first.core['sequence'])
+        key = self.head_key(second.core['sequence'])
         self.remote.force_version(key, self.remote.get(old_key))
         with self.assertRaisesRegex(ValueError, 'remote anchor'):
             self.port.confirm_ledger(self.ns, first.ref)
@@ -692,7 +711,7 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
 
     def test_missing_head_with_retained_record_detected_after_restart(self):
         record = self.append()
-        del self.remote.versions[self.port._head_key(self.ns, record.core['sequence'])]
+        del self.remote.versions[self.head_key(record.core['sequence'])]
         with self.assertRaisesRegex(ValueError, 'remote anchor'):
             self.open_remote()
 
@@ -797,7 +816,7 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
                 self.append()
         self.assertEqual(len([key for key in self.remote.versions if '/heads/' in key]), 1)
 
-    def test_nonliteral_conditional_acknowledgement_fails_closed(self):
+    def test_nonliteral_upload_acknowledgement_fails_closed(self):
         # Build the authenticated candidate using the fixture's TEST anchor.
         log = d.rec.EventLog(self.store, self.ctx, self.signatures, self.la)
         log.append('candidate', {}, now=self.clock, expected_head=self.la.base)
@@ -805,14 +824,14 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
             'SELECT encoded FROM events ORDER BY rowid LIMIT 1').fetchone()[0])
         for reply in (None, False, 1):
             port = self.open_remote()
-            with self.subTest(reply=repr(reply)), patch.object(self.remote, 'put_if_absent', return_value=reply):
+            with self.subTest(reply=repr(reply)), patch.object(self.remote, 'put', return_value=reply):
                 with self.assertRaisesRegex(ValueError, 'remote anchor'):
                     port.persist(record)
 
     def test_forked_record_at_existing_sequence_is_detected_on_restart(self):
         record = self.append()
         fork = self.changed(record, occurred_at=record.core['occurred_at'] + 1)
-        self.assertIs(self.remote.put_if_absent(self.port._record_key(fork), fork.encoded), True)
+        self.assertIs(self.remote.put(self.port._record_key(fork), fork.encoded), True)
         with self.assertRaisesRegex(ValueError, 'remote anchor'):
             self.open_remote()
 
@@ -836,6 +855,91 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
             with self.subTest(ref=candidate.ref), self.assertRaisesRegex(ValueError, 'remote anchor'):
                 port.persist(candidate)
             self.assertEqual(self.remote.versions, snapshot)
+
+    def test_names_hash_exact_record_and_head_bytes(self):
+        record = self.append()
+        self.assertTrue(self.port._record_key(record).endswith(
+            '/' + hashlib.sha256(record.encoded).hexdigest()))
+        for key, versions in self.remote.versions.items():
+            self.assertTrue(key.endswith('/' + hashlib.sha256(versions[0]).hexdigest()))
+        changed = self.changed(record, occurred_at=record.core['occurred_at'] + 1)
+        self.assertNotEqual(self.port._record_key(record), self.port._record_key(changed))
+
+    def test_identical_retained_versions_refused_on_read_and_restart(self):
+        record = self.append()
+        for key in (self.port._record_key(record), self.head_key(record.core['sequence'])):
+            port = self.open_remote()
+            self.remote.put(key, self.remote.get(key))
+            snapshot = {k: list(v) for k, v in self.remote.versions.items()}
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, 'remote anchor'):
+                    port.persist(self.changed(record, sequence=record.core['sequence'] + 1,
+                                              previous_head_ref=c.primitive(record.ref)))
+                with self.assertRaisesRegex(ValueError, 'remote anchor'):
+                    self.open_remote()
+            self.assertEqual(self.remote.versions, snapshot)
+            self.remote.versions[key].pop()
+
+    def test_existing_name_at_preflight_never_uploaded(self):
+        original_list = self.remote.list_prefix
+        for versions in ('different', 'multiple', 'identical'):
+            port = self.open_remote()
+            injected = []
+            def race(prefix):
+                if '/records/' in prefix and not injected:
+                    # Full namespace scan already completed; race before upload.
+                    digest = prefix.rsplit('/', 1)[-1]
+                    injected.append(prefix)
+                    if versions == 'different':
+                        return [(prefix, '0' * 64)]
+                    return [(prefix, digest)] * (2 if versions == 'multiple' else 1)
+                return original_list(prefix)
+            self.remote.calls.clear()
+            with self.subTest(versions=versions), patch.object(self.remote, 'list_prefix', side_effect=race):
+                record = self.candidate()
+                with self.assertRaisesRegex(ValueError, 'remote anchor'):
+                    port.persist(record)
+            self.assertTrue(injected)
+            self.assertFalse(any(call[0] == 'put' for call in self.remote.calls))
+
+    def test_post_upload_version_listing_failures_prevent_head_publication(self):
+        for target, failure in ((target, failure) for target in ('records', 'heads')
+                                for failure in ('duplicate', 'different', 'missing', 'marker',
+                                                'timeout', 'bad_hash')):
+            store = MemoryObjectStore()
+            port = anchor_remote.RemoteAnchor(store, initial_heads=self.bases, initialize=True)
+            uploaded = []
+            def put(key, raw):
+                result = MemoryObjectStore.put(store, key, raw)
+                if '/' + target + '/' in key:
+                    uploaded.append(key)
+                    if failure == 'duplicate':
+                        MemoryObjectStore.put(store, key, raw)
+                    elif failure == 'different':
+                        MemoryObjectStore.put(store, key, b'overwritten')
+                    elif failure == 'marker':
+                        store.delete_marker(key)
+                return result
+            def listing(prefix):
+                if uploaded and prefix == uploaded[0]:
+                    if failure == 'missing': return []
+                    if failure == 'timeout': raise TimeoutError('TEST listing uncertainty')
+                    if failure == 'bad_hash': return [(prefix, '0' * 64)]
+                return MemoryObjectStore.list_prefix(store, prefix)
+            with self.subTest(target=target, failure=failure), patch.object(store, 'put', side_effect=put), patch.object(
+                    store, 'list_prefix', side_effect=listing):
+                record = self.candidate()
+                with self.assertRaisesRegex(ValueError, 'remote anchor'):
+                    port.persist(record)
+            self.assertEqual(len([key for key in store.versions if '/heads/' in key]),
+                             1 if target == 'records' else 2)
+            with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
+                port.initial_head(self.ns)
+
+    def test_latest_only_name_listing_is_refused(self):
+        with patch.object(self.remote, 'list_prefix', return_value=list(self.remote.versions)):
+            with self.assertRaisesRegex(ValueError, 'remote anchor'):
+                self.port.initial_head(self.ns)
 
     def test_namespaces_have_separate_pinned_bases_and_heads(self):
         other = self.ns.rsplit(':', 1)[0] + ':other'
