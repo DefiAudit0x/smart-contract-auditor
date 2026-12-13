@@ -390,6 +390,7 @@ class ProcessAnchorTests(d.Fixture, unittest.TestCase):
         self.assertIs(self.port.persist(first), True)
         self.assertIs(self.port.confirm_ledger(self.ns, first.ref), False)
         self.assertIs(self.port.confirm_ledger(self.ns, second.ref), True)
+        self.assertEqual(self.port.current_head(self.ns), (second.core['sequence'], second.ref))
         self.assertEqual(self.log.replay()[0], second.ref)
         self.assertEqual((self.directory / 'anchor.sqlite').stat().st_mode & 0o777, 0o600)
         env = first.envelope
@@ -529,10 +530,11 @@ class DeploymentAssemblyTests(d.GateFixture, unittest.TestCase):
         class Reconciliation:
             def authorize(self, *args): return False
             def confirm_reconciliation(self, *args): return False
+        from copy import copy
         args = dict(reconciliation_owner=Reconciliation(), run=self.b.run, scope=self.b.scope,
             terms=self.terms, profile='limited-test', owner=self.owner,
             disclosures=d.DisclosureBridge(self.work, self.release), outcomes=d.Outcomes(),
-            verifier=self.b.verifier, receiver=self.b.receiver, tickets=self.tc.authority,
+            verifier=self.b.verifier, tickets=self.tc.authority,
             attestations=d.Attestations(), envelopes=self.envelopes, live=self.live, clock=lambda: 20)
         pins = probes.EndpointProbes(pid=1, port=11434, process_pin=self.epoint.process,
             namespace_pin=self.epoint.namespace)
@@ -545,8 +547,10 @@ class DeploymentAssemblyTests(d.GateFixture, unittest.TestCase):
             endpoint_ref=self.epoint.ref, probes=pins, observation_ref=self.b.live.expected_observation,
             clock=lambda: 20)
         def assemble(paths=paths, **changes):
+            per_assembly_receiver = copy(self.b.receiver)
+            per_assembly_receiver.processing = None
             return deployment.assemble(paths, history=self.history, grants=self.grants,
-                service_arguments=args, invocation_arguments=invocation, **changes)
+                service_arguments=dict(args, receiver=per_assembly_receiver), invocation_arguments=invocation, **changes)
         key.chmod(0o644)
         with self.assertRaisesRegex(ValueError, '0600'):
             assemble(initialize_anchor=True)
@@ -660,6 +664,7 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
         self.assertIs(self.port.confirm_ledger(self.ns, first.ref), False)
         self.assertIs(self.port.confirm_ledger(self.ns, second.ref), True)
         self.assertIs(self.port.confirm_ledger(self.ns, self.base), False)
+        self.assertEqual(self.port.current_head(self.ns), (second.core['sequence'], second.ref))
         changed = self.changed(first, occurred_at=first.core['occurred_at'] + 1)
         self.assertIs(self.port.confirm(changed), False)
         self.assertEqual(self.log.replay()[0], second.ref)

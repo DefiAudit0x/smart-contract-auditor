@@ -62,7 +62,8 @@ class TransportHandoff:
                 self.log.store.db.execute('INSERT INTO stage3d_inbox VALUES(?,?,?,?)',
                     (c.canonical_json(permit.ref),record.encoded,request,self.boundary_id))
             record = self.log.append('transport-handoff',bindings,now=now,
-                expected_head=self.log.replay()[0],effect=actual_local_transfer)
+                expected_head=self.log.replay()[0],effect=actual_local_transfer,
+                guard=self.gates.consents.require_running)
             return self.confirm(record)
 
     def confirm(self, record):

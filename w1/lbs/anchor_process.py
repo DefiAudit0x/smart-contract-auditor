@@ -81,6 +81,10 @@ class AnchorProcess:
     def initial_head(self, namespace):
         return 0, c.decode_value(c.SealRef, self._request('initial_head', namespace=namespace))
 
+    def current_head(self, namespace):
+        sequence, head = self._request('current_head', namespace=namespace)
+        return sequence, c.decode_value(c.SealRef, head)
+
     def close(self):
         self._failed = True
         if self.process.poll() is None:
@@ -154,6 +158,9 @@ def _record(encoded):
 
 
 def _dispatch(db, operation, args):
+    if operation == 'current_head':
+        sequence, raw = db.execute('SELECT sequence,ref FROM heads WHERE ns=?', (args['namespace'],)).fetchone()
+        return sequence, json.loads(raw)
     if operation == 'initial_head':
         return json.loads(db.execute('SELECT ref FROM bases WHERE ns=?', (args['namespace'],)).fetchone()[0])
     if operation == 'confirm_ledger':

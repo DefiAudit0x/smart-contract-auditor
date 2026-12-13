@@ -66,6 +66,7 @@ class EventLog(Registrar):
         # publication invariant can always inspect issued-permit state.
         store.db.execute('CREATE TABLE IF NOT EXISTS stage3d_issued(permit BLOB PRIMARY KEY)')
         store.db.execute('CREATE TABLE IF NOT EXISTS stage3d_health(ns TEXT PRIMARY KEY, uncertain INTEGER NOT NULL)')
+        store.db.execute('CREATE TABLE IF NOT EXISTS stage3d_stops(run BLOB PRIMARY KEY)')
         store.db.execute('INSERT OR IGNORE INTO stage3d_health VALUES(?,0)', (self.namespace,))
         # Shared even when separate facades use the same local store.
         if not hasattr(store, '_stage3d_lock'):
@@ -188,7 +189,7 @@ class EventLog(Registrar):
             if (row is None and seq != 0) or (row is not None and row != (seq, c.canonical_json(head))):
                 raise ValueError('local ledger head/index mismatch')
             if not reconciling:
-                rk.require(self.ports.confirm_ledger(self.namespace, head), 'current independent ledger head')
+                self.anchor.current(self.namespace, seq, head)
             # A rolled-back counter must never allocate a prior ID again.
             for kind, n in counters.items():
                 row = self.store.db.execute('SELECT n FROM counters WHERE ns=? AND type=?', (self.namespace, kind)).fetchone()
@@ -239,7 +240,7 @@ class EventLog(Registrar):
             self._anchor_record(record)
             return ids, record
 
-    def append(self, action, bindings, *, now, expected_head, effect=None):
+    def append(self, action, bindings, *, now, expected_head, effect=None, guard=None):
         """effect is a LOCAL SQL mutation in the same transaction, never I/O."""
         with self.lock:
             head, history = self.replay()
@@ -249,6 +250,8 @@ class EventLog(Registrar):
                 raise ValueError('event time reversal')
             ids, allocation = self.allocate(('ProcessingEventID',), now=now)
             payload = ProcessingEvent(action=action, bindings_json=c.canonical_json(bindings).decode())
+            if guard is not None:
+                guard()
             with self.store.transaction():
                 event = dict(event_id=ids['ProcessingEventID'], occurred_at=now,
                     sequence=allocation.core['sequence'] + 1, previous_head_ref=allocation.ref)
@@ -262,6 +265,9 @@ class EventLog(Registrar):
             self._anchor_record(record)
             # A crash before publication is fail closed. Reconciliation never
             # fabricates publication of a previously unissued decision.
+            if guard is not None:
+                self.replay()
+                guard()
             with self.store.transaction():
                 self.store.db.execute('INSERT INTO stage3d_published VALUES(?)', (record.encoded,))
             return record
@@ -275,10 +281,11 @@ class EventLog(Registrar):
         The signed payload's published_refs/issued_refs declare the exact
         recovered projection: only those publication/issued rows are restored,
         inside the uncertainty barrier. Undeclared recovered events stay
-        unpublished and invisible; existing local rows outside the declared
-        sets are divergence and keep the barrier raised.
+        unpublished and invisible. The owner declaration replaces surviving
+        local projection rows, including orphan rows, exactly.
         """
         with self.lock:
+            self._mark(True)
             payload = self.read(record)
             if type(payload) is not ReconciliationEvent:
                 raise ValueError('owner reconciliation event required')
@@ -296,9 +303,8 @@ class EventLog(Registrar):
             used = {c.decode_value(c.IDRef, r.core['event_id']) for r, _ in history}
             if eid not in allocated or eid in used:
                 raise ValueError('reconciliation event ID not reserved')
-            # Declared projection must name exact recovered records, and any
-            # surviving local row outside the declaration is divergence.
-            # Either failure keeps the uncertainty barrier raised.
+            # The exact signed projection must name recovered records only.
+            # Surviving local rows are replaced after independent confirmation.
             processing = {r.ref: r for r, p in history if type(p) is ProcessingEvent}
             permits = {r.ref for r, p in history
                        if type(p) is ProcessingEvent and p.action == 'gate-permit'}
@@ -306,14 +312,8 @@ class EventLog(Registrar):
                                   if ref in processing}
             declared_issued = {processing[ref].encoded for ref in payload.issued_refs
                                if ref in permits}
-            existing_published = {row[0] for row in
-                                  self.store.db.execute('SELECT event FROM stage3d_published')}
-            existing_issued = {row[0] for row in
-                               self.store.db.execute('SELECT permit FROM stage3d_issued')}
             if len(declared_published) != len(payload.published_refs) \
-                    or len(declared_issued) != len(payload.issued_refs) \
-                    or not existing_published <= declared_published \
-                    or not existing_issued <= declared_issued:
+                    or len(declared_issued) != len(payload.issued_refs):
                 self._mark(True)
                 raise ValueError('declared published/issued projection mismatch')
             with self.store.transaction():
@@ -335,9 +335,11 @@ class EventLog(Registrar):
             # Restore exactly the owner-declared projection, still inside the
             # barrier; nothing undeclared becomes visible or usable.
             with self.store.transaction():
+                self.store.db.execute('DELETE FROM stage3d_published')
+                self.store.db.execute('DELETE FROM stage3d_issued')
                 for encoded in declared_published:
                     self.store.db.execute('INSERT OR IGNORE INTO stage3d_published VALUES(?)', (encoded,))
                 for encoded in declared_issued:
                     self.store.db.execute('INSERT OR IGNORE INTO stage3d_issued VALUES(?)', (encoded,))
-            self._mark(False)
+                self._mark(False)
             return record.ref

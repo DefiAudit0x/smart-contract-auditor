@@ -36,6 +36,13 @@ class LogAnchors(f3c.TicketAnchors):
         return self.ok
     def confirm(self, record):
         return self.ok if self.bytes.get(record.ref) == record.encoded else False
+    def current_head(self, namespace):
+        records = [c.SignedRecord(raw) for raw in self.bytes.values()
+                   if c.SignedRecord(raw).core['issuer_namespace'] == namespace]
+        if not records:
+            return 0, self.base
+        record = max(records, key=lambda r: r.core['sequence'])
+        return record.core['sequence'], record.ref
 
 
 class Fixture(f3c.RoleFixture):
@@ -436,9 +443,9 @@ class ContinuationTests(GateFixture,unittest.TestCase):
             request=self.b.data+b'TEST-stage-zero-report',report_offset=len(self.b.data))
         consent=self.consents.current(stage=stage,scope=self.b.scope.ref,profile='limited-test',phase='work',now=20)
         with patch.object(self.b.receiver,'receive',wraps=self.b.receiver.receive) as intake:
-            chain=self.finish_chain(self.gate('dispatch',upload,stage=stage,envelope=env),stage=stage,envelope=env)
+            chain=self.finish_chain(self.gate('dispatch',initial[-1],stage=stage,envelope=env),stage=stage,envelope=env)
         intake.assert_not_called()
-        self.assert_chain(chain,upload,1,stage)
+        self.assert_chain(chain,initial[-1],0,stage)
         old=self.log.read(initial[0]).bindings; new=self.log.read(chain[0]).bindings
         self.assertEqual(old['chain_index'],0)
         self.assertEqual(new['consent'],c.primitive(consent))
@@ -498,13 +505,13 @@ class ContinuationTests(GateFixture,unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'stopped/ended'): self.gate(name,previous)
 
     def test_continuation_uses_own_consent_after_original_upload_grant_withdrawal(self):
-        upload,_=self.initial_chain()
+        upload,initial=self.initial_chain()
         old=self.log.read(upload).bindings
         self.grant(decision='withdraw',withdrawal_of=c.decode_value(c.SealRef,old['consent']))
         stage=self.specification.stages[1]
         env=replace(self.env,first_report=b'report',request=self.b.data+b'report',report_offset=len(self.b.data))
-        chain=self.finish_chain(self.gate('dispatch',upload,stage=stage,envelope=env),stage=stage,envelope=env)
-        self.assert_chain(chain,upload,1,stage)
+        chain=self.finish_chain(self.gate('dispatch',initial[-1],stage=stage,envelope=env),stage=stage,envelope=env)
+        self.assert_chain(chain,initial[-1],0,stage)
 
     def test_initial_dispatch_still_requires_original_upload_consent_current(self):
         upload=self.gate('upload'); self.grant()
@@ -833,13 +840,12 @@ class PublicationConsistencyTests(ReconciliationHelper,Fixture,unittest.TestCase
                 published=(record.ref,self.ref('ProcessingEvent')))
         with self.assertRaisesRegex(ValueError,'owner reconciliation'): self.log.replay()
 
-    def test_reconcile_rejects_existing_publication_outside_declared_set(self):
+    def test_reconcile_replaces_existing_publication_with_exact_declared_set(self):
         first=self.append('stage-consent'); self.append('stage-consent')
         ids,allocation=self.prepare_reconciliation()
         self.incident()
-        with self.assertRaisesRegex(ValueError,'declared published/issued'):
-            self.finish_reconciliation(ids,allocation,published=(first.ref,))
-        with self.assertRaisesRegex(ValueError,'owner reconciliation'): self.log.replay()
+        self.finish_reconciliation(ids,allocation,published=(first.ref,))
+        self.assertEqual([r for r,_ in self.log.events('stage-consent')], [first])
 
     def test_reconcile_requires_independent_head_confirmation(self):
         declared=self.append('stage-consent',{'synthetic':'grant'})

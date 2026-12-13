@@ -88,6 +88,9 @@ class ProcessingGates:
         if not permit_lifetime:
             raise ValueError('positive permit lifetime required')
         self.lifetime = permit_lifetime
+        if consents.log is not log:
+            raise ValueError('one processing/consent barrier required')
+        receiver.bind_processing(consents)
         log.store.db.execute('CREATE TABLE IF NOT EXISTS stage3d_issued(permit BLOB PRIMARY KEY)')
 
     def _permit(self, permit):
@@ -128,6 +131,7 @@ class ProcessingGates:
             if b['consent'] != c.primitive(current):
                 raise ValueError('superseded gate consent')
         require(self.live.validate(b,now), 'current gate fence/lease/revocation/drift')
+        self.consents.require_running()
         return b
 
     def gate(self, boundary, *, admission, stage, scope, profile, envelope, endpoint,
@@ -165,6 +169,8 @@ class ProcessingGates:
                     attempt=None,dispatch=None)
                 require(self.live.validate(b,now), 'current gate fence/lease/revocation/drift')
                 if boundary == 'upload':
+                    if stage != self.spec.stages[0]:
+                        raise ValueError('upload requires first stage')
                     if previous is not None:
                         raise ValueError('upload cannot reuse predecessor')
                     validate_upload(variant, q.variant, declared.inventory, declared.plans, envelope.source)
@@ -177,6 +183,9 @@ class ProcessingGates:
                     prior = self._permit(previous)
                     next_stage = (boundary == 'dispatch' and prior['boundary'] == 'release'
                         and prior['stage'] == self.spec.stages[0] and stage == self.spec.stages[1])
+                    if boundary == 'dispatch' and not next_stage and not (
+                            prior['boundary'] == 'upload' and prior['stage'] == stage == self.spec.stages[0]):
+                        raise ValueError('dispatch stage-boundary mapping mismatch')
                     if not next_stage and prior['boundary'] != GATES[GATES.index(boundary)-1]:
                         raise ValueError('gate skipped/reordered')
                     seeded = [p for _,p in self.log.events('gate-permit')
@@ -197,6 +206,7 @@ class ProcessingGates:
                         if prior['stage'] != stage or prior['envelope'] != measured:
                             raise ValueError('chained stage/envelope mismatch')
                         b['attempt'],b['dispatch'] = prior['attempt'],prior['dispatch']
+                        b['chain_index'] = prior['chain_index']
                         if 'continuation_of' in prior:
                             b['continuation_of'],b['chain_index'] = prior['continuation_of'],prior['chain_index']
                     else:
@@ -208,10 +218,14 @@ class ProcessingGates:
                             b['continuation_of'] = c.primitive(previous.ref)
                     if boundary == 'acceptance' and not any(p.get('permit') == c.primitive(previous.ref) for _,p in self.log.events('invocation-use')):
                         raise ValueError('invocation not consumed')
-                permit = self.log.append('gate-permit',b,now=now,expected_head=self.log.replay()[0])
+                self.consents.require_running()
+                permit = self.log.append('gate-permit',b,now=now,expected_head=self.log.replay()[0],
+                    guard=self.consents.require_running)
                 # Publication is durable AFTER anchor confirmation. If a crash
                 # precedes this index commit the event is retained but unusable;
                 # owner reconciliation never silently publishes it later.
+                self.log.replay()
+                self.consents.require_running()
                 with self.log.store.transaction():
                     self.log.store.db.execute('INSERT INTO stage3d_issued VALUES(?)', (permit.encoded,))
                 return permit
@@ -227,6 +241,7 @@ class ProcessingGates:
             b = self._current(permit,endpoint,now,boundary='invocation')
             if any(p.get('permit') == c.primitive(permit.ref) for _,p in self.log.events('invocation-use')):
                 raise ValueError('invocation permit already consumed')
+            self.consents.require_running()
             return self.log.append('invocation-use',dict(permit=c.primitive(permit.ref),run=b['run'],
                 attempt=b['attempt'],dispatch=b['dispatch'],endpoint_digest=b['endpoint_digest']),
-                now=now,expected_head=self.log.replay()[0]).ref
+                now=now,expected_head=self.log.replay()[0],guard=self.consents.require_running).ref
