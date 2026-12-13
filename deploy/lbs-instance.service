@@ -1,0 +1,24 @@
+# LBS persistent local instance (deny-by-default; Q6 GATE FAIL stands).
+# Template: replace __REPO__ and __INSTANCE_DIR__ before installing.
+# The service binds 127.0.0.1 only, enforced in w1/lbs/service.py;
+# this unit must not add any public bind or proxy route.
+[Unit]
+Description=LBS local instance (deny-by-default, loopback only)
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=__REPO__
+Environment=LBS_INSTANCE_DIR=__INSTANCE_DIR__
+ExecStart=/usr/bin/python3 -m w1.lbs.service --factory w1.lbs.instance:factory
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=__INSTANCE_DIR__
+
+[Install]
+WantedBy=multi-user.target

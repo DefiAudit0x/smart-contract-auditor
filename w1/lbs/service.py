@@ -211,7 +211,10 @@ def main():
     args = parser.parse_args()
     module, name = args.factory.split(':', 1)
     service = getattr(importlib.import_module(module), name)()
-    if not isinstance(service, LocalService):
+    # When run as __main__, this module is loaded twice; the factory's
+    # LocalService class comes from w1.lbs.service, so check against that.
+    canonical = importlib.import_module('w1.lbs.service').LocalService
+    if not isinstance(service, canonical):
         raise ValueError('deployment factory must return LocalService')
     with service.server() as server:
         server.serve_forever()
