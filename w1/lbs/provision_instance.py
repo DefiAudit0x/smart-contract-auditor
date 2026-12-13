@@ -10,6 +10,7 @@ Q6 remains GATE FAIL. Secret values are never printed.
 Usage:
   python3 -m w1.lbs.provision_instance --dir /home/ubuntu/lbs-instance \
       --port 18080 --ollama-pid <pid> --acknowledge-local-instance
+  Add --ollama-port 11435 to pin an alternate port on 127.0.0.1.
 """
 import argparse
 import hashlib
@@ -24,6 +25,7 @@ from .anchor_process import AnchorProcess
 from .instance import POLICY_DIGEST, PROFILE, BUNDLE_VERSION, assemble_instance
 from .probes import namespace_identity, process_identity
 from .service import ServiceConfig
+from .endpoint import DEFAULT_OLLAMA_PORT, destination
 
 ROLE = 'admission'
 ROLE_KEY_ID = 'local-instance-role'
@@ -58,7 +60,7 @@ def _write_protected(path, data):
         os.close(fd)
 
 
-def provision(instance_dir, *, port, ollama_pid, now=None):
+def provision(instance_dir, *, port, ollama_pid, ollama_port=DEFAULT_OLLAMA_PORT, now=None):
     """Provision a new local instance; refuse to overwrite anything."""
     root = Path(instance_dir).resolve()
     if root.exists():
@@ -68,7 +70,7 @@ def provision(instance_dir, *, port, ollama_pid, now=None):
     now = int(time.time()) if now is None else now
     process_pin = process_identity(ollama_pid)
     namespace_pin = namespace_identity(ollama_pid)
-    listener = 'tcp:127.0.0.1:11434'
+    listener = 'tcp:' + destination(ollama_port)
 
     root_seed = secrets.token_bytes(32)
     role_seed = secrets.token_bytes(32)
@@ -156,7 +158,8 @@ def provision(instance_dir, *, port, ollama_pid, now=None):
         config = ServiceConfig(stages=STAGES, source_limit=262144,
                                report_limit=262144, request_limit=1048576,
                                listener=listener, process=process_pin,
-                               namespace=namespace_pin, host='127.0.0.1', port=port)
+                               namespace=namespace_pin, host='127.0.0.1', port=port,
+                               ollama_port=ollama_port)
         bundle = dict(
             version=BUNDLE_VERSION, profile=PROFILE,
             service=c.primitive(config), context=c.primitive(context),
@@ -165,7 +168,7 @@ def provision(instance_dir, *, port, ollama_pid, now=None):
             role_history=[role_event.envelope], run=run.envelope,
             scope=scope.envelope, terms=terms.envelope,
             initial_heads={namespace: c.primitive(base)},
-            ollama=dict(pid=ollama_pid, port=11434, process_pin=process_pin,
+            ollama=dict(pid=ollama_pid, port=ollama_port, process_pin=process_pin,
                         namespace_pin=namespace_pin))
 
         root.mkdir(mode=0o700, parents=True)
@@ -181,7 +184,7 @@ def provision(instance_dir, *, port, ollama_pid, now=None):
     # Prove the provisioned instance assembles end to end before reporting.
     with assemble_instance(root) as instance:
         identity = instance.service.identity()
-    return dict(instance_dir=str(root), port=port, namespace=namespace,
+    return dict(instance_dir=str(root), port=port, ollama_port=ollama_port, namespace=namespace,
                 root_fingerprint=fingerprint, profile=PROFILE,
                 spec_digest=identity['spec_digest'],
                 boundary_commitment_ref=identity['boundary_commitment_ref'],
@@ -194,6 +197,8 @@ def main():
     parser.add_argument('--dir', required=True)
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--ollama-pid', type=int, required=True)
+    parser.add_argument('--ollama-port', type=int, default=DEFAULT_OLLAMA_PORT,
+                        help='exact loopback Ollama port (default: 11434)')
     parser.add_argument('--acknowledge-local-instance', action='store_true',
                         help='acknowledge this is a deny-by-default local '
                              'instance, not qualification or acceptance')
@@ -201,7 +206,8 @@ def main():
     if not args.acknowledge_local_instance:
         parser.error('--acknowledge-local-instance is required')
     print(json.dumps(provision(args.dir, port=args.port,
-                               ollama_pid=args.ollama_pid), indent=2, sort_keys=True))
+                               ollama_pid=args.ollama_pid, ollama_port=args.ollama_port),
+                     indent=2, sort_keys=True))
 
 
 if __name__ == '__main__':

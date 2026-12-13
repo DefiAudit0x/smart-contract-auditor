@@ -16,6 +16,7 @@ import time
 
 from . import canonical as c
 from . import service_spec as ss
+from .endpoint import DEFAULT_OLLAMA_PORT, destination, endpoint_urls
 from .boundary import RuntimeBoundary
 from .gates import Envelope, ProcessingGates
 from .isolation import Endpoint
@@ -36,8 +37,10 @@ class ServiceConfig:
     port: int = 0
     spec_version: str = 'lbs-installed-service/v1'
     permit_lifetime: int = 10
+    ollama_port: int = DEFAULT_OLLAMA_PORT
 
     def __post_init__(self):
+        destination(self.ollama_port)
         if self.host != '127.0.0.1':
             raise ValueError('127.0.0.1 loopback bind required')
         if type(self.port) is not int or not 0 <= self.port < 65536:
@@ -64,8 +67,8 @@ def pin_spec(config, authority_ref):
         variant=ss.VARIANT, encoding='utf-8-strict-lossless', suffix='.sol', upload_count=1,
         stages=config.stages, handler=components[0], preparer=components[1], package=components[2],
         configuration=components[3], source_limit=config.source_limit, report_limit=config.report_limit,
-        request_limit=config.request_limit, endpoint_urls=('http://127.0.0.1:11434/api/generate',
-        'http://127.0.0.1:11434/api/chat'), listener=config.listener, process=config.process,
+        request_limit=config.request_limit, endpoint_urls=endpoint_urls(config.ollama_port),
+        ollama_port=config.ollama_port, listener=config.listener, process=config.process,
         namespace=config.namespace, gates=ss.GATES)
 
 

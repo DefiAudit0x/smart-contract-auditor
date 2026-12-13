@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from . import canonical as c
 from .rolekeys import require
 from .service_spec import sha
+from .endpoint import destination, endpoint_urls
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -31,8 +32,10 @@ def verify_endpoint(endpoint, spec, attestations):
     if type(endpoint) is not Endpoint:
         raise ValueError('supplied endpoint identity required')
     c.expect(endpoint.ref, 'EndpointIdentity')
-    if (endpoint.configured_url not in spec.endpoint_urls
-            or endpoint.requested_destination != '127.0.0.1:11434' or endpoint.actual_peer != '127.0.0.1:11434'
+    peer = destination(spec.ollama_port)
+    if (spec.endpoint_urls != endpoint_urls(spec.ollama_port)
+            or endpoint.configured_url not in spec.endpoint_urls
+            or endpoint.requested_destination != peer or endpoint.actual_peer != peer
             or endpoint.proxy_enabled is not False or endpoint.redirect_enabled is not False
             or (endpoint.listener, endpoint.process, endpoint.namespace) != (spec.listener, spec.process, spec.namespace)):
         raise ValueError('numeric loopback/no-proxy/no-redirect/pinned endpoint required')
