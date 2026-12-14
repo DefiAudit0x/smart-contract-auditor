@@ -1,13 +1,39 @@
 """Owner-approved F1/F2/F4/F5/A2 regressions; synthetic ports and keys only."""
 import io
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.test_lbs_stage3d import GateFixture, Fixture, ReconciliationHelper
-from w1.lbs import canonical as c, gates, recovery
+from tests.test_lbs_stage3d import GateFixture, Fixture, LogAnchors, ReconciliationHelper
+from w1.lbs import canonical as c, gates, recovery, stage_consent as sc, tickets as t
 
 
 class PartBStopTests(GateFixture, unittest.TestCase):
+    def test_stop_without_prior_consent_or_history(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        store = t.TicketStore(tmp.name + '/fresh.sqlite'); self.addCleanup(store.close)
+        log = recovery.EventLog(store, self.ctx_a, self.signatures, LogAnchors(self.la.base))
+        fresh = sc.StageConsent(log, self.b.run, self.b.scope, self.terms,
+            profile='limited-test', owner=self.owner,
+            disclosures=self.consents.disclosures, outcomes=self.consents.outcomes)
+        self.assertEqual(fresh.history('stage-consent'), ())
+        self.assertEqual(fresh.history('emergency-stop'), ())
+        self.assertFalse(fresh.stopped())
+        fresh.emergency_stop(actor='TEST-owner', now=20)
+        self.assertTrue(fresh.stopped())
+        row = store.db.execute('SELECT 1 FROM stage3d_stops WHERE run=?',
+            (c.canonical_json(fresh.run.ref),)).fetchone()
+        self.assertIsNotNone(row)
+
+    def test_stop_after_run_end(self):
+        self.grant()
+        self.consents.end(actor='TEST-owner', now=20)
+        self.consents.emergency_stop(actor='TEST-owner', now=20)
+        self.assertTrue(self.consents.stopped())
+        row = self.store.db.execute('SELECT 1 FROM stage3d_stops WHERE run=?',
+            (c.canonical_json(self.consents.run.ref),)).fetchone()
+        self.assertIsNotNone(row)
+
     def test_uncertain_history_cannot_prevent_local_stop(self):
         self.log._mark(True)
         with self.assertRaisesRegex(ValueError, 'owner reconciliation'):
