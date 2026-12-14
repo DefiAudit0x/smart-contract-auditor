@@ -78,6 +78,17 @@ class LocalInstanceTests(unittest.TestCase):
                 self.assertEqual(self.exchange(svc, method, path)[0], 404, path)
             self.assertEqual(svc.log.events('gate-permit'), ())
 
+    def test_dispatch_appends_refusal(self):
+        with inst.assemble_instance(self.dir) as instance:
+            svc = instance.service
+            reason = 'local instance: no verifier authority provisioned'
+            with self.assertRaisesRegex(ValueError, reason):
+                svc.gates.gate('dispatch', admission=None, stage=svc.gates.spec.stages[0],
+                               scope=None, profile=inst.PROFILE, envelope=None,
+                               endpoint=None, now=svc.clock())
+            (_, refusal), = svc.log.events('gate-refusal')
+            self.assertEqual((refusal['boundary'], refusal['reason']), ('dispatch', reason))
+
     def test_deny_by_default_ports(self):
         with inst.assemble_instance(self.dir) as instance:
             svc = instance.service
@@ -91,7 +102,7 @@ class LocalInstanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 svc.gates.receiver.receive(None)
             with self.assertRaises(ValueError):
-                svc.gates.tickets.lookup(None)
+                svc.gates.tickets.lookup(None, now=0)
             grants = svc.log.signatures.grants
             ctx = svc.log.context
             self.assertTrue(grants.authorize(
