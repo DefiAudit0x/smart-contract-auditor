@@ -13,8 +13,10 @@ with ``LBS_INSTANCE_DIR`` pointing at a provisioned instance directory
 protected bundle file are NOT independent storage.
 """
 from dataclasses import dataclass, field
+import fcntl
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import stat
@@ -168,7 +170,27 @@ def _record(envelope):
     return c.SignedRecord(c.canonical_json(envelope))
 
 
-def assemble_instance(instance_dir, *, clock=None):
+class _InstanceStore(ReceiverStore):
+    """Exclude a second factory even during startup before HTTP bind."""
+    def __init__(self, root, anchor):
+        self._directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(self._directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            super().__init__(str(root / 'main.sqlite'), anchor)
+        except BaseException:
+            os.close(self._directory)
+            raise
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            if self._directory is not None:
+                os.close(self._directory)
+                self._directory = None
+
+
+def assemble_instance(instance_dir, *, clock=None, b2_credentials_path=None):
     """Assemble the persistent local instance or fail closed."""
     if clock is None:
         clock = lambda: int(time.time())  # noqa: E731 - uint seconds clock
@@ -227,14 +249,14 @@ def assemble_instance(instance_dir, *, clock=None):
     anchor = AnchorProcess(root / 'anchor', initial_heads=bases, initialize=False)
     store = None
     try:
-        store = ReceiverStore(str(root / 'main.sqlite'), anchor)
+        store = _InstanceStore(root, anchor)
         os.chmod(root / 'main.sqlite', 0o600)
         deny = _Deny()
         probes = EndpointProbes(pid=ollama['pid'], port=ollama['port'],
                                 process_pin=ollama['process_pin'],
                                 namespace_pin=ollama['namespace_pin'])
         service = LocalService(
-            config, store=store, context=context,
+            config, store=store, context=context, b2_credentials_path=b2_credentials_path,
             signatures=rk.RealSignatures(
                 history, {context.role_key_id: seed},
                 _Grants(context.issuer_namespace, context.role_key_id), clock),
@@ -252,5 +274,8 @@ def assemble_instance(instance_dir, *, clock=None):
 
 def factory():
     """Deployment factory for w1.lbs.service --factory."""
-    return assemble_instance(os.environ.get('LBS_INSTANCE_DIR',
-                                            '/home/ubuntu/lbs-instance')).service
+    path = os.environ.get('LBS_B2_CREDENTIALS_PATH')
+    if path is None:
+        logging.getLogger(__name__).warning('B2 anchoring disabled, local anchor only')
+    return assemble_instance(os.environ.get('LBS_INSTANCE_DIR', '/home/ubuntu/lbs-instance'),
+                             b2_credentials_path=path).service

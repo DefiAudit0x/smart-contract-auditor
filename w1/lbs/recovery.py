@@ -78,6 +78,17 @@ class EventLog(Registrar):
         with self.lock:
             yield
 
+    def enable_service_anchor(self, anchor):
+        with self.lock:
+            if hasattr(self.store, '_service_anchor'):
+                raise ValueError('service anchor already configured')
+            head, history = self.replay()
+            _, base = self.ports.initial_head(self.namespace)
+            if base.issuer_namespace != self.namespace:
+                raise ValueError('service anchor base namespace mismatch')
+            self.store._service_anchor = anchor
+            anchor.reconcile(base, head, history)
+
     def _context(self, record):
         core = record.core
         return c.SigningContext(issuer_namespace=core['issuer_namespace'],
@@ -136,9 +147,15 @@ class EventLog(Registrar):
         except Exception:
             self._mark(True)
             raise
+        # A B2-only outage leaves the verified local history replayable on
+        # restart. Never clear or bypass the independent local incident flag.
+        if hasattr(self.store, '_service_anchor'):
+            self.store._service_anchor.persist(record)
 
     def replay(self):
         with self.lock:
+            if hasattr(self.store, '_service_anchor'):
+                self.store._service_anchor.check()
             if self._uncertain():
                 raise ValueError('uncertain history requires owner reconciliation')
             try:
@@ -332,6 +349,9 @@ class EventLog(Registrar):
             # the complete new ledger head; require both before clearing.
             rk.require(self.ports.confirm_ledger(self.namespace, record.ref),
                 'independent reconciled ledger head')
+            if hasattr(self.store, '_service_anchor'):
+                _, base = self.ports.initial_head(self.namespace)
+                self.store._service_anchor.reconcile(base, record.ref, self._replay(reconciling=True)[1])
             # Restore exactly the owner-declared projection, still inside the
             # barrier; nothing undeclared becomes visible or usable.
             with self.store.transaction():
