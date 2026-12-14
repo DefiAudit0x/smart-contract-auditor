@@ -90,6 +90,10 @@ class _Deny:
     def receive(self, *args, **kwargs):
         raise ValueError('local instance: no receiver authority provisioned')
 
+    def bind_processing(self, consents):
+        # This port cannot receive or expose a pin; binding grants no authority.
+        self.processing = consents
+
     def lookup(self, *args):
         raise ValueError('local instance: no ticket authority provisioned')
 

@@ -5,6 +5,7 @@ production implementation. Quarantine is an unlinked private temporary file;
 only verified bytes can enter the durable pin table. No worker token is minted.
 """
 from dataclasses import dataclass
+from contextlib import contextmanager
 import hashlib
 import os
 import tempfile
@@ -125,11 +126,35 @@ class ProtectedReceiver:
         self.store, self.verifier, self.context = store, verifier, context
         self.signatures, self.live, self.clock = signatures, live, clock
         self.allocator = _ReceiverAllocator(store, context, signatures, live)
+        self.processing = None
+
+    def bind_processing(self, consents):
+        if self.processing is not None and (self.processing.log.lock is not consents.log.lock
+                or self.processing.run.ref != consents.run.ref):
+            raise ValueError('receiver already bound to processing barrier')
+        self.processing = consents
+
+    def _running(self):
+        if self.processing is not None:
+            self.processing.require_running()
+
+    @contextmanager
+    def _serialized(self, event):
+        if self.processing is None:
+            with self.live.serialized(event):
+                yield
+        else:
+            with self.processing.log.serialized(), self.live.serialized(event):
+                self._running()
+                yield
 
     def _validate(self, event, admission, observation, now):
+        if self.processing is not None and admission.run.ref != self.processing.run.ref:
+            raise ValueError('receiver processing Run mismatch')
         self.store.confirm(event)
         require(self.live.validate(event, admission, observation, self.context, now),
                 "live consent/state/receiver authority/fence/observation")
+        self._running()
 
     def receive(self, event, *, source, artifact_id, observation_ref):
         # STEP 1: source.read is never touched before ALL checks and durable claim.
@@ -143,7 +168,7 @@ class ProtectedReceiver:
         if type(observation_ref) is not c.SealRef:
             raise ValueError("typed upload observation required")
         c.expect(observation_ref, "BindingObservation")
-        with self.live.serialized(event):
+        with self._serialized(event):
             a, e, cp, scope = self.verifier.verify(event, now=now)
             self._validate(event, a, observation_ref, now)
             limit = self.live.envelope(a, now)
@@ -151,6 +176,7 @@ class ProtectedReceiver:
             declared = scope.inventory[0]
             if declared.size_bytes > limit:
                 raise ValueError("source exceeds evidenced envelope before intake")
+            self._running()
             with self.store.transaction():
                 run_key, admission_key = c.canonical_json(e.identity), c.canonical_json(event.ref)
                 if self.store.db.execute("SELECT 1 FROM receiver_claims WHERE run_key=? OR admission_key=?",
@@ -161,6 +187,7 @@ class ProtectedReceiver:
                 self.store.db.execute("INSERT INTO receiver_claims VALUES(?,?,?,?)",
                                      (run_key, admission_key, pin_key, c.canonical_json(receipt_id)))
             self.store.persist_anchor(allocation)
+            self._running()
         # The intake claim is durable and never silently retried, including on crash.
         count = 0
         digest = hashlib.sha256(c.PREFIX + b"source-bytes\0" + declared.size_bytes.to_bytes(8, "big"))
@@ -175,6 +202,8 @@ class ProtectedReceiver:
                 else:
                     while True:
                         try:
+                            with self._serialized(event):
+                                self._running()
                             chunk = source.read(min(65536, declared.size_bytes - count + 1))
                         except Exception:
                             cause = "stream-or-quarantine-failure"
@@ -223,7 +252,7 @@ class ProtectedReceiver:
         # STEP 4: pin and receipt share one local transaction after live revalidation.
         try:
             verified_at = self.clock()
-            with self.live.serialized(event):
+            with self._serialized(event):
                 try:
                     self.verifier.verify(event, now=verified_at)
                     self._validate(event, a, observation_ref, verified_at)
@@ -242,6 +271,7 @@ class ProtectedReceiver:
                     verified_fingerprint=observed_fingerprint,
                     verified_encoding=c.ENCODING, received_at=now, verified_at=verified_at,
                     observation_ref=observation_ref, outcome="rejected" if cause else "verified", reason_ref=reason_ref)
+                self._running()
                 with self.store.transaction():
                     if cause is None:
                         snapshot.verify()
@@ -256,6 +286,7 @@ class ProtectedReceiver:
                 # Local receipt/object are committed BEFORE independent anchor request.
                 # Any failure leaves them inaccessible and the intake claim burned.
                 self.store.persist_anchor(receipt)
+                self._running()
                 if cause:
                     raise Rejected(cause, receipt)
                 return receipt
@@ -264,6 +295,19 @@ class ProtectedReceiver:
                 snapshot.close()
 
     def pinned(self, receipt):
+        if self.processing is not None:
+            with self.processing.log.serialized():
+                self._running()
+                result = self._pinned(receipt)
+                try:
+                    self._running()
+                except BaseException:
+                    result.close()
+                    raise
+                return result
+        return self._pinned(receipt)
+
+    def _pinned(self, receipt):
         """Return only a fresh kernel-sealed pin, never a user path or worker token.
 
         This is object access, not stage dispatch authorization (Stage 3D).

@@ -187,6 +187,10 @@ class RemoteAnchor:
         with self._operation():
             return self._scan(namespace)[1] == head
 
+    def current_head(self, namespace):
+        with self._operation():
+            return self._scan(namespace)
+
     def confirm(self, record):
         with self._operation():
             record = self._record(record)

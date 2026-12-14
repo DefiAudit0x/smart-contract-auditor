@@ -91,7 +91,7 @@ class LocalService:
     def __init__(self, config, *, store, context, signatures, anchors, reconciliation_owner,
                  run, scope, terms, profile, owner, disclosures, outcomes, verifier, receiver,
                  tickets, attestations, envelopes, live, clock=time.time):
-        for port, methods in ((anchors, ('persist', 'confirm', 'confirm_ledger', 'initial_head')),
+        for port, methods in ((anchors, ('persist', 'confirm', 'confirm_ledger', 'initial_head', 'current_head')),
                 (reconciliation_owner, ('authorize', 'confirm_reconciliation')), (owner, ('authorize',)),
                 (disclosures, ('validate',)), (outcomes, ('confirm',)), (verifier, ('verify', 'read', 'resolve')),
                 (receiver, ('receive',)), (tickets, ('lookup',)),

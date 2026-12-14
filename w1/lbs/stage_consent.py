@@ -48,7 +48,14 @@ class StageConsent:
             terms=c.primitive(self.terms.ref), limitations=hashlib.sha256(self.t.limitations.encode()).hexdigest())
 
     def stopped(self):
+        if self.log.store.db.execute('SELECT 1 FROM stage3d_stops WHERE run=?',
+                (c.canonical_json(self.run.ref),)).fetchone():
+            return True
         return bool(self.history('emergency-stop') or self.history('run-end'))
+
+    def require_running(self):
+        if self.stopped():
+            raise ValueError('stopped/ended Run')
 
     def decide(self, *, stage, scope, profile, phase, decision, disclosure, actor, expires_at, now,
                dimensions=DIMENSIONS, withdrawal_of=None):
@@ -106,6 +113,10 @@ class StageConsent:
     def emergency_stop(self, *, actor, now, outcome='indeterminate', evidence=None):
         with self.log.serialized():
             require(self.owner.authorize(self.log.context, actor, self.run.ref, 'stop'), 'owner emergency authority')
+            # The durable local stop precedes all fallible outcome/history/anchor
+            # work. Optional evidence can fail without permitting further work.
+            self.log.store.db.execute('INSERT OR IGNORE INTO stage3d_stops VALUES(?)',
+                (c.canonical_json(self.run.ref),))
             if outcome not in OUTCOMES:
                 raise ValueError('truthful stop outcome required')
             if outcome != 'indeterminate':
