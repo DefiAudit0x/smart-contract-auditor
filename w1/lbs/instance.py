@@ -80,7 +80,7 @@ class _Deny:
     def confirm(self, *args):
         return False
 
-    def verify(self, *args):
+    def verify(self, *args, **kwargs):
         raise ValueError('local instance: no verifier authority provisioned')
 
     def read(self, *args):
@@ -96,7 +96,7 @@ class _Deny:
         # This port cannot receive or expose a pin; binding grants no authority.
         self.processing = consents
 
-    def lookup(self, *args):
+    def lookup(self, *args, **kwargs):
         raise ValueError('local instance: no ticket authority provisioned')
 
 
