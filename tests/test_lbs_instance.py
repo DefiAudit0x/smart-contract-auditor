@@ -118,6 +118,35 @@ class LocalInstanceTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body['spec_digest'], digest)
 
+    def test_legacy_bundle_without_service_ollama_port_upgrades(self):
+        # Pre-#82 bundles pinned the Ollama port only in bundle['ollama'].
+        legacy = Path(self.tmp.name) / 'legacy-instance'
+        prov.provision(legacy, port=0, ollama_pid=os.getpid(),
+                       ollama_port=11435)
+        bundle_path = legacy / 'bundle.json'
+        bundle = json.loads(bundle_path.read_text())
+        bundle['service']['model_port'] = bundle['service'].pop('ollama_port')
+        bundle_path.write_text(json.dumps(bundle))
+        bundle_path.chmod(0o600)
+        with inst.assemble_instance(legacy) as assembled:
+            self.assertEqual(assembled.service.config.ollama_port, 11435)
+            status, _ = self.exchange(assembled.service, 'GET', '/health')
+            self.assertEqual(status, 200)
+        # A legacy bundle whose model_port disagrees with the pinned
+        # Ollama port still fails closed.
+        bundle['service']['model_port'] = 11434
+        bundle_path.write_text(json.dumps(bundle))
+        bundle_path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, '0600'):
+            inst.assemble_instance(legacy)
+        # So does one whose listener disagrees with the pinned port.
+        bundle['service']['model_port'] = 11435
+        bundle['service']['listener'] = 'tcp:127.0.0.1:11434'
+        bundle_path.write_text(json.dumps(bundle))
+        bundle_path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, '0600'):
+            inst.assemble_instance(legacy)
+
     def test_protected_file_permissions_enforced(self):
         bundle = self.dir / 'bundle.json'
         bundle.chmod(0o644)
