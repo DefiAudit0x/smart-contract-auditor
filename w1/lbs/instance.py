@@ -209,6 +209,18 @@ def assemble_instance(instance_dir, *, clock=None, b2_credentials_path=None):
             raise ValueError('bundle policy digest')
         service_settings = dict(bundle['service'])
         service_settings['stages'] = tuple(service_settings['stages'])
+        if 'model_port' in service_settings:
+            # Pre-#82 bundles named this setting model_port. Accept it
+            # only when it agrees with the pinned Ollama port.
+            model_port = service_settings.pop('model_port')
+            if type(model_port) is not int or model_port != bundle['ollama']['port']:
+                raise ValueError('legacy model_port mismatch')
+        if 'ollama_port' not in service_settings:
+            # Pre-#82 bundles pinned the Ollama port only in
+            # bundle['ollama']; derive it so an installed instance can
+            # upgrade in place. The exact pin checks below still require
+            # listener, process and namespace to match this port.
+            service_settings['ollama_port'] = bundle['ollama']['port']
         config = ServiceConfig(**service_settings)
         if config.host != '127.0.0.1':
             raise ValueError('loopback bind required')
