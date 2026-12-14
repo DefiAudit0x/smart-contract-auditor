@@ -21,6 +21,7 @@ from .boundary import RuntimeBoundary
 from .gates import Envelope, ProcessingGates
 from .isolation import Endpoint
 from .recovery import EventLog
+from .service_anchor import AnchorUnavailable, ServiceAnchor
 from .stage_consent import StageConsent
 
 
@@ -90,7 +91,7 @@ def _port(port, *methods):
 class LocalService:
     def __init__(self, config, *, store, context, signatures, anchors, reconciliation_owner,
                  run, scope, terms, profile, owner, disclosures, outcomes, verifier, receiver,
-                 tickets, attestations, envelopes, live, clock=time.time):
+                 tickets, attestations, envelopes, live, clock=time.time, b2_credentials_path=None):
         for port, methods in ((anchors, ('persist', 'confirm', 'confirm_ledger', 'initial_head', 'current_head')),
                 (reconciliation_owner, ('authorize', 'confirm_reconciliation')), (owner, ('authorize',)),
                 (disclosures, ('validate',)), (outcomes, ('confirm',)), (verifier, ('verify', 'read', 'resolve')),
@@ -101,6 +102,8 @@ class LocalService:
         self.config, self.clock = config, clock
         self.spec = pin_spec(config, context.authority_ref)
         self.log = EventLog(store, context, signatures, anchors, owner=reconciliation_owner)
+        if b2_credentials_path is not None:
+            self.log.enable_service_anchor(ServiceAnchor(b2_credentials_path))
         self.registry = ss.SpecRegistry(self.log, self.spec)
         self.consents = StageConsent(self.log, run, scope, terms, profile=profile,
             owner=owner, disclosures=disclosures, outcomes=outcomes)
@@ -180,6 +183,8 @@ class LocalService:
                     return self.reply(404, {})
                 try:
                     self.reply(200, service.identity())
+                except AnchorUnavailable:
+                    self.reply(503, {'error': 'B2 anchor unavailable'})
                 except Exception:
                     self.reply(503, {})
 
@@ -199,6 +204,8 @@ class LocalService:
                     self.connection.settimeout(5)
                     result = service.http_gate(routes[self.path], json.loads(self.rfile.read(size)))
                     self.reply(200, result)
+                except AnchorUnavailable:
+                    self.reply(503, {'error': 'B2 anchor unavailable'})
                 except Exception:
                     self.reply(403, {})
 

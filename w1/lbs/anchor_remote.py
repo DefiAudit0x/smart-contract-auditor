@@ -70,13 +70,31 @@ class RemoteAnchor:
     def _prefix(namespace):
         return 'lbs-anchor-v1/' + namespace + '/'
 
-    def _head_key(self, namespace, sequence, raw):
-        return self._prefix(namespace) + 'heads/' + str(sequence) + '/' + self._hash(raw)
+    @classmethod
+    def _head_key(cls, namespace, sequence, raw):
+        return cls._prefix(namespace) + 'heads/' + str(sequence) + '/' + cls._hash(raw)
 
-    def _record_key(self, record):
+    @classmethod
+    def _record_key(cls, record):
         ref = record.ref
-        return (self._prefix(ref.issuer_namespace) + 'records/' + str(record.core['sequence'])
-                + '/' + ref.record_type + '/' + ref.digest + '/' + self._hash(record.encoded))
+        return (cls._prefix(ref.issuer_namespace) + 'records/' + str(record.core['sequence'])
+                + '/' + ref.record_type + '/' + ref.digest + '/' + cls._hash(record.encoded))
+
+    @classmethod
+    def publication(cls, base, records):
+        """Namespace prefix and ordered objects for an authenticated local replay."""
+        ns = base.issuer_namespace
+        raw = cls._head_bytes(0, base, None)
+        objects = [(cls._head_key(ns, 0, raw), raw)]
+        previous = base
+        for seq, record in enumerate(records, 1):
+            if (record.ref.issuer_namespace != ns or record.core['sequence'] != seq
+                    or record.core['previous_head_ref'] != c.primitive(previous)):
+                raise ValueError('publication chain mismatch')
+            raw = cls._head_bytes(seq, record.ref, previous)
+            objects.extend(((cls._record_key(record), record.encoded), (cls._head_key(ns, seq, raw), raw)))
+            previous = record.ref
+        return cls._prefix(ns), objects
 
     @staticmethod
     def _head_bytes(sequence, ref, previous):
