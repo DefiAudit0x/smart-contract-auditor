@@ -669,15 +669,40 @@ class RemoteAnchorTests(d.Fixture, unittest.TestCase):
         self.assertIs(self.port.confirm(changed), False)
         self.assertEqual(self.log.replay()[0], second.ref)
 
-    def test_duplicate_and_conflicting_sequences_refused_without_new_objects(self):
+    def test_duplicate_identical_noop_and_conflicting_sequence_refused(self):
         record = self.append()
-        for candidate in (record, self.changed(record, occurred_at=record.core['occurred_at'] + 1)):
-            port = self.open_remote()
-            snapshot = {key: list(versions) for key, versions in self.remote.versions.items()}
-            with self.subTest(exact=candidate == record), self.assertRaisesRegex(ValueError, 'remote anchor'):
-                port.persist(candidate)
-            self.assertEqual(self.remote.versions, snapshot)
-            self.assertIs(self.open_remote().confirm(record), True)
+        second = self.append('second')
+        snapshot = {key: list(versions) for key, versions in self.remote.versions.items()}
+        self.remote.calls.clear()
+        port = self.open_remote()
+        self.assertIs(port.persist(second), True)
+        self.assertIs(port.persist(record), True)
+        self.assertEqual(port.current_head(self.ns), (second.core['sequence'], second.ref))
+        with self.assertRaisesRegex(ValueError, 'remote anchor'):
+            port.persist(self.changed(record, occurred_at=record.core['occurred_at'] + 1))
+        self.assertFalse(any(call[0] == 'put' for call in self.remote.calls))
+        self.assertEqual(self.remote.versions, snapshot)
+        self.assertIs(self.open_remote().confirm(record), True)
+
+    def test_b2_replay_checks_record_and_head_metadata_without_writes(self):
+        from tests.test_lbs_b2_binding import FakeB2
+        from w1.lbs.b2_binding import B2Store
+
+        api = FakeB2()
+        self.remote = B2Store(api)
+        port = self.open_remote(initialize=True)
+        record = self.candidate()
+        self.assertIs(port.persist(record), True)
+        writes = api.writes
+        self.assertIs(port.persist(record), True)
+        for key in (port._record_key(record), self.head_key_for_api(api, record)):
+            with self.subTest(key=key), patch.dict(api.objects, {key: (api.objects[key][0], {})}):
+                with self.assertRaisesRegex(ValueError, 'remote anchor'):
+                    self.open_remote().persist(record)
+        self.assertEqual(api.writes, writes)
+
+    def head_key_for_api(self, api, record):
+        return next(key for key in api.objects if '/heads/' + str(record.core['sequence']) + '/' in key)
 
     def test_duplicate_upload_creates_version_and_overwrites_latest(self):
         store = MemoryObjectStore()

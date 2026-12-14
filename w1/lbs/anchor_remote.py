@@ -1,11 +1,12 @@
-"""Simulated off-host anchor port; no network, credentials, or trust defaults.
+"""Injected off-host anchor port with no credentials or trust defaults.
 
 The injected client supplies put(key, bytes) -> literal bool, get(key) ->
 bytes | None, and list_prefix(prefix) -> iterable of (key, sha256 | None).
 Each entry describes ONE retained version; None denotes a delete marker.
 Listings MUST be complete, strongly consistent, and include hidden versions and
 markers. Hashes describe exact stored bytes, not caller metadata. A provider
-binding must implement and live-test this contract; this module supplies none.
+binding must implement and live-test this contract. The separate b2_binding
+client also provides classify(key, bytes) for metadata checks on replay.
 
 Uploads need not be conditional: duplicate names create versions and change
 latest readback. Every object name includes the SHA-256 of its exact bytes.
@@ -203,7 +204,19 @@ class RemoteAnchor:
             record = self._record(record)
             namespace = record.ref.issuer_namespace
             sequence, head = self._scan(namespace)
-            # Even an exact duplicate is refused; read-only confirm is available.
+            if record.core['sequence'] <= sequence:
+                # Reconcile only an exact, already published pair. Never enter
+                # the upload path if an object disappears after the scan.
+                slot = record.core['sequence']
+                raw = self._head_bytes(slot, record.ref, record.core['previous_head_ref'])
+                classify = getattr(self._client, 'classify', None)
+                for key, expected in ((self._record_key(record), record.encoded),
+                                      (self._head_key(namespace, slot, raw), raw)):
+                    if self._keys(key) != {key} or self._get(key) != expected:
+                        raise ValueError('conflicting historical object')
+                    if classify is not None and classify(key, expected) != 'identical':
+                        raise ValueError('historical object metadata conflict')
+                return True
             if (record.core['sequence'] != sequence + 1
                     or record.core['previous_head_ref'] != c.primitive(head)):
                 raise ValueError('duplicate/conflicting sequence')
