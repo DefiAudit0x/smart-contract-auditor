@@ -87,7 +87,7 @@ class EventLog(Registrar):
             if base.issuer_namespace != self.namespace:
                 raise ValueError('service anchor base namespace mismatch')
             self.store._service_anchor = anchor
-            anchor.reconcile(base, head, history)
+            anchor.reconcile(base, head, history, cache=self.store)
 
     def _context(self, record):
         core = record.core
@@ -351,7 +351,7 @@ class EventLog(Registrar):
                 'independent reconciled ledger head')
             if hasattr(self.store, '_service_anchor'):
                 _, base = self.ports.initial_head(self.namespace)
-                self.store._service_anchor.reconcile(base, record.ref, self._replay(reconciling=True)[1])
+                self.store._service_anchor.reconcile(base, record.ref, self._replay(reconciling=True)[1], cache=self.store)
             # Restore exactly the owner-declared projection, still inside the
             # barrier; nothing undeclared becomes visible or usable.
             with self.store.transaction():
