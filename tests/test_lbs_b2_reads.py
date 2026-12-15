@@ -34,7 +34,9 @@ class ReadTests(Fixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.api = FakeB2()
-        self.enterContext(patch.object(b2, 'B2Native', return_value=self.api))
+        patcher = patch.object(b2, 'B2Native', return_value=self.api)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.append()
         self.restart()
 
