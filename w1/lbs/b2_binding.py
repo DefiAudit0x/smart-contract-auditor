@@ -126,9 +126,12 @@ class B2Native:
             value = self._call('b2_list_file_versions', arguments)
             for item in value['files']:
                 rows.append(dict(name=item['fileName'], digest=None, metadata=item.get('fileInfo', {}),
+                                 sha1=item['contentSha1'], size=item['contentLength'],
                                  content_type=item.get('contentType'), version=item['fileId'], action=item['action']))
-            if not value.get('nextFileName'):
+            if value['nextFileName'] is None:
                 return rows
+            if not value['nextFileName'] or not value['nextFileId']:
+                raise BindingError('invalid B2 continuation [REDACTED]')
             arguments.update(startFileName=value['nextFileName'], startFileId=value['nextFileId'])
 
     def read(self, version):
@@ -165,9 +168,9 @@ class B2Store:
         except Exception:
             raise BindingError('B2 version listing failed [REDACTED]') from None
 
-    def _read(self, row):
+    def read_version(self, version):
         try:
-            return self.api.read(row['version'])
+            return self.api.read(version)
         except BindingError:
             raise
         except Exception:
@@ -186,14 +189,36 @@ class B2Store:
         if (row['action'] != 'upload' or row['content_type'] != 'application/json'
                 or row['metadata'] != {'sha256': digest}):
             return 'conflict'
-        actual = self._read(row)
+        actual = self.read_version(row['version'])
         return 'identical' if actual == raw and hashlib.sha256(actual).hexdigest() == digest else 'conflict'
 
+    def inventory(self, prefix, objects):
+        """Return immutable file IDs in publication order, allowing only a missing tail."""
+        rows = self._versions(prefix)
+        by_name = {row['name']: row for row in rows}
+        versions = []
+        for key, raw in objects[:len(rows)]:
+            row = by_name.pop(key, None)
+            digest = hashlib.sha256(raw).hexdigest()
+            if (not row or row['action'] != 'upload' or not key.endswith('/' + digest)
+                    or row['content_type'] != 'application/json' or row['metadata'] != {'sha256': digest}
+                    or row['size'] != len(raw) or row['sha1'] != hashlib.sha1(raw).hexdigest()
+                    or type(row['version']) is not str or not row['version']):
+                raise BindingError('B2 history gap or conflict [REDACTED]')
+            versions.append(row['version'])
+        if by_name or len(set(versions)) != len(rows):
+            raise BindingError('unexpected or duplicate B2 version [REDACTED]')
+        return versions
+
     def put(self, key, raw):
+        self.put_verified(key, raw)
+        return True
+
+    def put_verified(self, key, raw):
         with self._lock:
             status = self.classify(key, raw)
             if status == 'identical':
-                return True
+                return None
             if status != 'missing':
                 raise BindingError('B2 existing object conflict; zero writes [REDACTED]')
             # Repeat immediately before upload; never call upload for a known name.
@@ -205,9 +230,10 @@ class B2Store:
                 raise
             except Exception:
                 raise BindingError('B2 upload outcome uncertain; no retry [REDACTED]') from None
-            if self.classify(key, raw) != 'identical':
+            versions = self.inventory(key, [(key, raw)])
+            if not versions or self.read_version(versions[0]) != raw:
                 raise BindingError('B2 post-upload version/content conflict [REDACTED]')
-            return True
+            return versions[0]
 
     def get(self, key):
         rows = [r for r in self._versions(key) if r['name'] == key]
@@ -215,12 +241,12 @@ class B2Store:
             return None
         if len(rows) != 1 or rows[0]['action'] != 'upload':
             raise BindingError('B2 retained version/delete-marker conflict [REDACTED]')
-        return self._read(rows[0])
+        return self.read_version(rows[0]['version'])
 
     def list_prefix(self, prefix):
         result = []
         for row in self._versions(prefix):
-            raw = self._read(row) if row['action'] == 'upload' else None
+            raw = self.read_version(row['version']) if row['action'] == 'upload' else None
             result.append((row['name'], hashlib.sha256(raw).hexdigest() if raw is not None else None))
         return result
 

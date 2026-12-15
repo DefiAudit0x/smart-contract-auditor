@@ -14,13 +14,22 @@ class FakeB2:
     def __init__(self):
         self.objects = {}
         self.writes = 0
+        self.reset_counts()
+
+    def reset_counts(self):
+        self.calls = dict(list=0, head=0, record=0, head_download=0)
+        self.downloads = []
 
     def versions(self, prefix):
+        self.calls['list'] += 1
         return [dict(name=k, digest=hashlib.sha256(v).hexdigest(), metadata=m,
+                     sha1=hashlib.sha1(v).hexdigest(), size=len(v),
                      content_type='application/json', version=k, action='upload')
                 for k, (v, m) in self.objects.items() if k.startswith(prefix)]
 
     def read(self, version):
+        self.calls['record' if '/records/' in version else 'head_download'] += 1
+        self.downloads.append(version)
         return self.objects[version][0]
 
     def upload(self, key, raw, metadata):

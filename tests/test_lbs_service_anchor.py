@@ -92,6 +92,15 @@ class ServiceAnchorTests(unittest.TestCase):
             ServiceAnchor(str(self.path)).reconcile(log.ports.initial_head(log.namespace)[1], head, history)
             self.assertEqual(self.api.writes, before)
 
+    def test_reopen_downloads_only_new_startup_objects(self):
+        self.provision()
+        with self.open():
+            prior = set(self.api.objects)
+        self.api.reset_counts()
+        with self.open():
+            self.assertEqual(self.api.calls, dict(list=17, head=0, record=2, head_download=2))
+            self.assertEqual(set(self.api.downloads), set(self.api.objects) - prior)
+
     def test_gap_refused_without_writes(self):
         self.provision()
         with self.open():
