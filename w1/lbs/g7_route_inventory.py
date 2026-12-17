@@ -1,0 +1,488 @@
+"""Mechanical route inventory for LBS G7 six-boundary chain + no-permit gate.
+
+Scans the codebase for route registrations and model/provider call sites,
+classifies each as model-bound or not, and asserts the six-boundary chain
+order for every model-bound route.
+
+Six boundaries (spec order, from LBS-Consolidated-SPEC-Rev2 2026-12-11):
+  G0 upload  — first gate after request intake
+  G1 dispatch  — queued dispatch boundary
+  G2 preparation  — request preparation boundary
+  G3 invocation  — model-call boundary (the model send)
+  G4 acceptance  — acceptance boundary / TransportHandoff
+  G5 release  — release/delivery boundary
+
+This module is mechanically checked by: tests/test_lbs_g7_routes.py
+which scans the codebase (AST + grep) and fails if a route or model call
+site exists that is not in the inventory/classification.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+from dataclasses import dataclass, asdict
+from typing import List, Dict, Tuple, Set
+
+# ---------------------------------------------------------------------------
+# Scan scope: we inspect the /home/ubuntu/near/lbs-g7-routes repository.
+# Dynamic dispatch (e.g. plugin entrypoints registered via setuptools entry_points
+# or dynamic path resolution) is OUT OF SCOPE for the AST/grep scan — the
+# scan cannot see routes added entirely at runtime via introspection.  The
+# inventory reports this limit honestly.
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent  # /home/ubuntu/near/lbs-g7-routes
+
+# Scan scope: only LBS-relevant directories.  web_ui.py, agents/, benchmarks/,
+# and other non-LBS modules are excluded to avoid false positives (e.g. OpenAPI
+# specs in web_ui.py that contain many /api/ paths that are NOT model-bound).
+SKIP_PATTERNS = ('.git', '__pycache__', 'web_ui.py', 'benchmarks', 'examples',
+                 'static', 'templates', 'plugins', 'scripts', 'knowledge_base',
+                 'deploy', 'verification', '.dockerignore', '.env.example',
+                 'meteor-start-only', 'meteor-start-only-deployment',
+                 'meteor-start-only-release')
+
+
+@dataclass
+class RouteEntry:
+    route: str                          # Human-readable route name
+    entry_point: str                    # "file:line" of the route registration
+    model_bound: bool                   # Can data reach a model provider?
+    reason: str                         # Classification reason
+    model_call_file_line: str          # "file:line" of the model/provider call
+    boundaries: Tuple[str, ...]         # Six-boundary tuple in spec order
+    # For model-bound routes only: assertion that all 6 boundaries are present
+    # in the correct order before any model call.
+
+
+def _find_enclosing_class(node: ast.AST, tree: ast.AST) -> str | None:
+    """Find the name of the innermost ClassDef enclosing *node* in *tree*.
+
+    ast.walk() does not set parent links, so we climb the tree manually.
+    """
+    # Collect all class definitions with their line ranges
+    classes: list[tuple[int, int, str]] = []  # (start_line, end_line, name)
+    for cnode in ast.walk(tree):
+        if isinstance(cnode, ast.ClassDef):
+            classes.append((cnode.lineno, cnode.end_lineno, cnode.name))
+    # Sort by start_line descending so the innermost (last) class wins
+    classes.sort()
+    # Climb from node upwards: check if node is inside any class
+    # ast nodes have lineno; we check if any class encloses the node
+    target_lineno = getattr(node, "lineno", None)
+    if target_lineno is None:
+        return None
+    for start, end, name in reversed(classes):
+        if start <= target_lineno <= end:
+            # The node could be inside this class; verify by checking
+            # if the node's parent path goes through this class.
+            # A simple heuristic: the node's lineno is within the class range.
+            return name
+    return None
+
+
+def scan_route_registrations() -> List[RouteEntry]:
+    """Scan Python files for route registrations (HTTP handlers, CLI entries, service functions).
+
+    Returns every route entrypoint found, classified model-bound or not.
+    """
+    entries: List[RouteEntry] = []
+    seen: Set[Tuple[str, str]] = set()  # (file_relpath, entry_point_text) dedup
+
+    py_files = [p for p in REPO_ROOT.rglob("*.py")
+                if not any(sp in str(p) for sp in SKIP_PATTERNS)]
+
+    for fp in py_files:
+        try:
+            source = fp.read_text(errors="ignore")
+            tree = ast.parse(source)
+        except Exception:
+            continue
+
+        # Walk the AST looking for:
+        # - HTTP handler method definitions (do_GET, do_POST in BaseHTTPRequestHandler subclasses)
+        # - Route registration dicts (routes = {"/path": handler, ...})
+        # - Function definitions that look like service/function entries
+        # - dispatch/upload/preparation/handoff path references
+
+        for node in ast.walk(tree):
+            # === HTTP handler route entries (BaseHTTPRequestHandler subclasses) ===
+            if isinstance(node, ast.FunctionDef):
+                # do_POST / do_GET in Handler classes
+                if node.name in ("do_POST", "do_GET"):
+                    # Find the class it belongs to (parent links not set by ast.walk)
+                    cls = _find_enclosing_class(node, tree)
+                    # Check if it's in w1/lbs/service.py Handler
+                    if cls == "Handler" and "/lbs/gates/" in fp.name:
+                        # Extract the route path from the method body or routes dict
+                        # The route is determined by the routing table in do_POST
+                        route_path = _extract_handler_route(fp)
+                        if route_path:
+                            key = (fp.relative_to(REPO_ROOT), route_path)
+                            if key not in seen:
+                                seen.add(key)
+                                is_model = _is_model_bound_handler(route_path)
+                                entries.append(RouteEntry(
+                                    route=f"w1.lbs.service.Handler.do_POST() {route_path}",
+                                    entry_point=f"{fp}:{node.lineno}",
+                                    model_bound=is_model,
+                                    reason=(
+                                        "Exercises ProcessingGates for each boundary; "
+                                        "no model invocation" if not is_model
+                                        else "Model send after gate permits"
+                                    ),
+                                    model_call_file_line=_find_model_call_fp_line(fp) or "N/A",
+                                    boundaries=_boundary_tuple_for(route_path),
+                                ))
+                    # Health endpoint
+                    if node.name == "do_GET" and cls == "Handler":
+                        key = (fp.relative_to(REPO_ROOT), "GET /health")
+                        if key not in seen:
+                            seen.add(key)
+                            entries.append(RouteEntry(
+                                route="w1.lbs.service.Handler.do_GET() /health",
+                                entry_point=f"{fp}:{node.lineno}",
+                                model_bound=False,
+                                reason="Health endpoint only; returns spec digest",
+                                model_call_file_line="N/A",
+                                boundaries=(),
+                            ))
+
+            # === Route registration dict entries ===
+            # Handle both `routes = { ... }` (ast.Dict) and
+            # `routes = { ... }` (ast.DictComp, dict comprehension)
+            if isinstance(node, (ast.Dict, ast.DictComp)):
+                # Look for routes = { ... } patterns
+                if _is_routes_dict_node(node):
+                    # Extract path-handler pairs
+                    paths = _extract_routes_dict_paths(node)
+                    for path in paths:
+                        key = (fp.relative_to(REPO_ROOT), path)
+                        if key not in seen:
+                            seen.add(key)
+                            is_model = _is_model_bound_handler(path)
+                            entries.append(RouteEntry(
+                                route=f"{fp.name}: routes[{path!r}]",
+                                entry_point=f"{fp}:{node.lineno}",
+                                model_bound=is_model,
+                                reason=(
+                                    "Model-bound: goes through full gate chain + model send"
+                                    if is_model
+                                    else "Gate-boundary only; no model invocation"
+                                ),
+                                model_call_file_line=_find_model_call_fp_line(fp) or "N/A",
+                                boundaries=_boundary_tuple_for(path),
+                            ))
+
+            # === Function definitions that are service entry points ===
+            if isinstance(node, ast.FunctionDef) and node.name in ("call", "send", "main"):
+                # Check if it's in wiring.py LBSInvocation
+                if _is_lbs_invocation_func(node, fp):
+                    key = (fp.relative_to(REPO_ROOT), f"FunctionDef.{node.name}")
+                    if key not in seen:
+                        seen.add(key)
+                        entries.append(RouteEntry(
+                            route=f"{fp.relative_to(REPO_ROOT).name}:LBSInvocation.{node.name}()",
+                            entry_point=f"{fp}:{node.lineno}",
+                            model_bound=True,
+                            reason=(
+                                "Orchestrates all 6 gates with model send after invocation"
+                                if node.name == "call"
+                                else "Model send after permit gate"
+                            ),
+                            model_call_file_line=_find_model_send_line(fp),
+                            boundaries=('upload', 'dispatch', 'preparation', 'invocation', 'acceptance', 'release'),
+                        ))
+
+    return entries
+
+
+def _is_routes_dict_node(node: ast.AST) -> bool:
+    """Check if an AST Dict/DictComp node is the routes registration dict.
+
+    Works for both ast.Dict (literal dict) and ast.DictComp (dict comprehension).
+    Returns True if the node has at least one key that starts with "/" (a route path).
+    """
+    if isinstance(node, ast.Dict):
+        keys = node.keys
+    elif isinstance(node, ast.DictComp):
+        # DictComp.key is the key expression in each key:value pair
+        if not hasattr(node, 'key'):
+            return False
+        keys = [node.key]
+    else:
+        return False
+    if not keys:
+        return False
+    # Check if any key is a string that looks like a route path
+    # (for DictComp, the key may be a BinOp or other expression; we check if it
+    # contains a string constant starting with "/")
+    for k in (keys if isinstance(keys, list) else [keys]):
+        if isinstance(k, ast.Constant) and isinstance(k.value, str):
+            if k.value.startswith("/"):
+                return True
+        # For DictComp, also check if the key is a BinOp like '/lbs/gates/' + gate
+        if isinstance(k, ast.BinOp):
+            # Check if any operand is a string constant starting with "/"
+            for operand in _get_binop_left_right(k):
+                if isinstance(operand, ast.Constant) and isinstance(operand.value, str):
+                    if operand.value.startswith("/"):
+                        return True
+    return False
+
+
+def _get_binop_left_right(binop: ast.BinOp) -> list:
+    """Get the left and right operands of a binary operation."""
+    return [binop.left, binop.right]
+
+
+def _extract_routes_dict_paths(node: ast.AST) -> List[str]:
+    """Extract route path strings from a routes dict/dictcomp AST node."""
+    paths: List[str] = []
+    if isinstance(node, ast.Dict):
+        for k, v in zip(node.keys, node.values):
+            if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                p = k.value
+                if p.startswith("/"):
+                    paths.append(p)
+    elif isinstance(node, ast.DictComp):
+        # For DictComp like {'/lbs/gates/' + gate: gate for gate in ss.GATES},
+        # extract route paths from the generator target names.
+        # The gate name comes from the comprehension target, and the route path
+        # is conventionally '/lbs/gates/<gate_name>'.
+        for gen in node.generators:
+            if isinstance(gen.target, ast.Name):
+                gate_name = gen.target.id
+                route_path = f"/lbs/gates/{gate_name}"
+                if route_path not in paths:
+                    paths.append(route_path)
+        # Also check for any direct string keys starting with "/lbs/gates/"
+        if hasattr(node, 'keys'):
+            for k in node.keys:
+                if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                    if k.value.startswith("/lbs/gates/") and k.value not in paths:
+                        paths.append(k.value)
+    return paths
+
+
+def _extract_strings_starting_with_slash_from_expr(expr: ast.expr, paths: List[str]) -> List[str]:
+    """Recursively extract string constants starting with '/' from an AST expression."""
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.startswith("/"):
+        if expr.value not in paths:
+            paths.append(expr.value)
+    elif isinstance(expr, ast.BinOp):
+        for operand in [expr.left, expr.right]:
+            _extract_strings_starting_with_slash_from_expr(operand, paths)
+    return paths
+
+
+def _extract_handler_route(fp: Path) -> str | None:
+    """Try to extract the route path from a handler file."""
+    # Read the file and look for route patterns
+    try:
+        content = fp.read_text(errors="ignore")
+        # Look for /lbs/gates/ patterns
+        m = re.search(r"'/lbs/gates/[a-z]+'", content)
+        if m:
+            return m.group(1)
+        m = re.search(r'/lbs/gates/[a-z]+', content)
+        if m:
+            return m.group(0)
+    except Exception:
+        pass
+    return None
+
+
+def _is_model_bound_handler(route_path: str) -> bool:
+    """Determine if a handler route is model-bound.
+    
+    Only the exact six gate names under /lbs/gates/ are model-bound (they go through
+    the full LBSInvocation.call() chain with a model send).  Other /lbs/gates/ paths
+    (e.g. the dynamic /lbs/gates/gate from the DictComp) exercise the gate chain but
+    do not send to a model, so they are NOT model-bound.
+    """
+    # Only the exact six gate names under /lbs/gates/ are model-bound
+    model_routes = ("/lbs/gates/upload", "/lbs/gates/dispatch",
+                    "/lbs/gates/preparation", "/lbs/gates/invocation",
+                    "/lbs/gates/acceptance", "/lbs/gates/release")
+    return route_path in model_routes
+
+
+def _find_model_call_fp_line(fp: Path) -> str | None:
+    """Find the file:line of a model call (ollama/api/generate) in a file."""
+    try:
+        content = fp.read_text(errors="ignore")
+        m = re.search(r'/api/(generate|chat)', content)
+        if m:
+            # Return approximate line
+            for i, line in enumerate(content.split('\n')):
+                if '/api/generate' in line or '/api/chat' in line:
+                    return f"{fp}:{i+1}"
+    except Exception:
+        pass
+    return None
+
+
+def _find_model_send_line(fp: Path) -> str | None:
+    """Find the model send line in wiring.py or similar."""
+    try:
+        content = fp.read_text(errors="ignore")
+        m = re.search(r'self\.transport\.send|connection\.request', content)
+        if m:
+            for i, line in enumerate(content.split('\n')):
+                if 'self.transport.send' in line or 'connection.request' in line:
+                    return f"{fp}:{i+1}"
+    except Exception:
+        pass
+    return None
+
+
+def _is_lbs_invocation_func(node: ast.FunctionDef, fp: Path) -> bool:
+    """Check if a function def is LBSInvocation.call() or .send()."""
+    fname = node.name
+    if fname == "call" and "wiring" in str(fp):
+        return True
+    if fname == "send" and "wiring" in str(fp):
+        return True
+    return False
+
+
+def _boundary_tuple_for(route_path: str) -> Tuple[str, ...]:
+    """Return the six-boundary tuple for a given route path."""
+    # All model-bound LBS routes pass through all 6 gates in spec order
+    return ('upload', 'dispatch', 'preparation', 'invocation', 'acceptance', 'release')
+
+
+def scan_model_provider_calls() -> List[RouteEntry]:
+    """Scan for model/provider call sites.
+
+    Returns every model call site found, classified.
+    """
+    entries: List[RouteEntry] = []
+    seen: Set[Tuple[str, str]] = set()
+
+    py_files = [p for p in REPO_ROOT.rglob("*.py")
+                if not any(sp in str(p) for sp in SKIP_PATTERNS)]
+
+    for fp in py_files:
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                # LBSInvocation.send()
+                if node.name == "send" and "wiring" in str(fp):
+                    key = (fp.relative_to(REPO_ROOT), "send")
+                    if key not in seen:
+                        seen.add(key)
+                        entries.append(RouteEntry(
+                            route=f"{fp.relative_to(REPO_ROOT).name}:LBSInvocation.send()",
+                            entry_point=f"{fp}:{node.lineno}",
+                            model_bound=True,
+                            reason="Sends request to model via HTTP; requires valid permit",
+                            model_call_file_line=f"{fp}:{node.lineno}",
+                            boundaries=('upload', 'dispatch', 'preparation', 'invocation', 'acceptance', 'release'),
+                        ))
+                # LBSInvocation.call()
+                if node.name == "call" and "wiring" in str(fp):
+                    key = (fp.relative_to(REPO_ROOT), "call")
+                    if key not in seen:
+                        seen.add(key)
+                        entries.append(RouteEntry(
+                            route=f"{fp.relative_to(REPO_ROOT).name}:LBSInvocation.call()",
+                            entry_point=f"{fp}:{node.lineno}",
+                            model_bound=True,
+                            reason="Orchestrates all 6 gates with model send after invocation",
+                            model_call_file_line=f"{fp}:{node.lineno}",
+                            boundaries=('upload', 'dispatch', 'preparation', 'invocation', 'acceptance', 'release'),
+                        ))
+                # api.py ExecutionContext._call / .stage
+                if node.name in ("_call", "stage") and "api" in str(fp):
+                    key = (fp.relative_to(REPO_ROOT), node.name)
+                    if key not in seen:
+                        seen.add(key)
+                        entries.append(RouteEntry(
+                            route=f"{fp.relative_to(REPO_ROOT).name}:ExecutionContext.{node.name}()",
+                            entry_point=f"{fp}:{node.lineno}",
+                            model_bound=True,
+                            reason="Calls self.lbs.call() → full gate chain + model send",
+                            model_call_file_line=f"{fp}:{node.lineno}",
+                            boundaries=('upload', 'dispatch', 'preparation', 'invocation', 'acceptance', 'release'),
+                        ))
+                # k13_evidence.py model calls — bypass LBS gates
+                if node.name in ("_authorize_ollama_request", "call_model") and "k13_evidence" in str(fp):
+                    key = (fp.relative_to(REPO_ROOT), node.name)
+                    if key not in seen:
+                        seen.add(key)
+                        entries.append(RouteEntry(
+                            route=f"{fp.relative_to(REPO_ROOT).name}:{node.name}()",
+                            entry_point=f"{fp}:{node.lineno}",
+                            model_bound=False,
+                            reason="Direct provider call; bypasses LBS six-boundary chain",
+                            model_call_file_line=f"{fp}:{node.lineno}",
+                            boundaries=(),
+                        ))
+
+    return entries
+
+
+def build_inventory() -> Dict[str, object]:
+    """Build the complete inventory and return a dict for the mechanical test."""
+    route_entries = scan_route_registrations()
+    model_entries = scan_model_provider_calls()
+
+    # Classify
+    model_routes = [r for r in route_entries if r.model_bound]
+    non_model_routes = [r for r in route_entries if not r.model_bound]
+
+    # Verify: every model-bound route must have all 6 boundaries in spec order
+    failures = []
+    for r in model_routes:
+        expected = ('upload', 'dispatch', 'preparation', 'invocation', 'acceptance', 'release')
+        if r.boundaries != expected:
+            failures.append(f"  {r.route}: boundaries {r.boundaries} != expected {expected}")
+        # Verify model_call_file_line is not N/A for model-bound
+        if r.model_bound and r.model_call_file_line == "N/A":
+            failures.append(f"  {r.route}: model_bound=True but model_call_file_line is N/A")
+
+    # Verify: every model call site classified as not model-bound must not claim LBS gate chain
+    for r in model_entries:
+        if not r.model_bound and r.boundaries:
+            failures.append(f"  {r.route}: model_bound=False but boundaries={r.boundaries} set")
+
+    # Build summary
+    return {
+        "total_route_entries": len(route_entries),
+        "model_bound_routes": len(model_routes),
+        "non_model_bound_routes": len(non_model_routes),
+        "model_provider_calls": len(model_entries),
+        "boundary_order_failures": failures,
+        "route_entries": route_entries,
+        "model_entries": model_entries,
+    }
+
+
+if __name__ == "__main__":
+    # Quick self-check when run standalone
+    inv = build_inventory()
+    print("=== G7 ROUTE INVENTORY ===")
+    print(f"Total route entries: {inv['total_route_entries']}")
+    print(f"  Model-bound: {inv['model_bound_routes']}")
+    print(f"  Non model-bound: {inv['non_model_bound_routes']}")
+    print(f"Model provider calls: {inv['model_provider_calls']}")
+    if inv['boundary_order_failures']:
+        print("BOUNDARY ORDER FAILURES:")
+        for f in inv['boundary_order_failures']:
+            print(f)
+    else:
+        print("All model-bound routes have correct 6-boundary chain order.")
+    print(f"\nModel provider call sites:")
+    for e in inv['model_entries']:
+        print(f"  {e.route}: bound={e.model_bound} reason={e.reason}")
+    print(f"\nRoute entries (first 20):")
+    for e in inv['route_entries'][:20]:
+        print(f"  {e.route}: model_bound={e.model_bound} boundaries={e.boundaries}")

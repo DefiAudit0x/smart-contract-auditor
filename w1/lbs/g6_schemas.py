@@ -1,0 +1,331 @@
+"""G6 smallest slice: payload codecs for the first section 10.4 family set.
+
+Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
+schema/codec disposition of remaining records" (lines 281-302). No closure
+claim is made here: this module covers the first family set only (below);
+every other section 10.4 family remains unresolved/OPEN as listed.
+
+Dependency order of ALL section 10.4 families
+---------------------------------------------
+Derived from the section 10.4 table (lines 285-298), the section 2.4 typed
+edges (lines 75-98), the section 14 construction order (lines 670-689) and
+the existing code at the base commit. In table/construction order:
+
+ 1. ``Record``, ``Snapshot``, ``Artifact`` -- legacy historical only;
+    no operational successor decoding authorised (10.4 line 287).
+    Post-Admission SourceObject/Artifact codec remains OPEN-G1/G6.
+ 2. ``Run``, ``Scope``, ``Qualification``, ``Admission``,
+    ``QualificationRecord`` -- exact new payloads in sections 2.2/3.2/3.5,
+    future codecs unbuilt per 10.4 line 288 (Stage 3A/3B codecs for the
+    ``Run``/``Scope`` payloads in ``w1/lbs/canonical.py`` and for the
+    ``Qualification``/``QualificationRecord``/``Admission`` payloads in
+    ``w1/lbs/admission.py`` exist at base, but see first-set note below).
+ 3. ``Stage``, ``Binding``, ``Attempt``, ``Submission``, ``Connection``,
+    ``HistoryEvent``, ``Result``, ``RoundTripProof`` -- successor
+    final-evidence field sets/codecs OPEN-G6 (10.4 line 289). Required
+    order stated there: ``Stage+Binding/AttemptID`` -> request/preparation
+    -> connection facts -> local acceptance/handoff -> raw
+    response/extraction -> HandoffResponseProof -> Result/RoundTripProof
+    -> Submission -> final Attempt.
+ 4. ``ObserverAuthority``, ``IssuerAuthority``, ``ObservedIdentity``,
+    ``RevocationEvent``, ``RevocationLog`` -- OPEN-G4/G5/G6 (line 290);
+    ObserverAuthority successor depends on prior ObserverAuthorization /
+    TrustRules / ValidityRules / RevocationRules (2.4 lines 83-84, 10.4
+    line 300).
+ 5. ``Mapping``, ``Literal``, ``Transformation``, ``RegionEvidence``,
+    ``ReviewReceipt`` -- OPEN-G6 (line 291); RegionEvidence/ReviewReceipt
+    follow the final Attempt and are never fed back into it (2.4
+    lines 92-93).
+ 6. ``Observation``, ``Verification``, ``StageDecision``,
+    ``IntegrityDecision``, ``Gate``, ``RunDecision``, ``ClaimReferences``
+    -- OPEN-G6 (line 292); these follow completed Attempts (2.4 line 97,
+    section 14 step 12).
+ 7. ``StageSubset``, ``SubmittedSubset`` -- OPEN-G6 (line 293); built from
+    Attempts/receipts/proofs downstream (2.4 line 97, section 14 step 12).
+ 8. ``Disclosure``, ``ConsentEvent``, ``ConsentLedger``,
+    ``ReleasedRecord``, ``DeliveryPayload`` -- OPEN-G7 (line 294); final
+    disclosure/release follows subsets/evaluation (2.4 line 94).
+ 9. ``RegistryEvent``, ``LBSRegistry``, registry/list codec -- OPEN-G6
+    (line 295); acceptance history appended last (section 14 step 12).
+10. ``CurrentState``, ``LBSObserver`` -- runtime helpers, not durable
+    evidence records; no durable codec claimed (line 296).
+11. Store envelope, journal, anchor, verifier envelope, registry
+    envelope, export view -- historical codecs retained; independent
+    anchor exact schema OPEN-G3/G5/G6, export OPEN-G7 (line 297).
+12. ``WorkerLease``, ``ModelAccessBlockEvent``, ``ProviderStopRequestEvent``,
+    ``EmergencyAuthority``, ``ConsentAuthority``, ``AuthorityGrant``,
+    ``MigrationAuthority``, ``CompatibilityPolicy``,
+    ``ObserverAuthorization``, ``TrustRules``, ``ValidityRules``,
+    ``RevocationRules``, ``QualificationEvidence``, ``LedgerEvent``
+    (and ``RoleKeyEvent``, discussed line 298) -- OPEN-G2-G6 (line 298).
+    ``LedgerEvent`` is a reference union over earlier concrete event types,
+    never a self-describing payload record.
+Also unresolved at line 300: ``HandoffResponseProof`` capture format and the
+``Deployment`` / ``ObserverAuthority`` successor field families.
+
+First family set implemented here, and why
+------------------------------------------
+``FIRST_FAMILY_SET = (Scope, Run, Stage, Binding)``, in dependency order.
+These are the root families whose transitive field dependencies are already
+closed at the base commit: no field references an unresolved section 10.4
+family.
+
+* ``Scope`` (section 2.2 line 52) depends only on the section 2.1/2.2 pure
+  values and the already-closed ``S[PreworkTerms]`` / ``S[Reason]`` types.
+* ``Run`` (section 2.2 line 54) depends only on ``S[Scope]``,
+  ``S[SourceCommitment]`` and allocated ``I[RunID]`` / ``I[RegistrationID]``
+  refs, all closed at base.
+* ``Stage`` is the explicit first step of the section 10.4 line 289
+  required order for row 3 ("Stage+Binding/AttemptID -> ..."). Its section
+  2.4 edge (line 87) is prior ``S[DutyTerms]``, its obligations and the fixed
+  Run roster; ``DutyTerms``/``Obligation`` are closed at base.
+* ``Binding`` (legacy ``w1/lbs/evidence.py`` lines 151-153) carries exactly
+  that ``Stage`` plus the allocated AttemptID of the same line-289 step.
+
+``Qualification``, ``QualificationRecord`` and ``Admission`` (row 2) are
+exact-payload families but are NOT closure-resolved roots: their seal
+targets / embedded envelopes include the unresolved ``Deployment`` and
+``ObserverAuthority`` successors (sections 3.2/3.5; 10.4 line 300), so a
+closed codec for them cannot be built in this slice. They remain
+unresolved below, as do ``HandoffResponseProof`` capture and every later
+row-3+ family (``Attempt``, ``Submission``, ``Connection``,
+``HistoryEvent``, ``Result``, ``RoundTripProof`` and rows 4-12).
+
+Exact fields (no defaults anywhere; every field required)
+-----------------------------------------------------------
+Scope -- spec section 2.2 line 52; type ``w1/lbs/canonical.py`` ``Scope``:
+  ``inventory:List[DeclaredArtifact]``, ``original_scope:List[Region]``,
+  ``admitted_scope:List[Region]``, ``exclusions:List[Region]``,
+  ``exclusion_reason_refs:List[S[Reason]]``, ``plans:List[StagePlan]``,
+  ``declared_at:T`` (U, 0..2**63-1), ``prework_ref:S[PreworkTerms]``.
+  Constraints enforced by the reused type: exactly one inventory artifact
+  and two distinct plans; exclusions/reason-refs equal length, no reason
+  reuse, each ref ``S[Reason]``; regions inside the artifact, non-overlapping,
+  original partition into admitted+excluded; per-plan source obligations
+  cover admitted scope; stage-two upstream names stage one (canonical.py
+  lines 272-308).
+Run -- spec section 2.2 line 54; type ``canonical.Run``:
+  ``run_id:I[RunID]``, ``registration_authority:Text`` (must equal the
+  run_id issuer namespace), ``registration_id_ref:I[RegistrationID]``,
+  ``source_commitment:S[SourceCommitment]``, ``scope_ref:S[Scope]``,
+  ``stage_roster:List[Text]`` (exactly two distinct), ``seal_nonce:Hex32``
+  (canonical.py lines 369-377).
+Stage -- successor payload defined here; see Assumptions. Fields in legacy
+  order (``w1/lbs/evidence.py`` lines 137-141) with successor typing:
+  ``stage_id:Text`` (nonempty), ``run_ref:S[Run]``, ``duty_ref:S[DutyTerms]``,
+  ``obligations:List[Obligation]`` (nonempty).
+Binding -- successor payload defined here: ``stage:Stage`` (nested exact
+  object, legacy lines 151-153), ``attempt_id:I[AttemptID]``.
+
+Codec
+-----
+Encoding is the codebase canonical JSON of section 10.1/10.3 (line 262):
+UTF-8, lexicographically sorted keys, no insignificant whitespace/BOM,
+no duplicate keys, no NaN/Infinity/floats, integers only in U -- exactly
+``canonical.canonical_json`` / ``canonical.primitive``. Payloads only: this
+slice defines no signed B/E envelope, signature or seal for Stage/Binding
+(Assumption A1). Decoding is strict by ``canonical.decode_value`` exact-key
+checks plus the dataclass constraints above, and fails closed on unknown
+type names (including later families), non-bytes input, invalid UTF-8,
+malformed/truncated JSON, duplicate keys, noncanonical bytes (whitespace,
+key order, escapes, floats), unknown/missing fields, wrong types/ref
+targets, and enum/constraint violations. No coercion is performed.
+
+Assumptions (spec silent/ambiguous; smallest fail-closed choice)
+----------------------------------------------------------------
+A1. Stage/Binding are payload value structures in this slice, not signed
+    B/E envelopes: section 10.4 gives neither a B/E classification nor a
+    10.1 envelope field set for them, and the closed precedent for their
+    parts (``StagePlan``/``Obligation``) is unsigned nested values
+    (10.1 line 260). No signature/seal is claimed.
+A2. Legacy ``Stage.run`` (embedded legacy Run) becomes ``run_ref:S[Run]``:
+    successor typed-reference convention, sections 2.1/2.4 line 87.
+A3. Legacy ``Stage.obligations:tuple[str,...]`` (hex digests of legacy
+    Obligation records) becomes ``tuple[Obligation,...]`` pure values,
+    the ``canonical.StagePlan`` precedent (canonical.py lines 239-246).
+A4. Legacy ``duty_ref``/``attempt_id`` strings become ``S[DutyTerms]`` /
+    ``I[AttemptID]`` per section 2.4 line 87 and the successor
+    ``I[AttemptID]`` usage in sections 3.4/5.2.
+A5. Stage ``obligations`` must be nonempty (legacy
+    ``evidence.Stage.validate`` lines 143-147). Uniqueness of
+    ``obligation_ref`` is NOT enforced: successor ``Obligation`` refs are
+    ``S[DutyTerms]`` seals and the closed Stage 3A plans legitimately
+    repeat the same duty seal across a stage's obligations
+    (``canonical.Scope``/``StagePlan`` impose no uniqueness). Roster membership of
+    ``stage_id`` in the referenced Run cannot be checked from a seal ref
+    alone and remains a resolver/gate check, not a codec check.
+A6. Scope/Run types are reused from ``canonical.py`` unchanged; this module
+    adds only their strict payload byte codec. Their constraints are the
+    existing ones, not new ones.
+"""
+from dataclasses import dataclass
+import json
+
+from . import canonical as c
+
+# Full section 10.4 disposition in dependency (table/construction) order:
+# (family names in that row/step, disposition). See module docstring.
+FAMILY_ROWS = (
+    (("Record", "Snapshot", "Artifact"), "historical-only"),
+    (("Run", "Scope", "Qualification", "Admission", "QualificationRecord"),
+     "exact payloads; Qualification/Admission not closure-resolved"),
+    (("Stage", "Binding", "Attempt", "Submission", "Connection",
+      "HistoryEvent", "Result", "RoundTripProof"),
+     "OPEN-G6; order Stage+Binding/AttemptID -> ... -> final Attempt"),
+    (("ObserverAuthority", "IssuerAuthority", "ObservedIdentity",
+      "RevocationEvent", "RevocationLog"), "OPEN-G4/G5/G6"),
+    (("Mapping", "Literal", "Transformation", "RegionEvidence",
+      "ReviewReceipt"), "OPEN-G6; post-Attempt, never fed back"),
+    (("Observation", "Verification", "StageDecision", "IntegrityDecision",
+      "Gate", "RunDecision", "ClaimReferences"), "OPEN-G6; post-Attempt"),
+    (("StageSubset", "SubmittedSubset"), "OPEN-G6; post-Attempt"),
+    (("Disclosure", "ConsentEvent", "ConsentLedger", "ReleasedRecord",
+      "DeliveryPayload"), "OPEN-G7; final disclosure/release last"),
+    (("RegistryEvent", "LBSRegistry"), "OPEN-G6; acceptance history last"),
+    (("CurrentState", "LBSObserver"), "runtime helpers; no durable codec"),
+    (("StoreEnvelope", "Journal", "Anchor", "VerifierEnvelope",
+      "RegistryEnvelope", "ExportView"), "historical; OPEN-G3/G5/G6-G7"),
+    (("WorkerLease", "ModelAccessBlockEvent", "ProviderStopRequestEvent",
+      "EmergencyAuthority", "ConsentAuthority", "AuthorityGrant",
+      "MigrationAuthority", "CompatibilityPolicy", "ObserverAuthorization",
+      "TrustRules", "ValidityRules", "RevocationRules",
+      "QualificationEvidence", "LedgerEvent", "RoleKeyEvent",
+      "HandoffResponseProof", "Deployment"), "OPEN-G2-G6 (Deployment/HandoffResponseProof: line 300)"),
+)
+
+# First set only, in dependency order (Scope -> Run -> Stage -> Binding).
+FIRST_FAMILY_SET = ("Scope", "Run", "Stage", "Binding")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Stage(c.Value):
+    stage_id: str
+    run_ref: c.SealRef
+    duty_ref: c.SealRef
+    obligations: tuple[c.Obligation, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.run_ref, "Run")
+        c.expect(self.duty_ref, "DutyTerms")
+        if not self.obligations:
+            raise ValueError("stage obligations required")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Binding(c.Value):
+    stage: Stage
+    attempt_id: c.IDRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.attempt_id, "AttemptID")
+
+
+# Reuse the closed Stage 3A types for Scope/Run; define Stage/Binding here.
+TYPES = (c.Scope, c.Run, Stage, Binding)
+TYPES_BY_NAME = {t.__name__: t for t in TYPES}
+
+# Every other named section 10.4 family: unresolved in this slice.
+UNRESOLVED_FAMILIES = tuple(
+    name for names, _disposition in FAMILY_ROWS for name in names
+    if name not in FIRST_FAMILY_SET)
+
+
+def _unique(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _reject_constant(value):
+    raise ValueError("noncanonical constant: " + value)
+
+
+def _reject_float(value):
+    raise ValueError("noncanonical float: " + value)
+
+
+def encode_payload(value):
+    """Canonical payload bytes for one first-set value. Exact type only."""
+    if type(value) not in TYPES:
+        raise ValueError("not a first-set G6 payload type")
+    return c.canonical_json(value)
+
+
+def decode_payload(record_type, encoded):
+    """Strict canonical payload decode for one first-set type by name.
+
+    Fails closed (ValueError) on: unknown/later record_type, non-bytes or
+    empty input, invalid UTF-8, malformed/truncated JSON, duplicate keys,
+    NaN/Infinity/floats, noncanonical bytes, unknown/missing fields, wrong
+    types or reference targets, and constraint/enum violations from the
+    reused/defined dataclasses. No coercion of any kind.
+    """
+    if type(record_type) is not str or record_type not in TYPES_BY_NAME:
+        raise ValueError("unknown or non-first-set record type")
+    cls = TYPES_BY_NAME[record_type]
+    if type(encoded) is not bytes or not encoded:
+        raise ValueError("exact nonempty bytes required")
+    try:
+        text = encoded.decode("utf-8", "strict")
+    except UnicodeDecodeError as exc:
+        raise ValueError("invalid UTF-8") from exc
+    try:
+        parsed = json.loads(text, object_pairs_hook=_unique,
+                            parse_constant=_reject_constant,
+                            parse_float=_reject_float)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("malformed JSON") from exc
+    # Canonical re-encoding must reproduce the input byte-for-byte; this
+    # rejects whitespace, unsorted keys, noncanonical escapes/integers and
+    # any out-of-U integer before field decoding (canonical.primitive).
+    if c.canonical_json(parsed) != encoded:
+        raise ValueError("noncanonical payload bytes")
+    try:
+        return c.decode_value(cls, parsed)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("invalid %s payload" % record_type) from exc
+
+
+def encode_scope(value):
+    if type(value) is not c.Scope:
+        raise ValueError("exact Scope required")
+    return encode_payload(value)
+
+
+def decode_scope(encoded):
+    return decode_payload("Scope", encoded)
+
+
+def encode_run(value):
+    if type(value) is not c.Run:
+        raise ValueError("exact Run required")
+    return encode_payload(value)
+
+
+def decode_run(encoded):
+    return decode_payload("Run", encoded)
+
+
+def encode_stage(value):
+    if type(value) is not Stage:
+        raise ValueError("exact Stage required")
+    return encode_payload(value)
+
+
+def decode_stage(encoded):
+    return decode_payload("Stage", encoded)
+
+
+def encode_binding(value):
+    if type(value) is not Binding:
+        raise ValueError("exact Binding required")
+    return encode_payload(value)
+
+
+def decode_binding(encoded):
+    return decode_payload("Binding", encoded)
