@@ -1,0 +1,297 @@
+"""G6 first-set payload codec tests. Synthetic fixtures only; no keys."""
+
+import hashlib
+import json
+import unittest
+from dataclasses import replace
+
+from w1.lbs import canonical as c
+from w1.lbs import evidence as legacy
+from w1.lbs import g6_schemas as g
+
+ROOT = "a" * 64
+NS = "lbs:" + ROOT + ":registration:test"
+U_MAX = 2**63 - 1
+
+
+def seal(kind, ch):
+    return c.SealRef(record_type=kind, issuer_namespace=NS, digest=ch * 64)
+
+
+def idref(kind, n):
+    return c.IDRef(record_type=kind, issuer_namespace=NS,
+                   value=kind.lower() + ":" + str(n))
+
+
+def make_scope(declared_at=3, excluded=False):
+    artifact = c.DeclaredArtifact(artifact_id="Fixture.sol", size_bytes=10,
+                                  encoding="utf-8-strict-lossless",
+                                  source_fingerprint="f" * 64)
+    full = c.Region(artifact_id="Fixture.sol", start=0, end=10)
+    admitted = c.Region(artifact_id="Fixture.sol", start=0, end=5) if excluded else full
+    exclusions = (c.Region(artifact_id="Fixture.sol", start=5, end=10),) if excluded else ()
+    duty = seal("DutyTerms", "2")
+    plans = []
+    for i, stage_id in enumerate(("audit", "validation")):
+        obs = [c.Obligation(obligation_ref=duty, kind="source",
+                            region=admitted, producing_stage=None)]
+        if i:
+            obs.append(c.Obligation(obligation_ref=duty, kind="upstream",
+                                    region=None, producing_stage="audit"))
+        plans.append(c.StagePlan(stage_id=stage_id, duty_ref=duty,
+                                 obligations=tuple(obs)))
+    return c.Scope(
+        inventory=(artifact,), original_scope=(full,), admitted_scope=(admitted,),
+        exclusions=exclusions,
+        exclusion_reason_refs=(seal("Reason", "3"),) if excluded else (),
+        plans=tuple(plans), declared_at=declared_at,
+        prework_ref=seal("PreworkTerms", "4"))
+
+
+def make_run(scope, nonce="0" * 64, roster=("audit", "validation")):
+    return c.Run(run_id=idref("RunID", 1), registration_authority=NS,
+                 registration_id_ref=idref("RegistrationID", 1),
+                 source_commitment=seal("SourceCommitment", "d"),
+                 scope_ref=seal("Scope", "e"), stage_roster=roster,
+                 seal_nonce=nonce)
+
+
+def make_stage(scope):
+    plan = scope.plans[0]
+    return g.Stage(stage_id=plan.stage_id, run_ref=seal("Run", "1"),
+                   duty_ref=plan.duty_ref, obligations=plan.obligations)
+
+
+def make_binding(stage, n=1):
+    return g.Binding(stage=stage, attempt_id=idref("AttemptID", n))
+
+
+class G6FirstSetTests(unittest.TestCase):
+    def setUp(self):
+        self.scope = make_scope()
+        self.run = make_run(self.scope)
+        self.stage = make_stage(self.scope)
+        self.binding = make_binding(self.stage)
+        self.values = {"Scope": self.scope, "Run": self.run,
+                       "Stage": self.stage, "Binding": self.binding}
+        self.encoders = {"Scope": g.encode_scope, "Run": g.encode_run,
+                         "Stage": g.encode_stage, "Binding": g.encode_binding}
+        self.decoders = {"Scope": g.decode_scope, "Run": g.decode_run,
+                         "Stage": g.decode_stage, "Binding": g.decode_binding}
+
+    # -- dependency order / first-set membership ---------------------------
+    def test_dependency_order_and_first_set_membership(self):
+        self.assertEqual(g.FIRST_FAMILY_SET, ("Scope", "Run", "Stage", "Binding"))
+        self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.FIRST_FAMILY_SET)
+        rows = g.FAMILY_ROWS
+        # Full section 10.4 order pinned (rows 1-12 of the spec table).
+        self.assertEqual(rows[0][0], ("Record", "Snapshot", "Artifact"))
+        self.assertEqual(rows[1][0][:2], ("Run", "Scope"))
+        self.assertEqual(rows[2][0][:2], ("Stage", "Binding"))  # explicit first step, line 289
+        all_names = [n for names, _ in rows for n in names]
+        self.assertEqual(len(all_names), len(set(all_names)))
+        for later in ("Attempt", "Submission", "Connection", "HistoryEvent",
+                      "Result", "RoundTripProof", "Qualification",
+                      "QualificationRecord", "Admission", "ObserverAuthority",
+                      "Deployment", "StageSubset", "Disclosure",
+                      "RegistryEvent", "WorkerLease", "LedgerEvent",
+                      "HandoffResponseProof"):
+            self.assertIn(later, all_names)
+            self.assertIn(later, g.UNRESOLVED_FAMILIES)
+            self.assertNotIn(later, g.FIRST_FAMILY_SET)
+        self.assertTrue(set(g.FIRST_FAMILY_SET).isdisjoint(g.UNRESOLVED_FAMILIES))
+
+    def test_scope_run_types_reused_not_redefined(self):
+        self.assertIs(g.TYPES[0], c.Scope)
+        self.assertIs(g.TYPES[1], c.Run)
+
+    # -- roundtrips ---------------------------------------------------------
+    def test_roundtrip_all_first_set(self):
+        for name, value in self.values.items():
+            with self.subTest(name=name):
+                encoded = self.encoders[name](value)
+                self.assertEqual(self.decoders[name](encoded), value)
+                self.assertEqual(g.decode_payload(name, encoded), value)
+
+    def test_decode_encode_canonical_stability(self):
+        for name, value in self.values.items():
+            with self.subTest(name=name):
+                encoded = self.encoders[name](value)
+                self.assertEqual(self.encoders[name](self.decoders[name](encoded)), encoded)
+
+    def test_determinism(self):
+        for name, value in self.values.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.encoders[name](value), self.encoders[name](value))
+        # Separately constructed equal values encode identically.
+        self.assertEqual(g.encode_scope(make_scope()), g.encode_scope(self.scope))
+        self.assertEqual(g.encode_binding(make_binding(make_stage(make_scope()))),
+                         g.encode_binding(self.binding))
+
+    def test_boundary_values(self):
+        cases = [
+            make_scope(declared_at=0), make_scope(declared_at=U_MAX),
+            make_scope(excluded=True),  # region end == artifact size, exclusion partition
+            make_run(self.scope, nonce="f" * 64),
+            make_run(self.scope, nonce="0" * 64),
+            replace(self.stage, stage_id="validation",
+                    obligations=self.scope.plans[1].obligations),
+            make_binding(self.stage, n=987654321),
+        ]
+        for value in cases:
+            with self.subTest(type=type(value).__name__):
+                name = type(value).__name__
+                encoded = g.encode_payload(value)
+                self.assertEqual(g.decode_payload(name, encoded), value)
+
+    def test_exact_field_sets(self):
+        expected = {
+            "Scope": {"inventory", "original_scope", "admitted_scope", "exclusions",
+                      "exclusion_reason_refs", "plans", "declared_at", "prework_ref"},
+            "Run": {"run_id", "registration_authority", "registration_id_ref",
+                    "source_commitment", "scope_ref", "stage_roster", "seal_nonce"},
+            "Stage": {"stage_id", "run_ref", "duty_ref", "obligations"},
+            "Binding": {"stage", "attempt_id"},
+        }
+        for name, value in self.values.items():
+            with self.subTest(name=name):
+                parsed = json.loads(self.encoders[name](value))
+                self.assertEqual(set(parsed), expected[name])
+
+    # -- fail-closed decode -------------------------------------------------
+    def mutate(self, name, fn):
+        parsed = json.loads(self.encoders[name](self.values[name]))
+        fn(parsed)
+        return c.canonical_json(parsed)  # canonical except for the mutation itself
+
+    def test_unknown_and_missing_fields_rejected(self):
+        for name in self.values:
+            with self.subTest(name=name, case="extra"):
+                bad = self.mutate(name, lambda d: d.__setitem__("extra_field", 1))
+                with self.assertRaises(ValueError):
+                    g.decode_payload(name, bad)
+            with self.subTest(name=name, case="missing"):
+                key = next(iter(json.loads(self.encoders[name](self.values[name]))))
+                bad = self.mutate(name, lambda d, k=key: d.pop(k))
+                with self.assertRaises(ValueError):
+                    g.decode_payload(name, bad)
+
+    def test_wrong_types_and_ref_targets_rejected(self):
+        cases = [
+            ("Stage", lambda d: d.__setitem__("stage_id", 7)),
+            ("Stage", lambda d: d.__setitem__("stage_id", "")),
+            ("Stage", lambda d: d.__setitem__("stage_id", None)),
+            ("Stage", lambda d: d["run_ref"].__setitem__("record_type", "Scope")),
+            ("Stage", lambda d: d["run_ref"].__setitem__("digest", "A" * 64)),
+            ("Stage", lambda d: d["run_ref"].__setitem__("digest", "a" * 63)),
+            ("Stage", lambda d: d["run_ref"].__setitem__("issuer_namespace", "not-a-namespace")),
+            ("Stage", lambda d: d["duty_ref"].__setitem__("kind", "id")),
+            ("Stage", lambda d: d.__setitem__("obligations", "audit")),
+            ("Stage", lambda d: d.__setitem__("obligations", {"stage_id": "audit"})),
+            ("Binding", lambda d: d["attempt_id"].__setitem__("value", "attempt-1")),
+            ("Binding", lambda d: d["attempt_id"].__setitem__("value", "attemptid:0")),
+            ("Binding", lambda d: d["attempt_id"].__setitem__("record_type", "RunID")),
+            ("Binding", lambda d: d["stage"].__setitem__("stage_id", 1)),
+            ("Scope", lambda d: d.__setitem__("declared_at", True)),
+            ("Scope", lambda d: d.__setitem__("declared_at", "3")),
+            ("Scope", lambda d: d.__setitem__("declared_at", None)),
+            ("Scope", lambda d: d.__setitem__("plans", None)),
+            ("Run", lambda d: d.__setitem__("seal_nonce", "0" * 63)),
+            ("Run", lambda d: d.__setitem__("seal_nonce", "g" * 64)),
+            ("Run", lambda d: d.__setitem__("stage_roster", "audit")),
+            ("Run", lambda d: d["run_id"].__setitem__("value", "runid:01")),
+        ]
+        for name, fn in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    g.decode_payload(name, self.mutate(name, fn))
+
+    def test_enum_and_constraint_violations_rejected(self):
+        cases = [
+            # Obligation kind enum (nested inside Stage obligations).
+            ("Stage", lambda d: d["obligations"][0].__setitem__("kind", "bogus")),
+            ("Stage", lambda d: d["obligations"][0].__setitem__("region", None)),  # source needs region
+            ("Stage", lambda d: d.__setitem__("obligations", [])),  # nonempty required
+            ("Run", lambda d: d.__setitem__("stage_roster", ["audit"])),
+            ("Run", lambda d: d.__setitem__("stage_roster", ["audit", "audit"])),
+            ("Run", lambda d: d.__setitem__("stage_roster", ["audit", "validation", "extra"])),
+            ("Scope", lambda d: d.__setitem__("declared_at", -1)),
+            ("Scope", lambda d: d.__setitem__("declared_at", U_MAX + 1)),
+            ("Scope", lambda d: d.__setitem__("plans", d["plans"][:1])),
+            ("Scope", lambda d: d["inventory"][0].__setitem__("encoding", "utf-8")),
+            ("Scope", lambda d: d["original_scope"][0].__setitem__("end", 11)),  # past artifact
+            ("Scope", lambda d: d["original_scope"][0].__setitem__("end", 0)),  # empty region
+        ]
+        for name, fn in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    g.decode_payload(name, self.mutate(name, fn))
+        # Empty obligations at construction; repeated DutyTerms seals across
+        # obligations are legitimate (closed Stage 3A plans repeat them).
+        with self.assertRaises(ValueError):
+            g.Stage(stage_id="audit", run_ref=self.stage.run_ref,
+                    duty_ref=self.stage.duty_ref, obligations=())
+        repeated = g.Stage(stage_id="validation", run_ref=self.stage.run_ref,
+                           duty_ref=self.stage.duty_ref,
+                           obligations=self.scope.plans[1].obligations)
+        self.assertEqual(g.decode_stage(g.encode_stage(repeated)), repeated)
+
+    def test_malformed_truncated_and_noncanonical_rejected(self):
+        valid = g.encode_stage(self.stage)
+        bad_inputs = [
+            b"", b"{", valid[:-1], valid[:10], valid + b" ", valid + b"\n",
+            b"\xff\xfe" + valid, b"[]", b"null", b"42", b'"Stage"',
+            valid.replace(b'"stage_id"', b'"stage_id" ,'),  # whitespace/malformed
+            json.dumps(json.loads(valid), separators=(", ", ": ")).encode(),  # spaces
+            json.dumps(json.loads(valid), sort_keys=False).encode(),  # unsorted keys likely
+            hashlib.sha256(valid).digest(),  # binary garbage (may be invalid utf-8/json)
+        ]
+        for bad in bad_inputs:
+            with self.subTest(bad=bad[:24]):
+                with self.assertRaises(ValueError):
+                    g.decode_stage(bad)
+        # Duplicate keys, hand-built (canonical re-encode cannot express this).
+        dup = b'{"duty_ref":1,"duty_ref":2}'
+        with self.assertRaises(ValueError):
+            g.decode_stage(dup)
+        # Float / NaN / Infinity for an integer field.
+        parsed = json.loads(valid)
+        as_float = json.dumps({**parsed, "stage_id": "audit"}, sort_keys=True,
+                              separators=(",", ":")).replace('"audit"', '1.5')
+        with self.assertRaises(ValueError):
+            g.decode_stage(as_float.encode())
+        svc = json.loads(g.encode_scope(self.scope))
+        for token in (b"NaN", b"Infinity"):
+            bad = g.encode_scope(self.scope).replace(b'"declared_at":3',
+                                                     b'"declared_at":' + token)
+            with self.assertRaises(ValueError):
+                g.decode_scope(bad)
+        self.assertEqual(svc["declared_at"], 3)
+
+    def test_non_bytes_and_unknown_type_rejected(self):
+        valid = g.encode_run(self.run)
+        for bad in (valid.decode(), bytearray(valid), None, 42, [valid]):
+            with self.subTest(bad=type(bad).__name__):
+                with self.assertRaises(ValueError):
+                    g.decode_run(bad)
+        for name in ("Admission", "Qualification", "QualificationRecord",
+                     "Connection", "Attempt", "stage", "", None, 7):
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    g.decode_payload(name, valid)
+
+    def test_encode_rejects_wrong_or_legacy_types(self):
+        legacy_stage = legacy.Stage(stage_id="audit", run=legacy.Run(
+            run_id="r", snapshot=legacy.Snapshot(snapshot_id="s", source_bytes=b"x"),
+            stage_roster=("audit", "validation"), admission_ref="a" * 64),
+            duty_ref="d" * 64, obligations=("0" * 64,))
+        for bad in (legacy_stage, "Scope", None, 42, self.scope.plans[0]):
+            with self.subTest(bad=type(bad).__name__):
+                with self.assertRaises(ValueError):
+                    g.encode_payload(bad)
+                with self.assertRaises(ValueError):
+                    g.encode_stage(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

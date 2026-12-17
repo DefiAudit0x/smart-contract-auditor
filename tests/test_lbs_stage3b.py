@@ -399,8 +399,12 @@ class Stage3BTests(unittest.TestCase):
         for key, field, value in cases:
             with self.subTest(record=key.record_type, field=field), self.graph_case():
                 self.rewrite_graph({key: {field: value}})
-                with self.assertRaisesRegex(ValueError, "allocation/nonce/attestation/component closure"):
-                    self.verifier.verify(self.event, now=20)
+                if key.record_type == "IDAllocation" and field == "allocations" and value == ():
+                    with self.assertRaisesRegex(ValueError, "ID allocations must be nonempty and unique"):
+                        self.verifier.verify(self.event, now=20)
+                else:
+                    with self.assertRaisesRegex(ValueError, "allocation/nonce/attestation/component closure"):
+                        self.verifier.verify(self.event, now=20)
         for key in (reg.nonce_reservation_ref, reg.attestation_ref, reg.component_authority_ref, reg.allocation_ref):
             with self.subTest(missing=key.record_type), self.graph_case():
                 del self.ev.records[key]

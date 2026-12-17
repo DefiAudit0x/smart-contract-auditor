@@ -319,6 +319,13 @@ class Allocation(Value):
 class IDAllocation(Value):
     allocations: tuple[Allocation, ...]
 
+    def __post_init__(self):
+        super().__post_init__()
+        # Spec 2.1: allocations are nonempty and unique.
+        ids = [a.allocated_id for a in self.allocations]
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError("ID allocations must be nonempty and unique")
+
 
 @dataclass(frozen=True, kw_only=True)
 class NonceReservation(Value):
@@ -469,6 +476,15 @@ class RecomputeCheck(Value):
     checked_at: int
     matched: bool
     evidence_refs: tuple[BlobRef, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        # Spec 4.1 pins each seal target exactly.
+        for ref, target in ((self.attestation_ref, "IdentityAttestation"),
+                            (self.commitment_ref, "SourceCommitment"),
+                            (self.run_ref, "Run"),
+                            (self.component_authority_ref, "SealingComponentAuthorization")):
+            expect(ref, target)
 
 
 @dataclass(frozen=True)

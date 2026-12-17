@@ -1,0 +1,1219 @@
+{
+  "artifact": "lbs-schema-registry",
+  "artifact_version": 1,
+  "canonical_json": {
+    "encoding": "UTF-8 JSON, lexicographically sorted keys, no insignificant whitespace, no BOM, no duplicate keys, no NaN/Infinity, no floats",
+    "integers": "decimal, no leading zeros or plus sign; every int-typed field is U (0..2^63-1) per canonical.uint, including T-typed time fields per spec 2.1",
+    "string_escaping": "quote/backslash escaped; U+0008/0009/000A/000C/000D as \\b \\t \\n \\f \\r; other U+0000-U+001F as lowercase \\u00xx; slash and other scalars emitted literally as UTF-8 (empirically spot-checked against w1.lbs.canonical.canonical_json)"
+  },
+  "constants": {
+    "codec": "lbs-consolidated-json-v1",
+    "encoding": "utf-8-strict-lossless",
+    "limitation_sha256": "80b1c2772c38de0f972bfb3ee4f89c4eb83e240c627e8595da42da16ee530afe",
+    "operations": [
+      "source-fingerprint",
+      "byte-count",
+      "encoding-declaration",
+      "snapshot-identity",
+      "declared-scope-identity",
+      "canonical-run-seal"
+    ],
+    "prefix": "LBS-CONSOLIDATED-DRAFT/v1/",
+    "schema_version": "lbs-consolidated-design-v1",
+    "u_max": 9223372036854775807
+  },
+  "counts": {
+    "excluded": 58,
+    "pure_value": 9,
+    "signed_b": 8,
+    "signed_e": 4
+  },
+  "envelope": {
+    "authority_ref": "S[AuthorityGrant] for every type in this registry (genesis null exception applies only to the excluded RoleKeyEvent, spec 9/10.1)",
+    "b_core_fields": [
+      "authority_ref",
+      "boundary_basis",
+      "evidence_version",
+      "issuer_namespace",
+      "limitation",
+      "payload",
+      "policy_digest",
+      "record_type",
+      "role_key_id",
+      "schema_version",
+      "standard",
+      "verifier_version"
+    ],
+    "e_core_extra_fields": [
+      "event_id",
+      "occurred_at",
+      "previous_head_ref",
+      "sequence"
+    ],
+    "fixed_core_markers": {
+      "boundary_basis": "loopback-http-submission-v1",
+      "evidence_version": "lbs-consolidated-evidence-design-v1",
+      "limitation": "Verified scope: client-observed submission of the identified input to the\nqualified loopback HTTP endpoint, with local JSON and result-text bindings.\nProvider-side parsing, prompt templating, tokenization or normalization,\ntruncation, context admission or shifting, internal routing, and actual model\ninput are unobserved. Pinning deployment and weights identity does not prove\nexecution of those weights for this request. The model-analyzed subset and\nactual downstream preservation remain unknown. This is no W1 PASSED or K13\nclosure claim; K13 remains UNRESOLVED under W1.",
+      "schema_version": "lbs-consolidated-design-v1",
+      "standard": "LBS-1.0.0",
+      "verifier_version": "lbs-consolidated-evaluator-design-v1"
+    },
+    "seal": {
+      "algorithm": "sha256",
+      "digest": "Hex32 (64 lowercase hex characters)"
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "value": "128 lowercase hex characters (64 raw bytes)"
+    },
+    "storage_fields": [
+      "codec",
+      "core",
+      "seal",
+      "signature"
+    ]
+  },
+  "excluded": [
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.admission",
+      "name": "Admission",
+      "reason": "spec 3.5 embeds complete envelopes of OPEN Deployment/ObserverAuthority records (spec 10.1, 10.4); admission.py does not decode those schemas here"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.admission",
+      "name": "AdmissionEvent",
+      "reason": "spec 3.5 field set is exact, but it binds ConsentDecision/BindingObservation whose authority/producer schemas are OPEN-G2/G4/G6"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "AttemptOutcomeEvent",
+      "reason": "spec 5.2 payload exact, but provider evidence payloads are OPEN-G3; no Value codec exists at base"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "AttemptStarted",
+      "reason": "spec 5.2 payload exact, but worker_lease_ref targets OPEN WorkerLease; no Value codec exists at base"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "AuthorityGrant",
+      "reason": "exact fields/codec OPEN-G2-G6 (spec 10.4); referenced as core authority_ref target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "AuthorizationClosure",
+      "reason": "runtime result struct (w1/lbs/provenance.py), not a B/E payload"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Binding",
+      "reason": "spec 3.4 field set is exact, but authority_ref/producer targets are OPEN-G4/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.provenance",
+      "name": "BindingObservation",
+      "reason": "spec 3.4 field set is exact, but Deployment/ObserverAuthority/ConfigurationIdentity/OperatingEnvelope/CaptureMethod/LedgerEvent targets are OPEN-G4/G6"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "CancellationEvent",
+      "reason": "spec 5.2 payload exact, but admission_event_ref binds AdmissionEvent (not recursively closed); no Value codec exists at base"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "CaptureMethod",
+      "reason": "capture method/freshness policy OPEN-G4 (spec 3.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "CompatibilityPolicy",
+      "reason": "OPEN-G5 (spec 6, 10.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.service_spec",
+      "name": "Component",
+      "reason": "installed-service spec struct with a different version family (lbs-installed-service/v*); authority_ref targets OPEN AuthorityGrant"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ConfigurationIdentity",
+      "reason": "producer fields OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ConsentAuthority",
+      "reason": "exact source rules OPEN-G2 (spec 5, 10.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ConsentDecision",
+      "reason": "spec 5 payload exact, but authority_ref targets OPEN ConsentAuthority (OPEN-G2) and no Value codec exists at base"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "DeployedIdentity",
+      "reason": "runtime supplied-bytes struct (w1/lbs/service_spec.py), not a B/E payload"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "Deployment",
+      "reason": "successor producer fields OPEN-G4 (spec 2.4, 10.4); only the legacy lbs-schema-v1 class exists in evidence.py"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "DispatchAuthorization",
+      "reason": "spec 5.2 payload exact, but BindingObservation/ConsentDecision targets are not recursively closed; no Value codec exists at base"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "EmergencyAuthority",
+      "reason": "exact fields/codec OPEN-G2-G6 (spec 10.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "EmergencyStop",
+      "reason": "spec 5 payload exact, but EmergencyAuthority/WorkerLease/model-access/provider-stop targets are OPEN-G3/G6; no Value codec exists at base"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.isolation",
+      "name": "Endpoint",
+      "reason": "runtime endpoint check struct (w1/lbs/isolation.py), not a B/E record payload"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.provenance",
+      "name": "EndpointIdentity",
+      "reason": "spec 3.4 field set is exact, but listener/process/namespace/isolation refs target OPEN evidence types (spec 2.4, OPEN-G4)"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "HandoffResponseProof",
+      "reason": "named in spec 2.4/10.4 with capture format OPEN-G4/G6; no field set or codec"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.service_spec",
+      "name": "InstalledServiceSpec",
+      "reason": "installed-service pin (lbs-installed-service/v*), not a consolidated-design-v1 B/E payload"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "InvocationIdentityEvidence",
+      "reason": "spec 3.4 payload exact, but identity_rules_ref/binding targets are not recursively closed and no Value dataclass exists at base"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "InvocationIdentityRules",
+      "reason": "payload listed in spec 2.4, but capture semantics OPEN-G4; no codec at base beyond the listed fields"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "LeaseRevocationEvent",
+      "reason": "spec 5.2 payload exact, but prior_lease_ref targets OPEN WorkerLease; no Value codec exists at base"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "LedgerEvent",
+      "reason": "reference union over concrete E types, OPEN-G6 (spec 10.4); never a self-describing payload"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ListenerEvidence",
+      "reason": "capture schema OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "MigrationAuthority",
+      "reason": "OPEN-G5 (spec 10.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "MigrationRecord",
+      "reason": "spec 6 payload fields are listed, but OldRecord/new seal types and CompatibilityPolicy/MigrationAuthority are OPEN-G5 (spec 10.4)"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ModelAccessBlockEvent",
+      "reason": "exact fields/codec OPEN-G3/G6 (spec 10.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "NetworkNamespaceEvidence",
+      "reason": "capture schema OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ObserverAuthority",
+      "reason": "successor schema OPEN-G4/G5/G6 (spec 10.4); only the legacy lbs-schema-v1 class exists in evidence.py"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ObserverScopeTerms",
+      "reason": "payload listed in spec 2.4, but no producer/codec at base; observer successor schema OPEN-G4/G6"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "OperatingEnvelope",
+      "reason": "producer fields OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.provenance",
+      "name": "PreparationIdentity",
+      "reason": "spec 3.4 field set is exact, but configuration_ref targets OPEN ConfigurationIdentity (spec 2.4, OPEN-G4)"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ProcessEvidence",
+      "reason": "capture schema OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.recovery",
+      "name": "ProcessingEvent",
+      "reason": "instance-ledger internal record (w1/lbs/recovery.py, instance LEDGER_RECORD_TYPES); not a consolidated-design B/E payload in spec sections 2-9"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ProviderAcceptanceEvidence",
+      "reason": "payload schema OPEN-G3 (spec 5.2); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ProviderCancellationEvidence",
+      "reason": "payload schema OPEN-G3 (spec 5.2); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ProviderCompletionEvidence",
+      "reason": "payload schema OPEN-G3 (spec 5.2); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "ProviderStopRequestEvent",
+      "reason": "exact fields/codec OPEN-G3/G6 (spec 10.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.admission",
+      "name": "Qualification",
+      "reason": "spec 3.2 field set is exact, but seal targets Deployment/ObserverAuthority are OPEN-G4/G6 (spec 2.4, 10.4); recursive closure is not closed"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.admission",
+      "name": "QualificationDecisionEvent",
+      "reason": "spec 3.2 field set is exact, but seal targets Deployment/QualificationEvidence are OPEN-G4/G6 (spec 10.4)"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "QualificationEvidence",
+      "reason": "evidence inventory/methods OPEN-G4 (spec 2.4, 10.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.admission",
+      "name": "QualificationRecord",
+      "reason": "spec 3.2 field set is exact, but seal targets Deployment/ObserverAuthority/ConfigurationIdentity/OperatingEnvelope/RevocationRules/QualificationEvidence are OPEN-G4/G6 (spec 2.4, 10.4)"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.recovery",
+      "name": "ReconciliationEvent",
+      "reason": "code field set in w1/lbs/recovery.py differs from the spec 5.2 field set; reconciling them here would invent semantics"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "RevocationEvent",
+      "reason": "successor exact scope OPEN-G3/G5/G6 (spec 6, 10.4); only legacy/HMAC-era classes exist"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "RevocationRules",
+      "reason": "OPEN-G4/G6 (spec 2.4, 10.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.rolekeys",
+      "name": "RoleKeyEvent",
+      "reason": "spec 9 field set is exact, but its genesis authority-reference exception is tied to root trust provisioning, which remains OPEN-G5; excluded from this slice, no root-custody claim made"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "RootContext",
+      "reason": "runtime context struct (w1/lbs/rolekeys.py), not a B/E payload; root provisioning OPEN-G5"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "RouteIsolationEvidence",
+      "reason": "capture schema OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.canonical",
+      "name": "SigningContext",
+      "reason": "runtime signing context, not a B/E payload; its authority_ref targets the OPEN AuthorityGrant type (spec 10.4)"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.receiver",
+      "name": "SourceReceipt",
+      "reason": "spec 4.2 field set is exact, but admission_ref/observation_ref bind AdmissionEvent/BindingObservation, which are not recursively closed (above)"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Stage",
+      "reason": "spec 3.4 field set is exact, but authority_ref/producer targets are OPEN-G4/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "TransportHandoff",
+      "reason": "successor E fields are described in prose (spec 5.1, REV5) without an exact field table; boundary.TransportHandoff is a runtime class, not this record"
+    },
+    {
+      "disposition": "excluded",
+      "module": null,
+      "name": "WorkerLease",
+      "reason": "exact fields/codec OPEN-G3/G6 (spec 10.4); referenced as a seal target only"
+    }
+  ],
+  "generated_by": "scripts/generate_lbs_schema_registry.py",
+  "scope": {
+    "gap": "G5 (schema-registry slice only)",
+    "included_rule": "exact field set in spec sections 2-9 AND implemented as a closed c.Value codec in w1.lbs.canonical AND recursively closed over included types",
+    "limitations": [
+      "No root-custody, key-provisioning, anchor, authority or operational claim is made by this artifact.",
+      "Referenced OPEN types (see excluded) are reserve tokens only; this registry assigns them no fields or codec.",
+      "The synthetic signature port used during generation only inspects envelope shape; it is not Ed25519 verification."
+    ]
+  },
+  "source_of_truth": {
+    "code_module": "w1.lbs.canonical",
+    "note": "Fields, kinds, constants, envelope markers and prefixes are derived from w1/lbs/canonical.py at generation time; regenerate with scripts/generate_lbs_schema_registry.py and compare with --check.",
+    "specification": "LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md"
+  },
+  "types": [
+    {
+      "fields": [
+        {
+          "name": "allocated_id",
+          "note": "allocated ID token chosen by the allocator (spec 2.1)",
+          "type": "I[*]"
+        },
+        {
+          "name": "purpose",
+          "type": "Text"
+        },
+        {
+          "name": "subject_namespace",
+          "type": "Text"
+        }
+      ],
+      "kind": "pure-value",
+      "module": "w1.lbs.canonical",
+      "name": "Allocation",
+      "prefixes": null,
+      "spec_section": "2.1"
+    },
+    {
+      "fields": [
+        {
+          "name": "record_type",
+          "type": "Text"
+        },
+        {
+          "format": "namespace",
+          "name": "issuer_namespace",
+          "type": "Text"
+        },
+        {
+          "name": "digest",
+          "type": "Hex32"
+        },
+        {
+          "name": "size_bytes",
+          "type": "U"
+        },
+        {
+          "default": "blob",
+          "name": "kind",
+          "type": "Text"
+        },
+        {
+          "default": "lbs-consolidated-design-v1",
+          "name": "schema_version",
+          "type": "Text"
+        },
+        {
+          "default": "sha256",
+          "name": "algorithm",
+          "type": "Text"
+        }
+      ],
+      "kind": "pure-value",
+      "module": "w1.lbs.canonical",
+      "name": "BlobRef",
+      "prefixes": null,
+      "spec_section": "2.1"
+    },
+    {
+      "fields": [
+        {
+          "name": "artifact_id",
+          "type": "Text"
+        },
+        {
+          "name": "size_bytes",
+          "type": "U"
+        },
+        {
+          "fixed_value": "utf-8-strict-lossless",
+          "name": "encoding",
+          "type": "Text"
+        },
+        {
+          "name": "source_fingerprint",
+          "type": "Hex32"
+        }
+      ],
+      "kind": "pure-value",
+      "module": "w1.lbs.canonical",
+      "name": "DeclaredArtifact",
+      "prefixes": null,
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "duty_id",
+          "type": "Text"
+        },
+        {
+          "name": "instructions",
+          "type": "Text"
+        },
+        {
+          "name": "completion_criteria",
+          "type": "List[Text]"
+        },
+        {
+          "name": "context_policy",
+          "type": "Text"
+        }
+      ],
+      "kind": "signed-B",
+      "module": "w1.lbs.canonical",
+      "name": "DutyTerms",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/DutyTerms",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/DutyTerms"
+      },
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "allocations",
+          "type": "List[Allocation]"
+        }
+      ],
+      "kind": "signed-E",
+      "module": "w1.lbs.canonical",
+      "name": "IDAllocation",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/IDAllocation",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/IDAllocation"
+      },
+      "spec_section": "2.1"
+    },
+    {
+      "fields": [
+        {
+          "name": "record_type",
+          "type": "Text"
+        },
+        {
+          "format": "namespace",
+          "name": "issuer_namespace",
+          "type": "Text"
+        },
+        {
+          "name": "value",
+          "type": "Text"
+        },
+        {
+          "default": "id",
+          "name": "kind",
+          "type": "Text"
+        },
+        {
+          "default": "lbs-consolidated-design-v1",
+          "name": "schema_version",
+          "type": "Text"
+        }
+      ],
+      "kind": "pure-value",
+      "module": "w1.lbs.canonical",
+      "name": "IDRef",
+      "prefixes": null,
+      "spec_section": "2.1"
+    },
+    {
+      "fields": [
+        {
+          "name": "identity",
+          "type": "RunIdentity"
+        },
+        {
+          "name": "registration_id_ref",
+          "type": "I[RegistrationID]"
+        },
+        {
+          "name": "run_ref",
+          "type": "S[Run]"
+        },
+        {
+          "name": "commitment_ref",
+          "type": "S[SourceCommitment]"
+        },
+        {
+          "name": "snapshot_id",
+          "type": "Text"
+        },
+        {
+          "name": "scope_ref",
+          "type": "S[Scope]"
+        },
+        {
+          "name": "party_id",
+          "type": "Text"
+        },
+        {
+          "name": "component_id",
+          "type": "Text"
+        },
+        {
+          "name": "component_version",
+          "type": "Text"
+        },
+        {
+          "name": "code_hash",
+          "type": "Hex32"
+        },
+        {
+          "name": "config_hash",
+          "type": "Hex32"
+        },
+        {
+          "name": "component_authority_ref",
+          "type": "S[SealingComponentAuthorization]"
+        },
+        {
+          "name": "operations",
+          "type": "List[Text]"
+        },
+        {
+          "name": "acquired_at",
+          "spec_type": "T",
+          "type": "U"
+        },
+        {
+          "name": "sealed_at",
+          "spec_type": "T",
+          "type": "U"
+        },
+        {
+          "name": "local_snapshot_evidence_ref",
+          "type": "BlobRef"
+        },
+        {
+          "name": "isolation_evidence_refs",
+          "type": "List[BlobRef]"
+        }
+      ],
+      "kind": "signed-B",
+      "module": "w1.lbs.canonical",
+      "name": "IdentityAttestation",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/IdentityAttestation",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/IdentityAttestation"
+      },
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "identity",
+          "type": "RunIdentity"
+        },
+        {
+          "name": "registration_id_ref",
+          "type": "I[RegistrationID]"
+        },
+        {
+          "name": "seal_nonce",
+          "type": "Hex32"
+        }
+      ],
+      "kind": "signed-E",
+      "module": "w1.lbs.canonical",
+      "name": "NonceReservation",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/NonceReservation",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/NonceReservation"
+      },
+      "spec_section": "2.3"
+    },
+    {
+      "fields": [
+        {
+          "name": "obligation_ref",
+          "type": "S[DutyTerms]"
+        },
+        {
+          "name": "kind",
+          "type": "Text"
+        },
+        {
+          "name": "region",
+          "type": "Region?"
+        },
+        {
+          "name": "producing_stage",
+          "type": "Text?"
+        }
+      ],
+      "kind": "pure-value",
+      "module": "w1.lbs.canonical",
+      "name": "Obligation",
+      "prefixes": null,
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "terms_id",
+          "type": "Text"
+        },
+        {
+          "name": "service",
+          "type": "Text"
+        },
+        {
+          "name": "variant",
+          "type": "Text"
+        },
+        {
+          "name": "limitations",
+          "type": "Text"
+        },
+        {
+          "name": "requested_scope",
+          "type": "List[Region]"
+        },
+        {
+          "name": "requested_plans",
+          "type": "List[StagePlan]"
+        },
+        {
+          "name": "scope_election_text",
+          "type": "Text"
+        },
+        {
+          "name": "profile_election_text",
+          "type": "Text"
+        }
+      ],
+      "kind": "signed-B",
+      "module": "w1.lbs.canonical",
+      "name": "PreworkTerms",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/PreworkTerms",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/PreworkTerms"
+      },
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "reason_code",
+          "type": "Text"
+        },
+        {
+          "name": "explanation",
+          "type": "Text"
+        }
+      ],
+      "kind": "signed-B",
+      "module": "w1.lbs.canonical",
+      "name": "Reason",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/Reason",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/Reason"
+      },
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "attestation_ref",
+          "type": "S[IdentityAttestation]"
+        },
+        {
+          "name": "commitment_ref",
+          "type": "S[SourceCommitment]"
+        },
+        {
+          "name": "run_ref",
+          "type": "S[Run]"
+        },
+        {
+          "name": "component_authority_ref",
+          "type": "S[SealingComponentAuthorization]"
+        },
+        {
+          "name": "checked_at",
+          "spec_type": "T",
+          "type": "U"
+        },
+        {
+          "name": "matched",
+          "type": "Bool"
+        },
+        {
+          "name": "evidence_refs",
+          "type": "List[BlobRef]"
+        }
+      ],
+      "kind": "signed-B",
+      "module": "w1.lbs.canonical",
+      "name": "RecomputeCheck",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/RecomputeCheck",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/RecomputeCheck"
+      },
+      "spec_section": "4.1"
+    },
+    {
+      "fields": [
+        {
+          "name": "artifact_id",
+          "type": "Text"
+        },
+        {
+          "name": "start",
+          "type": "U"
+        },
+        {
+          "name": "end",
+          "type": "U"
+        }
+      ],
+      "kind": "pure-value",
+      "module": "w1.lbs.canonical",
+      "name": "Region",
+      "prefixes": null,
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "registration_id",
+          "type": "I[RegistrationID]"
+        },
+        {
+          "name": "identity",
+          "type": "RunIdentity"
+        },
+        {
+          "name": "allocation_ref",
+          "type": "S[IDAllocation]"
+        },
+        {
+          "name": "nonce_reservation_ref",
+          "type": "S[NonceReservation]"
+        },
+        {
+          "name": "run_ref",
+          "type": "S[Run]"
+        },
+        {
+          "name": "commitment_ref",
+          "type": "S[SourceCommitment]"
+        },
+        {
+          "name": "scope_ref",
+          "type": "S[Scope]"
+        },
+        {
+          "name": "source_holder_id",
+          "type": "Text"
+        },
+        {
+          "name": "sealing_party_id",
+          "type": "Text"
+        },
+        {
+          "name": "component_id",
+          "type": "Text"
+        },
+        {
+          "name": "component_version",
+          "type": "Text"
+        },
+        {
+          "name": "code_hash",
+          "type": "Hex32"
+        },
+        {
+          "name": "config_hash",
+          "type": "Hex32"
+        },
+        {
+          "name": "component_authority_ref",
+          "type": "S[SealingComponentAuthorization]"
+        },
+        {
+          "name": "attestation_ref",
+          "type": "S[IdentityAttestation]"
+        },
+        {
+          "name": "registered_at",
+          "spec_type": "T",
+          "type": "U"
+        }
+      ],
+      "kind": "signed-E",
+      "module": "w1.lbs.canonical",
+      "name": "Registration",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/Registration",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/Registration"
+      },
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "run_id",
+          "type": "I[RunID]"
+        },
+        {
+          "name": "registration_authority",
+          "type": "Text"
+        },
+        {
+          "name": "registration_id_ref",
+          "type": "I[RegistrationID]"
+        },
+        {
+          "name": "source_commitment",
+          "type": "S[SourceCommitment]"
+        },
+        {
+          "name": "scope_ref",
+          "type": "S[Scope]"
+        },
+        {
+          "name": "stage_roster",
+          "type": "List[Text]"
+        },
+        {
+          "name": "seal_nonce",
+          "type": "Hex32"
+        }
+      ],
+      "kind": "signed-B",
+      "module": "w1.lbs.canonical",
+      "name": "Run",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/Run",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/Run"
+      },
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "registration_authority",
+          "type": "Text"
+        },
+        {
+          "name": "run_id",
+          "type": "I[RunID]"
+        }
+      ],
+      "kind": "pure-value",
+      "module": "w1.lbs.canonical",
+      "name": "RunIdentity",
+      "prefixes": null,
+      "spec_section": "2.1"
+    },
+    {
+      "fields": [
+        {
+          "name": "inventory",
+          "type": "List[DeclaredArtifact]"
+        },
+        {
+          "name": "original_scope",
+          "type": "List[Region]"
+        },
+        {
+          "name": "admitted_scope",
+          "type": "List[Region]"
+        },
+        {
+          "name": "exclusions",
+          "type": "List[Region]"
+        },
+        {
+          "name": "exclusion_reason_refs",
+          "type": "List[S[Reason]]"
+        },
+        {
+          "name": "plans",
+          "type": "List[StagePlan]"
+        },
+        {
+          "name": "declared_at",
+          "spec_type": "T",
+          "type": "U"
+        },
+        {
+          "name": "prework_ref",
+          "type": "S[PreworkTerms]"
+        }
+      ],
+      "kind": "signed-B",
+      "module": "w1.lbs.canonical",
+      "name": "Scope",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/Scope",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/Scope"
+      },
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "record_type",
+          "type": "Text"
+        },
+        {
+          "format": "namespace",
+          "name": "issuer_namespace",
+          "type": "Text"
+        },
+        {
+          "name": "digest",
+          "type": "Hex32"
+        },
+        {
+          "default": "seal",
+          "name": "kind",
+          "type": "Text"
+        },
+        {
+          "default": "lbs-consolidated-design-v1",
+          "name": "schema_version",
+          "type": "Text"
+        },
+        {
+          "default": "sha256",
+          "name": "algorithm",
+          "type": "Text"
+        }
+      ],
+      "kind": "pure-value",
+      "module": "w1.lbs.canonical",
+      "name": "SealRef",
+      "prefixes": null,
+      "spec_section": "2.1"
+    },
+    {
+      "fields": [
+        {
+          "name": "party_id",
+          "type": "Text"
+        },
+        {
+          "name": "component_id",
+          "type": "Text"
+        },
+        {
+          "name": "component_version",
+          "type": "Text"
+        },
+        {
+          "name": "code_hash",
+          "type": "Hex32"
+        },
+        {
+          "name": "config_hash",
+          "type": "Hex32"
+        },
+        {
+          "name": "allowed_operations",
+          "type": "List[Text]"
+        },
+        {
+          "name": "effective_from",
+          "spec_type": "T",
+          "type": "U"
+        },
+        {
+          "name": "expires_at",
+          "spec_type": "T",
+          "type": "U"
+        },
+        {
+          "name": "review_refs",
+          "type": "List[BlobRef]"
+        }
+      ],
+      "kind": "signed-E",
+      "module": "w1.lbs.canonical",
+      "name": "SealingComponentAuthorization",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/SealingComponentAuthorization",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/SealingComponentAuthorization"
+      },
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "identity",
+          "type": "RunIdentity"
+        },
+        {
+          "name": "registration_id_ref",
+          "type": "I[RegistrationID]"
+        },
+        {
+          "name": "snapshot_id",
+          "type": "Text"
+        },
+        {
+          "name": "scope_ref",
+          "type": "S[Scope]"
+        },
+        {
+          "name": "artifacts",
+          "type": "List[DeclaredArtifact]"
+        },
+        {
+          "name": "total_size_bytes",
+          "type": "U"
+        },
+        {
+          "fixed_value": "utf-8-strict-lossless",
+          "name": "encoding",
+          "type": "Text"
+        },
+        {
+          "fixed_value": "sha256",
+          "name": "fingerprint_algorithm",
+          "type": "Text"
+        },
+        {
+          "fixed_value": "LBS-CONSOLIDATED-DRAFT/v1/source-bytes\u0000",
+          "name": "fingerprint_domain",
+          "type": "Text"
+        },
+        {
+          "name": "seal_nonce",
+          "type": "Hex32"
+        }
+      ],
+      "kind": "signed-B",
+      "module": "w1.lbs.canonical",
+      "name": "SourceCommitment",
+      "prefixes": {
+        "seal": "LBS-CONSOLIDATED-DRAFT/v1/seal/SourceCommitment",
+        "separator": "NUL byte (0x00) after the prefix, before canonical core bytes",
+        "signature": "LBS-CONSOLIDATED-DRAFT/v1/signature/SourceCommitment"
+      },
+      "spec_section": "2.2"
+    },
+    {
+      "fields": [
+        {
+          "name": "stage_id",
+          "type": "Text"
+        },
+        {
+          "name": "duty_ref",
+          "type": "S[DutyTerms]"
+        },
+        {
+          "name": "obligations",
+          "type": "List[Obligation]"
+        }
+      ],
+      "kind": "pure-value",
+      "module": "w1.lbs.canonical",
+      "name": "StagePlan",
+      "prefixes": null,
+      "spec_section": "2.2"
+    }
+  ]
+}
