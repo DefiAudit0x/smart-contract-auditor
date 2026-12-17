@@ -10,7 +10,7 @@
 
 Companion artifacts (factual references only):
 
-- Inventory: `LBS-G9-HISTORICAL-SCHEMA-INVENTORY.md` (same draft series;
+- Inventory: `docs/lbs/LBS-G9-HISTORICAL-SCHEMA-INVENTORY.md` (same draft series;
   generated from base commit below).
 - Base commit: `7f27ea3c5de3ae3565c38ccc8a78dd2442759f40`.
 - Design spec (not adopted): `LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md`,
