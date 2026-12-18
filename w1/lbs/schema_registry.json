@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 62,
+    "excluded": 64,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -388,6 +388,12 @@
     },
     {
       "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Result",
+      "reason": "G6 successor payload codec exists, but capture authority, producer authentication, digest/blob recomputation and extraction recomputation remain OPEN-G4/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
       "module": null,
       "name": "RevocationEvent",
       "reason": "successor exact scope OPEN-G3/G5/G6 (spec 6, 10.4); only legacy/HMAC-era classes exist"
@@ -409,6 +415,12 @@
       "module": null,
       "name": "RootContext",
       "reason": "runtime context struct (w1/lbs/rolekeys.py), not a B/E payload; root provisioning OPEN-G5"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "RoundTripProof",
+      "reason": "G6 successor payload codec exists, but capture authority, producer authentication and digest/prompt recomputation remain OPEN-G4/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",

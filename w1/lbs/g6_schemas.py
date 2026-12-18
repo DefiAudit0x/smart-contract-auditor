@@ -1,14 +1,14 @@
 """G6 payload codecs: first set plus Connection, RequestPreparation, TransportHandoff,
-RawResponseExtraction, HandoffResponseProof.
+RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
 claim is made here: this module covers the first family set (below) and
 Connection (connection facts), RequestPreparation (request/preparation)
 TransportHandoff (local acceptance/handoff), RawResponseExtraction (raw
-response/extraction), and HandoffResponseProof (response capture binding) as
-the next implemented steps. Its capture format and producer authentication
-remain OPEN-G4/G6. Remaining families stay unresolved/OPEN as listed; G6
+response/extraction), HandoffResponseProof (response capture binding), Result,
+and RoundTripProof as the next implemented steps. Capture format and producer
+authentication remain OPEN-G4/G6. Remaining families stay unresolved/OPEN as listed; G6
 remains OPEN and Q6 FAIL.
 
 Dependency order of ALL section 10.4 families
@@ -211,6 +211,19 @@ A11. ``HandoffResponseProof`` binds ``Binding`` (and thus its ``AttemptID``),
     recomputation, or that sequences correspond to real capture events; these
     remain OPEN-G4/G6. Result/RoundTripProof, Submission, and final Attempt
     remain OPEN. G6 OPEN Q6 FAIL; no closure claim is made.
+A12. Legacy ``Result`` is adapted by carrying inline raw response/result text
+    bytes through ``BlobRef`` values; their content digests are carried by the
+    BlobRefs. ``connection_ref`` becomes ``I[ConnectionID]`` and the payload
+    binds prior ``S[HandoffResponseProof]`` and
+    ``S[RawResponseExtraction]`` seals. ``RoundTripProof`` binds
+    ``S[Result]`` and ``S[HandoffResponseProof]`` and requires prepared and
+    decoded prompt digests to be equal, preventing prompt loss/substitution at
+    the payload level. These are payload-only codecs with no envelope or
+    signature. The codecs do not establish capture authority, producer
+    authentication, digest/blob recomputation, extraction recomputation, model
+    identity/deployment qualification, or provider receipt/completion; those
+    remain OPEN-G4/G6. Submission and final Attempt remain OPEN. G6 OPEN Q6
+    FAIL.
 """
 from dataclasses import dataclass
 import json
@@ -253,7 +266,8 @@ FAMILY_ROWS = (
 FIRST_FAMILY_SET = ("Scope", "Run", "Stage", "Binding")
 IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
     "Connection", "RequestPreparation", "TransportHandoff",
-    "RawResponseExtraction", "HandoffResponseProof")
+    "RawResponseExtraction", "HandoffResponseProof", "Result",
+    "RoundTripProof")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -459,9 +473,69 @@ class HandoffResponseProof(c.Value):
         if self.response_sequence <= self.handoff_sequence:
             raise ValueError("response must follow handoff")
 
+@dataclass(frozen=True, kw_only=True)
+class Result(c.Value):
+    binding: Binding
+    connection_id: c.IDRef
+    handoff_response_proof_ref: c.SealRef
+    raw_response_extraction_ref: c.SealRef
+    request_entity_digest: str
+    raw_response_ref: c.BlobRef
+    raw_capture_point: str
+    byte_representation: str
+    status_code: int
+    result_text_ref: c.BlobRef
+    extraction_method: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.connection_id, "ConnectionID")
+        c.expect(self.handoff_response_proof_ref, "HandoffResponseProof")
+        c.expect(self.raw_response_extraction_ref, "RawResponseExtraction")
+        c.hex32(self.request_entity_digest)
+        c.expect(self.raw_response_ref, "RawResponse")
+        c.expect(self.result_text_ref, "ExtractedResultText")
+        if self.raw_response_ref.size_bytes < 1:
+            raise ValueError("raw response required")
+        if self.raw_capture_point != "client-response-entity-before-json":
+            raise ValueError("unsupported raw capture point")
+        if self.byte_representation != (
+                "HTTP entity bytes after transfer framing; no content encoding"):
+            raise ValueError("unsupported byte representation")
+        if not 200 <= self.status_code < 300:
+            raise ValueError("unsupported response status")
+        if self.extraction_method != "strict-utf8-json-response-v1":
+            raise ValueError("unsupported extraction method")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RoundTripProof(c.Value):
+    binding: Binding
+    result_ref: c.SealRef
+    handoff_response_proof_ref: c.SealRef
+    request_entity_digest: str
+    prepared_prompt_digest: str
+    decoded_prompt_digest: str
+    requested_model_tag: str
+    raw_response_digest: str
+    result_text_digest: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.result_ref, "Result")
+        c.expect(self.handoff_response_proof_ref, "HandoffResponseProof")
+        for value in (self.request_entity_digest, self.prepared_prompt_digest,
+                      self.decoded_prompt_digest, self.raw_response_digest,
+                      self.result_text_digest):
+            c.hex32(value)
+        if self.decoded_prompt_digest != self.prepared_prompt_digest:
+            raise ValueError("prepared/decoded prompt digest mismatch")
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
-         TransportHandoff, RawResponseExtraction, HandoffResponseProof)
+         TransportHandoff, RawResponseExtraction, HandoffResponseProof,
+         Result, RoundTripProof)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -617,6 +691,26 @@ def encode_handoff_response_proof(value):
 
 def decode_handoff_response_proof(encoded):
     return decode_payload("HandoffResponseProof", encoded)
+
+
+def encode_result(value):
+    if type(value) is not Result:
+        raise ValueError("exact Result required")
+    return encode_payload(value)
+
+
+def decode_result(encoded):
+    return decode_payload("Result", encoded)
+
+
+def encode_round_trip_proof(value):
+    if type(value) is not RoundTripProof:
+        raise ValueError("exact RoundTripProof required")
+    return encode_payload(value)
+
+
+def decode_round_trip_proof(encoded):
+    return decode_payload("RoundTripProof", encoded)
 
 
 def encode_attempt_id(value):
