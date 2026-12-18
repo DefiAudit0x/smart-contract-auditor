@@ -1,12 +1,15 @@
-"""G6 payload codecs: first set plus Connection, RequestPreparation, TransportHandoff.
+"""G6 payload codecs: first set plus Connection, RequestPreparation, TransportHandoff,
+RawResponseExtraction, HandoffResponseProof.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
 claim is made here: this module covers the first family set (below) and
 Connection (connection facts), RequestPreparation (request/preparation)
-and TransportHandoff (local acceptance/handoff) as the next implemented
-steps. Remaining families stay unresolved/OPEN as listed; G6 remains
-OPEN and Q6 FAIL.
+TransportHandoff (local acceptance/handoff), RawResponseExtraction (raw
+response/extraction), and HandoffResponseProof (response capture binding) as
+the next implemented steps. Its capture format and producer authentication
+remain OPEN-G4/G6. Remaining families stay unresolved/OPEN as listed; G6
+remains OPEN and Q6 FAIL.
 
 Dependency order of ALL section 10.4 families
 ---------------------------------------------
@@ -63,8 +66,9 @@ the existing code at the base commit. In table/construction order:
     (and ``RoleKeyEvent``, discussed line 298) -- OPEN-G2-G6 (line 298).
     ``LedgerEvent`` is a reference union over earlier concrete event types,
     never a self-describing payload record.
-Also unresolved at line 300: ``HandoffResponseProof`` capture format and the
-``Deployment`` / ``ObserverAuthority`` successor field families.
+Also unresolved at line 300: ``HandoffResponseProof`` capture format and
+producer authentication, plus the ``Deployment`` / ``ObserverAuthority``
+successor field families.
 
 First family set implemented here, and why
 ------------------------------------------
@@ -89,10 +93,9 @@ family.
 exact-payload families but are NOT closure-resolved roots: their seal
 targets / embedded envelopes include the unresolved ``Deployment`` and
 ``ObserverAuthority`` successors (sections 3.2/3.5; 10.4 line 300), so a
-closed codec for them cannot be built in this slice. They remain
-unresolved below, as do ``HandoffResponseProof`` capture and remaining
-row-3+ families (``Attempt``, ``Submission``,
-``HistoryEvent``, ``Result``, ``RoundTripProof`` and rows 4-12).
+closed codec for them cannot be built in this slice. They remain unresolved below; HandoffResponseProof capture format and producer
+authentication remain OPEN, as do remaining row-3+ families (``Attempt``,
+``Submission``, ``HistoryEvent``, ``Result``, ``RoundTripProof`` and rows 4-12).
 
 Exact fields (no defaults anywhere; every field required)
 -----------------------------------------------------------
@@ -181,10 +184,33 @@ A9. ``TransportHandoff`` uses the successor E field set from section 5.1
     ``connection_id`` retained for the later HandoffResponseProof binding
     (line 300). This is a payload only, with no envelope or signature. The
     codec does not establish atomic inbox acceptance, anchor confirmation, or
-    provider receipt; those remain runtime/OPEN. Raw response/extraction,
-    HandoffResponseProof, Result/RoundTripProof, Submission, and final
-    Attempt remain OPEN. Remaining families remain OPEN, G6 remains OPEN,
-    and Q6 FAIL.
+    provider receipt; those remain runtime/OPEN. HandoffResponseProof capture
+    format/producer authentication, Result/RoundTripProof, Submission, and
+    final Attempt remain OPEN.
+A10. ``RawResponseExtraction`` is the successor payload for the raw
+    response/extraction step. Legacy ``Result`` field order is adapted so raw
+    response bytes and extracted result text are BlobRefs, following the
+    RequestPreparation precedent; ``connection_ref`` becomes
+    ``I[ConnectionID]`` and ``handoff_ref`` binds the accepted
+    ``TransportHandoff``. The codec supports only the exact capture point,
+    byte representation, extraction method, and 2xx status constants defined
+    by this slice; unsupported responses remain unrecorded by this codec
+    (OPEN). This is a payload only: the codec does not establish capture
+    authority, recompute a digest against blob content, recompute extraction
+    by response-JSON ``response`` field equality, or establish provider
+    receipt/completion; those remain runtime/OPEN-G4/G6. HandoffResponseProof
+    capture format/producer authentication, Result/RoundTripProof, Submission,
+    and final Attempt remain OPEN.
+A11. ``HandoffResponseProof`` binds ``Binding`` (and thus its ``AttemptID``),
+    ``I[ConnectionID]``, request digest, accepted ``S[TransportHandoff]``,
+    actual response blob, capture ordering, and ``S[ObserverAuthority]`` per
+    section 2.4 lines 82/300. The only ordering constraint is
+    ``response_sequence > handoff_sequence``. This is payload only, with no
+    envelope or signature. The codec does not establish cryptographic capture
+    format, producer authentication, observer authority validity, digest/blob
+    recomputation, or that sequences correspond to real capture events; these
+    remain OPEN-G4/G6. Result/RoundTripProof, Submission, and final Attempt
+    remain OPEN. G6 OPEN Q6 FAIL; no closure claim is made.
 """
 from dataclasses import dataclass
 import json
@@ -199,7 +225,8 @@ FAMILY_ROWS = (
     (("Run", "Scope", "Qualification", "Admission", "QualificationRecord"),
      "exact payloads; Qualification/Admission not closure-resolved"),
     (("Stage", "Binding", "Attempt", "Submission", "Connection",
-      "TransportHandoff", "HistoryEvent", "Result", "RoundTripProof"),
+      "TransportHandoff", "RawResponseExtraction", "HandoffResponseProof",
+      "HistoryEvent", "Result", "RoundTripProof"),
      "OPEN-G6; order Stage+Binding/AttemptID -> ... -> final Attempt"),
     (("ObserverAuthority", "IssuerAuthority", "ObservedIdentity",
       "RevocationEvent", "RevocationLog"), "OPEN-G4/G5/G6"),
@@ -219,13 +246,14 @@ FAMILY_ROWS = (
       "MigrationAuthority", "CompatibilityPolicy", "ObserverAuthorization",
       "TrustRules", "ValidityRules", "RevocationRules",
       "QualificationEvidence", "LedgerEvent", "RoleKeyEvent",
-      "HandoffResponseProof", "Deployment"), "OPEN-G2-G6 (Deployment/HandoffResponseProof: line 300)"),
+      "Deployment"), "OPEN-G2-G6 (Deployment: line 300)"),
 )
 
 # First set only, in dependency order (Scope -> Run -> Stage -> Binding).
 FIRST_FAMILY_SET = ("Scope", "Run", "Stage", "Binding")
 IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
-    "Connection", "RequestPreparation", "TransportHandoff")
+    "Connection", "RequestPreparation", "TransportHandoff",
+    "RawResponseExtraction", "HandoffResponseProof")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -372,9 +400,68 @@ class TransportHandoff(c.Value):
             raise ValueError("request bytes required")
 
 
+
+@dataclass(frozen=True, kw_only=True)
+class RawResponseExtraction(c.Value):
+    binding: Binding
+    connection_id: c.IDRef
+    handoff_ref: c.SealRef
+    request_entity_digest: str
+    raw_response_ref: c.BlobRef
+    raw_capture_point: str
+    byte_representation: str
+    status_code: int
+    result_text_ref: c.BlobRef
+    extraction_method: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.connection_id, "ConnectionID")
+        c.expect(self.handoff_ref, "TransportHandoff")
+        c.expect(self.raw_response_ref, "RawResponse")
+        c.expect(self.result_text_ref, "ExtractedResultText")
+        c.hex32(self.request_entity_digest)
+        if self.raw_response_ref.size_bytes < 1:
+            raise ValueError("raw response required")
+        if self.raw_capture_point != "client-response-entity-before-json":
+            raise ValueError("unsupported raw capture point")
+        if self.byte_representation != (
+                "HTTP entity bytes after transfer framing; no content encoding"):
+            raise ValueError("unsupported byte representation")
+        if self.extraction_method != "strict-utf8-json-response-v1":
+            raise ValueError("unsupported extraction method")
+        if not 200 <= self.status_code < 300:
+            raise ValueError("unsupported response status")
+
+
+@dataclass(frozen=True, kw_only=True)
+class HandoffResponseProof(c.Value):
+    binding: Binding
+    connection_id: c.IDRef
+    handoff_ref: c.SealRef
+    raw_response_extraction_ref: c.SealRef
+    request_digest: str
+    response_blob_ref: c.BlobRef
+    handoff_sequence: int
+    response_sequence: int
+    observer_authority_ref: c.SealRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.connection_id, "ConnectionID")
+        c.expect(self.handoff_ref, "TransportHandoff")
+        c.expect(self.raw_response_extraction_ref, "RawResponseExtraction")
+        c.hex32(self.request_digest)
+        c.expect(self.response_blob_ref, "RawResponse")
+        c.expect(self.observer_authority_ref, "ObserverAuthority")
+        if self.response_blob_ref.size_bytes < 1:
+            raise ValueError("raw response required")
+        if self.response_sequence <= self.handoff_sequence:
+            raise ValueError("response must follow handoff")
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
-         TransportHandoff)
+         TransportHandoff, RawResponseExtraction, HandoffResponseProof)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -510,6 +597,26 @@ def encode_transport_handoff(value):
 
 def decode_transport_handoff(encoded):
     return decode_payload("TransportHandoff", encoded)
+
+
+def encode_raw_response_extraction(value):
+    if type(value) is not RawResponseExtraction:
+        raise ValueError("exact RawResponseExtraction required")
+    return encode_payload(value)
+
+
+def decode_raw_response_extraction(encoded):
+    return decode_payload("RawResponseExtraction", encoded)
+
+
+def encode_handoff_response_proof(value):
+    if type(value) is not HandoffResponseProof:
+        raise ValueError("exact HandoffResponseProof required")
+    return encode_payload(value)
+
+
+def decode_handoff_response_proof(encoded):
+    return decode_payload("HandoffResponseProof", encoded)
 
 
 def encode_attempt_id(value):
