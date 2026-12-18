@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 59,
+    "excluded": 61,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -121,6 +121,12 @@
       "module": "w1.lbs.provenance",
       "name": "BindingObservation",
       "reason": "spec 3.4 field set is exact, but Deployment/ObserverAuthority/ConfigurationIdentity/OperatingEnvelope/CaptureMethod/LedgerEvent targets are OPEN-G4/G6"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ByteMapping",
+      "reason": "nested RequestPreparation value for capture/authority OPEN-G4; successor payload only, excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -370,6 +376,12 @@
     },
     {
       "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "RequestPreparation",
+      "reason": "G6 successor payload for section 4.2 step 5; capture method/authority remains OPEN-G4 and this payload is excluded from the G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
       "module": null,
       "name": "RevocationEvent",
       "reason": "successor exact scope OPEN-G3/G5/G6 (spec 6, 10.4); only legacy/HMAC-era classes exist"
@@ -418,9 +430,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "TransportHandoff",
-      "reason": "successor E fields are described in prose (spec 5.1, REV5) without an exact field table; boundary.TransportHandoff is a runtime class, not this record"
+      "reason": "G6 successor payload codec exists, but DispatchAuthorization/AdmissionEvent/LedgerEvent targets are not recursively closed and atomic local acceptance/anchor evidence is runtime OPEN-G3/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
