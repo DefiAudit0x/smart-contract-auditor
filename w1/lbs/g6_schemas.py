@@ -1,10 +1,12 @@
-"""G6 payload codecs: first section 10.4 family set plus Connection.
+"""G6 payload codecs: first set plus Connection, RequestPreparation, TransportHandoff.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
 claim is made here: this module covers the first family set (below) and
-Connection as the second implemented step (connection facts). Remaining
-families stay unresolved/OPEN as listed; G6 remains OPEN and Q6 FAIL.
+Connection (connection facts), RequestPreparation (request/preparation)
+and TransportHandoff (local acceptance/handoff) as the next implemented
+steps. Remaining families stay unresolved/OPEN as listed; G6 remains
+OPEN and Q6 FAIL.
 
 Dependency order of ALL section 10.4 families
 ---------------------------------------------
@@ -167,7 +169,22 @@ A7. Connection retains legacy field order with successor typing:
     Their capture schemas/authority remain OPEN-G4. Per section 2.4,
     ``attempt_handoff_response_proof_ref`` is removed (moved to later
     Submission). ``ollama_port`` is required, without a default. This is
-    a payload only, with no envelope; request/preparation remains OPEN.
+    a payload only, with no envelope.
+A8. RequestPreparation is the successor payload for section 4.2 step 5:
+    it binds receipt/pin, duties through Binding stage obligations, and byte
+    mappings. Prepared prompt/entity content is represented by BlobRefs, not
+    raw bytes. This payload has no envelope; capture method/authority remains
+    OPEN-G4.
+A9. ``TransportHandoff`` uses the successor E field set from section 5.1
+    line 211, with ``request_digest``/``request_bytes`` identifying the exact
+    accepted request per line 209 and runtime boundary bindings, and
+    ``connection_id`` retained for the later HandoffResponseProof binding
+    (line 300). This is a payload only, with no envelope or signature. The
+    codec does not establish atomic inbox acceptance, anchor confirmation, or
+    provider receipt; those remain runtime/OPEN. Raw response/extraction,
+    HandoffResponseProof, Result/RoundTripProof, Submission, and final
+    Attempt remain OPEN. Remaining families remain OPEN, G6 remains OPEN,
+    and Q6 FAIL.
 """
 from dataclasses import dataclass
 import json
@@ -182,7 +199,7 @@ FAMILY_ROWS = (
     (("Run", "Scope", "Qualification", "Admission", "QualificationRecord"),
      "exact payloads; Qualification/Admission not closure-resolved"),
     (("Stage", "Binding", "Attempt", "Submission", "Connection",
-      "HistoryEvent", "Result", "RoundTripProof"),
+      "TransportHandoff", "HistoryEvent", "Result", "RoundTripProof"),
      "OPEN-G6; order Stage+Binding/AttemptID -> ... -> final Attempt"),
     (("ObserverAuthority", "IssuerAuthority", "ObservedIdentity",
       "RevocationEvent", "RevocationLog"), "OPEN-G4/G5/G6"),
@@ -207,7 +224,8 @@ FAMILY_ROWS = (
 
 # First set only, in dependency order (Scope -> Run -> Stage -> Binding).
 FIRST_FAMILY_SET = ("Scope", "Run", "Stage", "Binding")
-IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + ("Connection",)
+IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
+    "Connection", "RequestPreparation", "TransportHandoff")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -271,8 +289,92 @@ class Connection(c.Value):
             raise ValueError("exact loopback connection identities required")
 
 
+@dataclass(frozen=True, kw_only=True)
+class ByteMapping(c.Value):
+    region: c.Region
+    prompt_start: int
+    prompt_end: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.prompt_start >= self.prompt_end:
+            raise ValueError("empty/reversed prompt mapping")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestPreparation(c.Value):
+    binding: Binding
+    source_receipt_ref: c.SealRef
+    pinned_object_id: c.IDRef
+    preparation_identity_ref: c.SealRef
+    prepared_prompt_ref: c.BlobRef
+    prepared_entity_ref: c.BlobRef
+    byte_mappings: tuple[ByteMapping, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.source_receipt_ref, "SourceReceipt")
+        c.expect(self.pinned_object_id, "PinnedObjectID")
+        c.expect(self.preparation_identity_ref, "PreparationIdentity")
+        c.expect(self.prepared_prompt_ref, "PreparedPrompt")
+        c.expect(self.prepared_entity_ref, "PreparedEntity")
+        if not self.byte_mappings:
+            raise ValueError("byte mappings required")
+        if self.prepared_prompt_ref.size_bytes <= 0:
+            raise ValueError("prepared prompt must be nonempty")
+        if self.prepared_entity_ref.size_bytes <= 0:
+            raise ValueError("prepared entity must be nonempty")
+        previous_start = None
+        previous_end = None
+        for mapping in self.byte_mappings:
+            if (previous_start is not None
+                    and mapping.prompt_start < previous_start):
+                raise ValueError("byte mappings must be sorted")
+            if previous_end is not None and mapping.prompt_start < previous_end:
+                raise ValueError("overlapping byte mappings")
+            if mapping.prompt_end > self.prepared_prompt_ref.size_bytes:
+                raise ValueError("byte mapping exceeds prepared prompt")
+            previous_start = mapping.prompt_start
+            previous_end = mapping.prompt_end
+
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
-TYPES = (c.Scope, c.Run, Stage, Binding, Connection)
+TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TransportHandoff(c.Value):
+    identity: c.RunIdentity
+    run_ref: c.SealRef
+    admission_ref: c.SealRef
+    stage_id: str
+    attempt_id: c.IDRef
+    connection_id: c.IDRef
+    dispatch_ref: c.SealRef
+    fence_generation: int
+    serialized_head: c.SealRef
+    transport_boundary_id: str
+    request_digest: str
+    request_bytes: int
+    handoff_at: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.run_ref, "Run")
+        c.expect(self.admission_ref, "AdmissionEvent")
+        c.expect(self.attempt_id, "AttemptID")
+        c.expect(self.connection_id, "ConnectionID")
+        c.expect(self.dispatch_ref, "DispatchAuthorization")
+        c.expect(self.serialized_head, "LedgerEvent")
+        c.hex32(self.request_digest)
+        if self.request_bytes < 1:
+            raise ValueError("request bytes required")
+
+
+# Reuse the closed Stage 3A types for Scope/Run; define successors here.
+TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
+         TransportHandoff)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -388,6 +490,26 @@ def encode_connection(value):
 
 def decode_connection(encoded):
     return decode_payload("Connection", encoded)
+
+
+def encode_request_preparation(value):
+    if type(value) is not RequestPreparation:
+        raise ValueError("exact RequestPreparation required")
+    return encode_payload(value)
+
+
+def decode_request_preparation(encoded):
+    return decode_payload("RequestPreparation", encoded)
+
+
+def encode_transport_handoff(value):
+    if type(value) is not TransportHandoff:
+        raise ValueError("exact TransportHandoff required")
+    return encode_payload(value)
+
+
+def decode_transport_handoff(encoded):
+    return decode_payload("TransportHandoff", encoded)
 
 
 def encode_attempt_id(value):

@@ -67,6 +67,30 @@ def make_binding(stage, n=1):
     return g.Binding(stage=stage, attempt_id=idref("AttemptID", n))
 
 
+def blob(record_type, size, ch="b"):
+    return c.BlobRef(record_type=record_type, issuer_namespace=NS,
+                     digest=ch * 64, size_bytes=size)
+
+
+def make_request_preparation(stage):
+    return g.RequestPreparation(
+        binding=make_binding(stage),
+        source_receipt_ref=seal("SourceReceipt", "a"),
+        pinned_object_id=idref("PinnedObjectID", 1),
+        preparation_identity_ref=seal("PreparationIdentity", "c"),
+        prepared_prompt_ref=blob("PreparedPrompt", 12, "d"),
+        prepared_entity_ref=blob("PreparedEntity", 5, "e"),
+        byte_mappings=(
+            g.ByteMapping(
+                region=c.Region(artifact_id="Fixture.sol", start=0, end=4),
+                prompt_start=0, prompt_end=4),
+            g.ByteMapping(
+                region=c.Region(artifact_id="Fixture.sol", start=4, end=8),
+                prompt_start=6, prompt_end=10),
+        ))
+
+
+
 def make_connection(stage, port):
     return g.Connection(
         binding=make_binding(stage), configured_url=endpoint_urls(port)[0],
@@ -79,6 +103,24 @@ def make_connection(stage, port):
         disabled_routes_proof_ref=seal("RouteIsolationEvidence", "9"),
         proxies_disabled=True, redirects_disabled=True,
         dns_aliases_disabled=True, fallback_disabled=True, ollama_port=port)
+
+
+def make_transport_handoff(stage):
+    return g.TransportHandoff(
+        identity=c.RunIdentity(registration_authority=NS,
+                               run_id=idref("RunID", 1)),
+        run_ref=seal("Run", "1"),
+        admission_ref=seal("AdmissionEvent", "2"),
+        stage_id=stage.stage_id,
+        attempt_id=idref("AttemptID", 1),
+        connection_id=idref("ConnectionID", 1),
+        dispatch_ref=seal("DispatchAuthorization", "3"),
+        fence_generation=0,
+        serialized_head=seal("LedgerEvent", "4"),
+        transport_boundary_id="boundary-1",
+        request_digest="a" * 64,
+        request_bytes=1,
+        handoff_at=0)
 
 
 class G6FirstSetTests(unittest.TestCase):
@@ -98,9 +140,14 @@ class G6FirstSetTests(unittest.TestCase):
     def test_dependency_order_and_first_set_membership(self):
         self.assertEqual(g.FIRST_FAMILY_SET, ("Scope", "Run", "Stage", "Binding"))
         self.assertEqual(g.IMPLEMENTED_FAMILIES,
-                         g.FIRST_FAMILY_SET + ("Connection",))
+                         g.FIRST_FAMILY_SET + ("Connection",
+                                                "RequestPreparation",
+                                                "TransportHandoff"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
+        self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
+        self.assertNotIn("TransportHandoff", g.UNRESOLVED_FAMILIES)
+        self.assertNotIn("ByteMapping", tuple(t.__name__ for t in g.TYPES))
         rows = g.FAMILY_ROWS
         # Full section 10.4 order pinned (rows 1-12 of the spec table).
         self.assertEqual(rows[0][0], ("Record", "Snapshot", "Artifact"))
@@ -136,6 +183,81 @@ class G6FirstSetTests(unittest.TestCase):
                     g.encode_connection(g.decode_connection(encoded)), encoded)
         with self.assertRaises(ValueError):
             g.encode_connection(self.binding)
+
+    def test_transport_handoff_roundtrip(self):
+        value = make_transport_handoff(self.stage)
+        encoded = g.encode_transport_handoff(value)
+        self.assertEqual(g.encode_payload(value), encoded)
+        self.assertEqual(g.decode_transport_handoff(encoded), value)
+        self.assertEqual(g.decode_payload("TransportHandoff", encoded), value)
+        self.assertEqual(
+            g.encode_transport_handoff(g.decode_transport_handoff(encoded)),
+            encoded)
+        self.assertEqual(set(json.loads(encoded)), {
+            "identity", "run_ref", "admission_ref", "stage_id", "attempt_id",
+            "connection_id", "dispatch_ref", "fence_generation",
+            "serialized_head", "transport_boundary_id", "request_digest",
+            "request_bytes", "handoff_at"})
+        with self.assertRaises(ValueError):
+            g.encode_transport_handoff(self.binding)
+
+    def test_transport_handoff_invalid_fields_rejected(self):
+        value = make_transport_handoff(self.stage)
+        cases = [
+            ("run_ref", seal("Scope", "1")),
+            ("admission_ref", seal("Run", "2")),
+            ("dispatch_ref", seal("Run", "3")),
+            ("serialized_head", seal("Run", "4")),
+            ("attempt_id", idref("ConnectionID", 1)),
+            ("attempt_id", seal("AttemptID", "5")),
+            ("connection_id", idref("AttemptID", 1)),
+            ("connection_id", seal("ConnectionID", "6")),
+            ("request_digest", "g" * 64),
+            ("request_digest", "a" * 63),
+            ("request_digest", "A" * 64),
+            ("request_bytes", 0),
+            ("request_bytes", -1),
+            ("fence_generation", -1),
+            ("fence_generation", True),
+            ("handoff_at", True),
+            ("stage_id", ""),
+            ("transport_boundary_id", ""),
+        ]
+        for field, bad in cases:
+            with self.subTest(field=field, bad=bad):
+                with self.assertRaises(ValueError):
+                    replace(value, **{field: bad})
+                parsed = json.loads(g.encode_transport_handoff(value))
+                if field in {"run_ref", "admission_ref", "dispatch_ref",
+                             "serialized_head", "attempt_id", "connection_id"}:
+                    parsed[field] = c.primitive(bad)
+                else:
+                    parsed[field] = bad
+                with self.assertRaises(ValueError):
+                    g.decode_transport_handoff(c.canonical_json(parsed))
+        parsed = json.loads(g.encode_transport_handoff(value))
+        parsed["identity"]["registration_authority"] = (
+            "lbs:" + "b" * 64 + ":registration:test")
+        with self.assertRaises(ValueError):
+            g.decode_transport_handoff(c.canonical_json(parsed))
+
+    def test_transport_handoff_strict_payload_rejected(self):
+        encoded = g.encode_transport_handoff(make_transport_handoff(self.stage))
+        parsed = json.loads(encoded)
+        with self.assertRaises(ValueError):
+            g.decode_transport_handoff(
+                c.canonical_json(dict(parsed, extra_field=1)))
+        for field in parsed:
+            with self.subTest(missing=field):
+                missing = dict(parsed)
+                del missing[field]
+                with self.assertRaises(ValueError):
+                    g.decode_transport_handoff(c.canonical_json(missing))
+        for bad in (encoded + b" ", b"\n" + encoded,
+                    json.dumps(parsed, sort_keys=True).encode("utf-8")):
+            with self.subTest(noncanonical=bad[:24]):
+                with self.assertRaises(ValueError):
+                    g.decode_transport_handoff(bad)
 
     def test_connection_invalid_fields_rejected(self):
         value = make_connection(self.stage, 11434)
@@ -187,6 +309,78 @@ class G6FirstSetTests(unittest.TestCase):
             with self.subTest(noncanonical=bad[:24]):
                 with self.assertRaises(ValueError):
                     g.decode_connection(bad)
+
+
+    def test_request_preparation_roundtrip_and_generic_codec(self):
+        value = make_request_preparation(self.stage)
+        encoded = g.encode_request_preparation(value)
+        self.assertEqual(g.decode_request_preparation(encoded), value)
+        self.assertEqual(g.encode_payload(value), encoded)
+        self.assertEqual(g.decode_payload("RequestPreparation", encoded), value)
+        self.assertEqual(
+            g.encode_request_preparation(g.decode_request_preparation(encoded)),
+            encoded)
+
+    def test_request_preparation_invalid_refs_and_constraints(self):
+        value = make_request_preparation(self.stage)
+        cases = [
+            ("source_receipt_ref", seal("Run", "a")),
+            ("pinned_object_id", idref("RunID", 1)),
+            ("preparation_identity_ref", seal("Run", "a")),
+            ("prepared_prompt_ref", blob("PreparedEntity", 12)),
+            ("prepared_entity_ref", blob("PreparedPrompt", 5)),
+            ("byte_mappings", ()),
+            ("byte_mappings", (
+                g.ByteMapping(
+                    region=c.Region(artifact_id="Fixture.sol", start=0, end=1),
+                    prompt_start=3, prompt_end=7),
+                g.ByteMapping(
+                    region=c.Region(artifact_id="Fixture.sol", start=1, end=2),
+                    prompt_start=2, prompt_end=4))),
+            ("byte_mappings", (
+                g.ByteMapping(
+                    region=c.Region(artifact_id="Fixture.sol", start=0, end=1),
+                    prompt_start=0, prompt_end=5),
+                g.ByteMapping(
+                    region=c.Region(artifact_id="Fixture.sol", start=1, end=2),
+                    prompt_start=4, prompt_end=6))),
+            ("byte_mappings", (
+                g.ByteMapping(
+                    region=c.Region(artifact_id="Fixture.sol", start=0, end=1),
+                    prompt_start=0, prompt_end=13),)),
+            ("prepared_prompt_ref", blob("PreparedPrompt", 0)),
+            ("prepared_entity_ref", blob("PreparedEntity", 0)),
+        ]
+        for field, bad in cases:
+            with self.subTest(field=field, bad=bad):
+                with self.assertRaises(ValueError):
+                    replace(value, **{field: bad})
+        with self.assertRaises(ValueError):
+            g.ByteMapping(
+                region=c.Region(artifact_id="Fixture.sol", start=0, end=1),
+                prompt_start=4, prompt_end=4)
+        with self.assertRaises(ValueError):
+            g.ByteMapping(
+                region=c.Region(artifact_id="Fixture.sol", start=0, end=1),
+                prompt_start=5, prompt_end=4)
+
+    def test_request_preparation_strict_payload_rejected(self):
+        encoded = g.encode_request_preparation(
+            make_request_preparation(self.stage))
+        parsed = json.loads(encoded)
+        extra = dict(parsed, extra_field=1)
+        with self.assertRaises(ValueError):
+            g.decode_request_preparation(c.canonical_json(extra))
+        for field in parsed:
+            with self.subTest(missing=field):
+                missing = dict(parsed)
+                del missing[field]
+                with self.assertRaises(ValueError):
+                    g.decode_request_preparation(c.canonical_json(missing))
+        for bad in (encoded + b" ", b"\n" + encoded):
+            with self.subTest(noncanonical=bad[:24]):
+                with self.assertRaises(ValueError):
+                    g.decode_request_preparation(bad)
 
 
     def test_standalone_attempt_id_codec(self):
