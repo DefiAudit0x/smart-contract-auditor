@@ -123,6 +123,31 @@ def make_transport_handoff(stage):
         handoff_at=0)
 
 
+def make_raw_response_extraction(stage):
+    return g.RawResponseExtraction(
+        binding=make_binding(stage),
+        connection_id=idref("ConnectionID", 1),
+        handoff_ref=seal("TransportHandoff", "2"),
+        request_entity_digest="a" * 64,
+        raw_response_ref=blob("RawResponse", 1, "b"),
+        raw_capture_point="client-response-entity-before-json",
+        byte_representation=(
+            "HTTP entity bytes after transfer framing; no content encoding"),
+        status_code=200,
+        result_text_ref=blob("ExtractedResultText", 0, "c"),
+        extraction_method="strict-utf8-json-response-v1")
+
+
+def make_handoff_response_proof(stage):
+    return g.HandoffResponseProof(
+        binding=make_binding(stage), connection_id=idref("ConnectionID", 1),
+        handoff_ref=seal("TransportHandoff", "2"),
+        raw_response_extraction_ref=seal("RawResponseExtraction", "3"),
+        request_digest="a" * 64, response_blob_ref=blob("RawResponse", 1, "b"),
+        handoff_sequence=1, response_sequence=2,
+        observer_authority_ref=seal("ObserverAuthority", "4"))
+
+
 class G6FirstSetTests(unittest.TestCase):
     def setUp(self):
         self.scope = make_scope()
@@ -142,25 +167,32 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertEqual(g.IMPLEMENTED_FAMILIES,
                          g.FIRST_FAMILY_SET + ("Connection",
                                                 "RequestPreparation",
-                                                "TransportHandoff"))
+                                                "TransportHandoff",
+                                                "RawResponseExtraction",
+                                                "HandoffResponseProof"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("TransportHandoff", g.UNRESOLVED_FAMILIES)
+        self.assertNotIn("RawResponseExtraction", g.UNRESOLVED_FAMILIES)
+        self.assertNotIn("HandoffResponseProof", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("ByteMapping", tuple(t.__name__ for t in g.TYPES))
         rows = g.FAMILY_ROWS
         # Full section 10.4 order pinned (rows 1-12 of the spec table).
         self.assertEqual(rows[0][0], ("Record", "Snapshot", "Artifact"))
         self.assertEqual(rows[1][0][:2], ("Run", "Scope"))
         self.assertEqual(rows[2][0][:2], ("Stage", "Binding"))  # explicit first step, line 289
+        row3 = rows[2][0]
+        self.assertEqual(row3[row3.index("RawResponseExtraction") + 1],
+                         "HandoffResponseProof")
+        self.assertNotIn("HandoffResponseProof", rows[-1][0])
         all_names = [n for names, _ in rows for n in names]
         self.assertEqual(len(all_names), len(set(all_names)))
         for later in ("Attempt", "Submission", "HistoryEvent",
                       "Result", "RoundTripProof", "Qualification",
                       "QualificationRecord", "Admission", "ObserverAuthority",
                       "Deployment", "StageSubset", "Disclosure",
-                      "RegistryEvent", "WorkerLease", "LedgerEvent",
-                      "HandoffResponseProof"):
+                      "RegistryEvent", "WorkerLease", "LedgerEvent"):
             self.assertIn(later, all_names)
             self.assertIn(later, g.UNRESOLVED_FAMILIES)
             self.assertNotIn(later, g.FIRST_FAMILY_SET)
@@ -200,6 +232,123 @@ class G6FirstSetTests(unittest.TestCase):
             "request_bytes", "handoff_at"})
         with self.assertRaises(ValueError):
             g.encode_transport_handoff(self.binding)
+
+    def test_raw_response_extraction_roundtrip_and_generic_codec(self):
+        value = make_raw_response_extraction(self.stage)
+        encoded = g.encode_raw_response_extraction(value)
+        self.assertEqual(g.decode_raw_response_extraction(encoded), value)
+        self.assertEqual(g.encode_payload(value), encoded)
+        self.assertEqual(g.decode_payload("RawResponseExtraction", encoded), value)
+        self.assertEqual(
+            g.encode_raw_response_extraction(
+                g.decode_raw_response_extraction(encoded)), encoded)
+        self.assertEqual(set(json.loads(encoded)), {
+            "binding", "connection_id", "handoff_ref",
+            "request_entity_digest", "raw_response_ref", "raw_capture_point",
+            "byte_representation", "status_code", "result_text_ref",
+            "extraction_method"})
+
+    def test_raw_response_extraction_invalid_fields_rejected(self):
+        value = make_raw_response_extraction(self.stage)
+        cases = [
+            ("connection_id", idref("RunID", 1)),
+            ("connection_id", seal("ConnectionID", "d")),
+            ("handoff_ref", seal("Run", "d")),
+            ("handoff_ref", idref("TransportHandoff", 1)),
+            ("raw_response_ref", blob("PreparedEntity", 1)),
+            ("result_text_ref", blob("RawResponse", 0)),
+            ("request_entity_digest", "g" * 64),
+            ("request_entity_digest", "a" * 63),
+            ("request_entity_digest", "A" * 64),
+            ("raw_response_ref", blob("RawResponse", 0)),
+            ("raw_capture_point", "server-response"),
+            ("byte_representation", "HTTP entity bytes"),
+            ("extraction_method", "json"),
+            ("status_code", 199),
+            ("status_code", 300),
+            ("status_code", True),
+        ]
+        for field, bad in cases:
+            with self.subTest(field=field, bad=bad):
+                with self.assertRaises(ValueError):
+                    replace(value, **{field: bad})
+                parsed = json.loads(g.encode_raw_response_extraction(value))
+                parsed[field] = c.primitive(bad)
+                with self.assertRaises(ValueError):
+                    g.decode_raw_response_extraction(c.canonical_json(parsed))
+
+    def test_raw_response_extraction_strict_payload_rejected(self):
+        encoded = g.encode_raw_response_extraction(
+            make_raw_response_extraction(self.stage))
+        parsed = json.loads(encoded)
+        with self.assertRaises(ValueError):
+            g.decode_raw_response_extraction(
+                c.canonical_json(dict(parsed, extra_field=1)))
+        for field in parsed:
+            with self.subTest(missing=field):
+                missing = dict(parsed)
+                del missing[field]
+                with self.assertRaises(ValueError):
+                    g.decode_raw_response_extraction(c.canonical_json(missing))
+        for bad in (encoded + b" ", b"\n" + encoded,
+                    json.dumps(parsed, sort_keys=True).encode("utf-8")):
+            with self.subTest(noncanonical=bad[:24]):
+                with self.assertRaises(ValueError):
+                    g.decode_raw_response_extraction(bad)
+
+    def test_handoff_response_proof_roundtrip_and_generic_codec(self):
+        value = make_handoff_response_proof(self.stage)
+        encoded = g.encode_handoff_response_proof(value)
+        self.assertEqual(g.decode_handoff_response_proof(encoded), value)
+        self.assertEqual(g.encode_payload(value), encoded)
+        self.assertEqual(g.decode_payload("HandoffResponseProof", encoded), value)
+        self.assertEqual(g.encode_handoff_response_proof(
+            g.decode_handoff_response_proof(encoded)), encoded)
+        with self.assertRaises(ValueError):
+            g.encode_handoff_response_proof(self.binding)
+
+    def test_handoff_response_proof_invalid_fields_rejected(self):
+        value = make_handoff_response_proof(self.stage)
+        cases = [
+            ("connection_id", idref("RunID", 1)),
+            ("handoff_ref", seal("Run", "1")),
+            ("raw_response_extraction_ref", seal("Result", "2")),
+            ("request_digest", "g" * 64),
+            ("response_blob_ref", blob("ExtractedResultText", 1)),
+            ("response_blob_ref", blob("RawResponse", 0)),
+            ("handoff_sequence", -1),
+            ("handoff_sequence", True),
+            ("response_sequence", 1),
+            ("response_sequence", 0),
+            ("response_sequence", True),
+            ("observer_authority_ref", seal("AuthorityGrant", "3")),
+        ]
+        for field, bad in cases:
+            with self.subTest(field=field, bad=bad):
+                with self.assertRaises(ValueError):
+                    replace(value, **{field: bad})
+                parsed = json.loads(g.encode_handoff_response_proof(value))
+                parsed[field] = bad if type(bad) in (int, bool) else c.primitive(bad)
+                crafted = json.dumps(parsed, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")
+                with self.assertRaises(ValueError):
+                    g.decode_handoff_response_proof(crafted)
+
+    def test_handoff_response_proof_strict_payload_rejected(self):
+        encoded = g.encode_handoff_response_proof(
+            make_handoff_response_proof(self.stage))
+        parsed = json.loads(encoded)
+        with self.assertRaises(ValueError):
+            g.decode_handoff_response_proof(c.canonical_json(dict(parsed, extra=1)))
+        for field in parsed:
+            missing = dict(parsed)
+            del missing[field]
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                g.decode_handoff_response_proof(c.canonical_json(missing))
+        for bad in (encoded + b" ", b"\n" + encoded,
+                    json.dumps(parsed, sort_keys=True).encode("utf-8")):
+            with self.subTest(noncanonical=bad[:24]), self.assertRaises(ValueError):
+                g.decode_handoff_response_proof(bad)
 
     def test_transport_handoff_invalid_fields_rejected(self):
         value = make_transport_handoff(self.stage)

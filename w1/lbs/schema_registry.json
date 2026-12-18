@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 61,
+    "excluded": 62,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -220,9 +220,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "HandoffResponseProof",
-      "reason": "named in spec 2.4/10.4 with capture format OPEN-G4/G6; no field set or codec"
+      "reason": "G6 successor payload codec exists, but capture format and producer authentication remain OPEN-G4/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -367,6 +367,12 @@
       "module": "w1.lbs.admission",
       "name": "QualificationRecord",
       "reason": "spec 3.2 field set is exact, but seal targets Deployment/ObserverAuthority/ConfigurationIdentity/OperatingEnvelope/RevocationRules/QualificationEvidence are OPEN-G4/G6 (spec 2.4, 10.4)"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "RawResponseExtraction",
+      "reason": "G6 successor payload codec exists, but capture authority and digest/extraction recomputation remain OPEN-G4/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
