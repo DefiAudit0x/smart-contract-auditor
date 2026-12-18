@@ -1,7 +1,7 @@
 """G4 admission-boundary producer tests (deterministic Stage 3C fixtures).
 
 No live probing; G4 remains OPEN (capture method, trusted clock, and the
-upload/dispatch/preparation/invocation/acceptance/release boundaries).
+dispatch/preparation/invocation/acceptance/release boundaries).
 """
 import unittest
 from dataclasses import replace
