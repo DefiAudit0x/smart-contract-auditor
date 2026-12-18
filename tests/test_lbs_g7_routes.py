@@ -7,6 +7,9 @@ This test:
   4. Provides a with-permit control showing the model IS invoked when permit present.
   5. Fails if any route or model call site exists that is not in the inventory/classification.
 
+Expired permits and wrong-scope/profile upload-gate denial are covered.
+G7 remains OPEN because bypass routes such as agents/llm_client.py remain;
+Q6 is FAIL.
 DO NOT run the full repo suite with this file — it is a focused G7 test.
 """
 import json
@@ -141,8 +144,9 @@ class TestG7NoPermitNegative(unittest.TestCase):
     For each model-bound route, attempting it without a valid permit is denied
     BEFORE any model call. The fake/spy model client must never be invoked,
     and no payload was sent. A control with a valid permit must show the model
-    IS invoked. Also covers an expired/wrong-scope permit if the existing fixtures
-    make that cheap; otherwise stated as out of scope.
+    IS invoked. Expired permits and wrong-scope/profile denial at upload gate
+    issuance are also covered. G7 remains OPEN because bypass routes such as
+    agents/llm_client.py remain; Q6 is FAIL.
     """
 
     def test_no_permit_denied_before_model_call_using_fixture(self):
@@ -188,7 +192,27 @@ class TestG7NoPermitNegative(unittest.TestCase):
             "With-permit control failed — model not invoked with valid permit",
         )
 
-    def test_expired_wrong_scope_permit_out_of_scope(self):
+    def test_wrong_scope_and_profile_denied_at_upload_gate(self):
+        """Wrong scope and profile are refused before an upload permit is issued."""
+        case = de.WiringTests('test_send_without_permit_refused')
+        case.setUp()
+        try:
+            for changes in ({'scope': case.ref('Scope')}, {'profile': 'other'}):
+                with self.subTest(changes=changes):
+                    with self.assertRaisesRegex(ValueError, 'NEW Run'):
+                        case.gate('upload', **changes)
+                    self.assertFalse(case.service.log.events('gate-permit'))
+                    self.assertEqual(case.sent, [])
+
+            case.gate('upload')
+            permits = case.service.log.events('gate-permit')
+            self.assertEqual([b['boundary'] for _, b in permits], ['upload'])
+            self.assertEqual(case.sent, [])
+        finally:
+            case.tearDown()
+            case.doCleanups()
+
+    def test_expired_permit_refused(self):
         """An expired invocation permit is refused before transport sends."""
         case = de.WiringTests('test_send_without_permit_refused')
         case.setUp()
