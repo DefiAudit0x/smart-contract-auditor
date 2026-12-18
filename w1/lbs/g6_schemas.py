@@ -1,9 +1,10 @@
-"""G6 smallest slice: payload codecs for the first section 10.4 family set.
+"""G6 payload codecs: first section 10.4 family set plus Connection.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
-claim is made here: this module covers the first family set only (below);
-every other section 10.4 family remains unresolved/OPEN as listed.
+claim is made here: this module covers the first family set (below) and
+Connection as the second implemented step (connection facts). Remaining
+families stay unresolved/OPEN as listed; G6 remains OPEN and Q6 FAIL.
 
 Dependency order of ALL section 10.4 families
 ---------------------------------------------
@@ -87,8 +88,8 @@ exact-payload families but are NOT closure-resolved roots: their seal
 targets / embedded envelopes include the unresolved ``Deployment`` and
 ``ObserverAuthority`` successors (sections 3.2/3.5; 10.4 line 300), so a
 closed codec for them cannot be built in this slice. They remain
-unresolved below, as do ``HandoffResponseProof`` capture and every later
-row-3+ family (``Attempt``, ``Submission``, ``Connection``,
+unresolved below, as do ``HandoffResponseProof`` capture and remaining
+row-3+ families (``Attempt``, ``Submission``,
 ``HistoryEvent``, ``Result``, ``RoundTripProof`` and rows 4-12).
 
 Exact fields (no defaults anywhere; every field required)
@@ -123,8 +124,8 @@ Encoding is the codebase canonical JSON of section 10.1/10.3 (line 262):
 UTF-8, lexicographically sorted keys, no insignificant whitespace/BOM,
 no duplicate keys, no NaN/Infinity/floats, integers only in U -- exactly
 ``canonical.canonical_json`` / ``canonical.primitive``. Payloads only: this
-slice defines no signed B/E envelope, signature or seal for Stage/Binding
-(Assumption A1). Decoding is strict by ``canonical.decode_value`` exact-key
+slice defines no signed B/E envelope, signature or seal for Stage/Binding/
+Connection (Assumptions A1/A7). Decoding is strict by ``canonical.decode_value`` exact-key
 checks plus the dataclass constraints above, and fails closed on unknown
 type names (including later families), non-bytes input, invalid UTF-8,
 malformed/truncated JSON, duplicate keys, noncanonical bytes (whitespace,
@@ -157,11 +158,22 @@ A5. Stage ``obligations`` must be nonempty (legacy
 A6. Scope/Run types are reused from ``canonical.py`` unchanged; this module
     adds only their strict payload byte codec. Their constraints are the
     existing ones, not new ones.
+A7. Connection retains legacy field order with successor typing:
+    ``connection_id:I[ConnectionID]``; ``listener_ref:S[ListenerEvidence]``,
+    ``process_ref:S[ProcessEvidence]``,
+    ``network_namespace_ref:S[NetworkNamespaceEvidence]``,
+    ``same_host_loopback_only_proof_ref:S[LoopbackEvidence]`` and
+    ``disabled_routes_proof_ref:S[RouteIsolationEvidence]`` are prior refs.
+    Their capture schemas/authority remain OPEN-G4. Per section 2.4,
+    ``attempt_handoff_response_proof_ref`` is removed (moved to later
+    Submission). ``ollama_port`` is required, without a default. This is
+    a payload only, with no envelope; request/preparation remains OPEN.
 """
 from dataclasses import dataclass
 import json
 
 from . import canonical as c
+from .endpoint import destination, endpoint_urls
 
 # Full section 10.4 disposition in dependency (table/construction) order:
 # (family names in that row/step, disposition). See module docstring.
@@ -195,6 +207,7 @@ FAMILY_ROWS = (
 
 # First set only, in dependency order (Scope -> Run -> Stage -> Binding).
 FIRST_FAMILY_SET = ("Scope", "Run", "Stage", "Binding")
+IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + ("Connection",)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -222,14 +235,50 @@ class Binding(c.Value):
         c.expect(self.attempt_id, "AttemptID")
 
 
-# Reuse the closed Stage 3A types for Scope/Run; define Stage/Binding here.
-TYPES = (c.Scope, c.Run, Stage, Binding)
+@dataclass(frozen=True, kw_only=True)
+class Connection(c.Value):
+    binding: Binding
+    configured_url: str
+    requested_destination: str
+    actual_peer: str
+    connection_id: c.IDRef
+    listener_ref: c.SealRef
+    process_ref: c.SealRef
+    network_namespace_ref: c.SealRef
+    same_host_loopback_only_proof_ref: c.SealRef
+    disabled_routes_proof_ref: c.SealRef
+    proxies_disabled: bool
+    redirects_disabled: bool
+    dns_aliases_disabled: bool
+    fallback_disabled: bool
+    ollama_port: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.connection_id, "ConnectionID")
+        c.expect(self.listener_ref, "ListenerEvidence")
+        c.expect(self.process_ref, "ProcessEvidence")
+        c.expect(self.network_namespace_ref, "NetworkNamespaceEvidence")
+        c.expect(self.same_host_loopback_only_proof_ref, "LoopbackEvidence")
+        c.expect(self.disabled_routes_proof_ref, "RouteIsolationEvidence")
+        if any(flag is not True for flag in (
+                self.proxies_disabled, self.redirects_disabled,
+                self.dns_aliases_disabled, self.fallback_disabled)):
+            raise ValueError("all connection route restrictions required")
+        peer = destination(self.ollama_port)
+        if (self.configured_url != endpoint_urls(self.ollama_port)[0]
+                or self.requested_destination != peer or self.actual_peer != peer):
+            raise ValueError("exact loopback connection identities required")
+
+
+# Reuse the closed Stage 3A types for Scope/Run; define successors here.
+TYPES = (c.Scope, c.Run, Stage, Binding, Connection)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
 UNRESOLVED_FAMILIES = tuple(
     name for names, _disposition in FAMILY_ROWS for name in names
-    if name not in FIRST_FAMILY_SET)
+    if name not in IMPLEMENTED_FAMILIES)
 
 
 def _unique(pairs):
@@ -250,14 +299,14 @@ def _reject_float(value):
 
 
 def encode_payload(value):
-    """Canonical payload bytes for one first-set value. Exact type only."""
+    """Canonical payload bytes for one implemented value. Exact type only."""
     if type(value) not in TYPES:
-        raise ValueError("not a first-set G6 payload type")
+        raise ValueError("not an implemented G6 payload type")
     return c.canonical_json(value)
 
 
 def decode_payload(record_type, encoded):
-    """Strict canonical payload decode for one first-set type by name.
+    """Strict canonical payload decode for one implemented type by name.
 
     Fails closed (ValueError) on: unknown/later record_type, non-bytes or
     empty input, invalid UTF-8, malformed/truncated JSON, duplicate keys,
@@ -266,7 +315,7 @@ def decode_payload(record_type, encoded):
     reused/defined dataclasses. No coercion of any kind.
     """
     if type(record_type) is not str or record_type not in TYPES_BY_NAME:
-        raise ValueError("unknown or non-first-set record type")
+        raise ValueError("unknown or unimplemented record type")
     cls = TYPES_BY_NAME[record_type]
     if type(encoded) is not bytes or not encoded:
         raise ValueError("exact nonempty bytes required")
@@ -329,6 +378,17 @@ def encode_binding(value):
 
 def decode_binding(encoded):
     return decode_payload("Binding", encoded)
+
+
+def encode_connection(value):
+    if type(value) is not Connection:
+        raise ValueError("exact Connection required")
+    return encode_payload(value)
+
+
+def decode_connection(encoded):
+    return decode_payload("Connection", encoded)
+
 
 def encode_attempt_id(value):
     """Canonical standalone AttemptID reference for the Stage/Binding step."""

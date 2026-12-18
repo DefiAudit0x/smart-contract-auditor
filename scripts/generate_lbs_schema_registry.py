@@ -148,6 +148,7 @@ EXCLUDED_VALUE_TYPES = {
     "BindingObservation": "spec 3.4 field set is exact, but Deployment/ObserverAuthority/ConfigurationIdentity/OperatingEnvelope/CaptureMethod/LedgerEvent targets are OPEN-G4/G6",
     "Binding": "spec 3.4 field set is exact, but authority_ref/producer targets are OPEN-G4/G6; excluded from G5 closed registry",
     "Stage": "spec 3.4 field set is exact, but authority_ref/producer targets are OPEN-G4/G6; excluded from G5 closed registry",
+    "Connection": "G6 successor payload codec exists, but listener/process/namespace/loopback/route-isolation evidence capture schemas and authority are OPEN-G4 (spec 2.4); excluded from G5 closed registry",
     "SourceReceipt": "spec 4.2 field set is exact, but admission_ref/observation_ref bind AdmissionEvent/BindingObservation, which are not recursively closed (above)",
     "RoleKeyEvent": "spec 9 field set is exact, but its genesis authority-reference exception is tied to root trust provisioning, which remains OPEN-G5; excluded from this slice, no root-custody claim made",
     "ProcessingEvent": "instance-ledger internal record (w1/lbs/recovery.py, instance LEDGER_RECORD_TYPES); not a consolidated-design B/E payload in spec sections 2-9",

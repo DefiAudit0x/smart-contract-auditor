@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 58,
+    "excluded": 59,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -151,6 +151,12 @@
       "module": null,
       "name": "ConfigurationIdentity",
       "reason": "producer fields OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Connection",
+      "reason": "G6 successor payload codec exists, but listener/process/namespace/loopback/route-isolation evidence capture schemas and authority are OPEN-G4 (spec 2.4); excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",

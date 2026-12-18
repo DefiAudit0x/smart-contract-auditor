@@ -1,4 +1,4 @@
-"""G6 first-set payload codec tests. Synthetic fixtures only; no keys."""
+"""G6 implemented payload codec tests. Synthetic fixtures only; no keys."""
 
 import hashlib
 import json
@@ -8,6 +8,7 @@ from dataclasses import replace
 from w1.lbs import canonical as c
 from w1.lbs import evidence as legacy
 from w1.lbs import g6_schemas as g
+from w1.lbs.endpoint import destination, endpoint_urls
 
 ROOT = "a" * 64
 NS = "lbs:" + ROOT + ":registration:test"
@@ -66,6 +67,20 @@ def make_binding(stage, n=1):
     return g.Binding(stage=stage, attempt_id=idref("AttemptID", n))
 
 
+def make_connection(stage, port):
+    return g.Connection(
+        binding=make_binding(stage), configured_url=endpoint_urls(port)[0],
+        requested_destination=destination(port), actual_peer=destination(port),
+        connection_id=idref("ConnectionID", 1),
+        listener_ref=seal("ListenerEvidence", "5"),
+        process_ref=seal("ProcessEvidence", "6"),
+        network_namespace_ref=seal("NetworkNamespaceEvidence", "7"),
+        same_host_loopback_only_proof_ref=seal("LoopbackEvidence", "8"),
+        disabled_routes_proof_ref=seal("RouteIsolationEvidence", "9"),
+        proxies_disabled=True, redirects_disabled=True,
+        dns_aliases_disabled=True, fallback_disabled=True, ollama_port=port)
+
+
 class G6FirstSetTests(unittest.TestCase):
     def setUp(self):
         self.scope = make_scope()
@@ -82,7 +97,10 @@ class G6FirstSetTests(unittest.TestCase):
     # -- dependency order / first-set membership ---------------------------
     def test_dependency_order_and_first_set_membership(self):
         self.assertEqual(g.FIRST_FAMILY_SET, ("Scope", "Run", "Stage", "Binding"))
-        self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.FIRST_FAMILY_SET)
+        self.assertEqual(g.IMPLEMENTED_FAMILIES,
+                         g.FIRST_FAMILY_SET + ("Connection",))
+        self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
+        self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         rows = g.FAMILY_ROWS
         # Full section 10.4 order pinned (rows 1-12 of the spec table).
         self.assertEqual(rows[0][0], ("Record", "Snapshot", "Artifact"))
@@ -90,7 +108,7 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertEqual(rows[2][0][:2], ("Stage", "Binding"))  # explicit first step, line 289
         all_names = [n for names, _ in rows for n in names]
         self.assertEqual(len(all_names), len(set(all_names)))
-        for later in ("Attempt", "Submission", "Connection", "HistoryEvent",
+        for later in ("Attempt", "Submission", "HistoryEvent",
                       "Result", "RoundTripProof", "Qualification",
                       "QualificationRecord", "Admission", "ObserverAuthority",
                       "Deployment", "StageSubset", "Disclosure",
@@ -99,11 +117,76 @@ class G6FirstSetTests(unittest.TestCase):
             self.assertIn(later, all_names)
             self.assertIn(later, g.UNRESOLVED_FAMILIES)
             self.assertNotIn(later, g.FIRST_FAMILY_SET)
-        self.assertTrue(set(g.FIRST_FAMILY_SET).isdisjoint(g.UNRESOLVED_FAMILIES))
+        self.assertTrue(set(g.IMPLEMENTED_FAMILIES).isdisjoint(
+            g.UNRESOLVED_FAMILIES))
 
     def test_scope_run_types_reused_not_redefined(self):
         self.assertIs(g.TYPES[0], c.Scope)
         self.assertIs(g.TYPES[1], c.Run)
+
+    def test_connection_roundtrip(self):
+        for port in (1, 11434, 65535):
+            with self.subTest(port=port):
+                value = make_connection(self.stage, port)
+                encoded = g.encode_connection(value)
+                self.assertEqual(g.encode_payload(value), encoded)
+                self.assertEqual(g.decode_connection(encoded), value)
+                self.assertEqual(g.decode_payload("Connection", encoded), value)
+                self.assertEqual(
+                    g.encode_connection(g.decode_connection(encoded)), encoded)
+        with self.assertRaises(ValueError):
+            g.encode_connection(self.binding)
+
+    def test_connection_invalid_fields_rejected(self):
+        value = make_connection(self.stage, 11434)
+        cases = [
+            ("connection_id", idref("RunID", 1)),
+            ("connection_id", seal("Run", "a")),
+            ("connection_id", "connectionid:1"),
+        ]
+        for field in ("listener_ref", "process_ref", "network_namespace_ref",
+                      "same_host_loopback_only_proof_ref",
+                      "disabled_routes_proof_ref"):
+            cases.extend(((field, seal("Run", "a")), (field, idref("RunID", 1))))
+        for field in ("proxies_disabled", "redirects_disabled",
+                      "dns_aliases_disabled", "fallback_disabled"):
+            cases.extend(((field, False), (field, 1)))
+        cases.extend([
+            ("configured_url", "http://192.0.2.1:11434/api/generate"),
+            ("configured_url", endpoint_urls(11435)[0]),
+            ("configured_url", endpoint_urls(11434)[1]),
+            ("requested_destination", "192.0.2.1:11434"),
+            ("requested_destination", destination(11435)),
+            ("actual_peer", "192.0.2.1:11434"),
+            ("actual_peer", destination(11435)),
+        ])
+        cases.extend(("ollama_port", port) for port in (0, 65536, True, False))
+        for field, bad in cases:
+            with self.subTest(field=field, bad=bad):
+                with self.assertRaises(ValueError):
+                    replace(value, **{field: bad})
+                parsed = json.loads(g.encode_connection(value))
+                parsed[field] = c.primitive(bad)
+                with self.assertRaises(ValueError):
+                    g.decode_connection(c.canonical_json(parsed))
+
+    def test_connection_strict_payload_rejected(self):
+        encoded = g.encode_connection(make_connection(self.stage, 11434))
+        parsed = json.loads(encoded)
+        extra = dict(parsed, attempt_handoff_response_proof_ref="removed")
+        with self.assertRaises(ValueError):
+            g.decode_connection(c.canonical_json(extra))
+        for field in parsed:
+            with self.subTest(missing=field):
+                missing = dict(parsed)
+                del missing[field]
+                with self.assertRaises(ValueError):
+                    g.decode_connection(c.canonical_json(missing))
+        for bad in (encoded + b" ", b"\n" + encoded,
+                    json.dumps(parsed, sort_keys=True).encode("utf-8")):
+            with self.subTest(noncanonical=bad[:24]):
+                with self.assertRaises(ValueError):
+                    g.decode_connection(bad)
 
 
     def test_standalone_attempt_id_codec(self):
@@ -292,7 +375,7 @@ class G6FirstSetTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     g.decode_run(bad)
         for name in ("Admission", "Qualification", "QualificationRecord",
-                     "Connection", "Attempt", "stage", "", None, 7):
+                     "Attempt", "stage", "", None, 7):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
                     g.decode_payload(name, valid)
