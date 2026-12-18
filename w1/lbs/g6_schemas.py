@@ -329,3 +329,26 @@ def encode_binding(value):
 
 def decode_binding(encoded):
     return decode_payload("Binding", encoded)
+
+def encode_attempt_id(value):
+    """Canonical standalone AttemptID reference for the Stage/Binding step."""
+    if type(value) is not c.IDRef:
+        raise ValueError("exact AttemptID reference required")
+    c.expect(value, "AttemptID")
+    return c.canonical_json(value)
+
+
+def decode_attempt_id(encoded):
+    """Decode a canonical standalone AttemptID reference, failing closed."""
+    if type(encoded) is not bytes or not encoded:
+        raise ValueError("exact nonempty bytes required")
+    try:
+        value = c.decode_value(c.IDRef, json.loads(
+            encoded.decode("utf-8", "strict"), object_pairs_hook=_unique,
+            parse_constant=_reject_constant, parse_float=_reject_float))
+        if c.canonical_json(value) != encoded:
+            raise ValueError("noncanonical payload bytes")
+        c.expect(value, "AttemptID")
+        return value
+    except (UnicodeDecodeError, ValueError, TypeError) as exc:
+        raise ValueError("invalid AttemptID reference") from exc

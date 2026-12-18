@@ -10,13 +10,14 @@ ProvenanceStore, ProvenanceProducer.observe (signing + capture derivation),
 and ProvenanceGate.bind (gate recomputation at evaluation time). No parallel
 schema is introduced.
 
-Only the ``qualification`` boundary is produced here. Section 3.4 states
+The ``qualification`` and ``admission`` boundaries are produced here. Section 3.4 states
 stage/attempt are null at qualification/admission/upload and require an
 exact fixed stage and allocated AttemptID at dispatch/preparation/
 invocation (and per-attempt observations at acceptance/release), so
-qualification is the smallest allowed boundary: it needs no AttemptID
-allocation, stage-roster check, or dispatch allocator. The other boundaries
-remain available in the underlying types but are not produced by this slice.
+both need no AttemptID allocation, stage-roster check, or dispatch
+allocator. Upload/dispatch/preparation/invocation/acceptance/release remain
+available in the underlying types but are not produced here; G4 stays OPEN
+(capture method, trusted clock, remaining boundaries unresolved).
 
 Pinned inputs are the exact SealRefs configured at construction -- in a
 deployment these are QualificationRecord.preparation_ref /
@@ -37,6 +38,7 @@ from . import canonical as c
 from . import provenance as p
 
 BOUNDARY = 'qualification'
+ADMISSION_BOUNDARY = 'admission'
 
 # Freshness duration: section 3.4 fixes the edges
 # (observed_at <= trusted now < expires_at, i.e. left-inclusive /
@@ -71,6 +73,8 @@ class QualificationBindingProducer:
     caller, never derived from probe or host/request input.
     """
 
+    boundary = BOUNDARY
+
     def __init__(self, producer, *, pinned_preparation_ref, pinned_endpoint_ref,
                  freshness_limit=FRESHNESS_LIMIT):
         if type(producer) is not p.ProvenanceProducer:
@@ -94,7 +98,7 @@ class QualificationBindingProducer:
               qualification_id, deployment_ref, observer_ref, configuration_ref,
               operating_envelope_ref, capture_evidence_refs, observed_at,
               expires_at, checked_head=None):
-        """Return an unsigned qualification BindingObservation payload.
+        """Return an unsigned BindingObservation payload for this boundary.
 
         Fails closed unless both probes are exactly the pinned durable
         identities. Does not sign or store anything.
@@ -119,7 +123,7 @@ class QualificationBindingProducer:
             run_ref=run_ref, commitment_ref=commitment_ref,
             qualification_id=qualification_id, deployment_ref=deployment_ref,
             observer_ref=observer_ref, stage_id=None, attempt_id=None,
-            boundary=BOUNDARY,
+            boundary=self.boundary,
             preparation_identity_ref=self.pinned_preparation_ref,
             endpoint_identity_ref=self.pinned_endpoint_ref,
             configuration_ref=configuration_ref,
@@ -152,3 +156,13 @@ class QualificationBindingProducer:
         if not fresh(payload.observed_at, payload.expires_at, now, self.freshness_limit):
             raise ValueError('observation freshness policy')
         return self.producer.observe(payload, event=event, now=now, fence=fence)
+
+
+class AdmissionBindingProducer(QualificationBindingProducer):
+    """Admission-boundary producer: same pinned identities/freshness policy.
+
+    Stage/attempt remain null at admission (section 3.4). Boundary is fixed
+    by the class; callers cannot select it.
+    """
+
+    boundary = ADMISSION_BOUNDARY
