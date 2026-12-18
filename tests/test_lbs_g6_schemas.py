@@ -105,6 +105,23 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertIs(g.TYPES[0], c.Scope)
         self.assertIs(g.TYPES[1], c.Run)
 
+
+    def test_standalone_attempt_id_codec(self):
+        attempt_id = idref("AttemptID", 7)
+        encoded = g.encode_attempt_id(attempt_id)
+        self.assertEqual(g.decode_attempt_id(encoded), attempt_id)
+        self.assertEqual(g.encode_attempt_id(g.decode_attempt_id(encoded)), encoded)
+        for bad in (idref("RunID", 7), "not-an-id-ref", None):
+            with self.subTest(bad=type(bad).__name__):
+                with self.assertRaises(ValueError):
+                    g.encode_attempt_id(bad)
+        for bad in (b"", encoded + b" ", encoded[:-1], b"\xff",
+                encoded.replace(b"AttemptID", b"RunID"),
+                b'{"kind":"id","kind":"id"}'):
+            with self.subTest(bad=bad[:24]):
+                with self.assertRaises(ValueError):
+                    g.decode_attempt_id(bad)
+
     # -- roundtrips ---------------------------------------------------------
     def test_roundtrip_all_first_set(self):
         for name, value in self.values.items():

@@ -189,14 +189,28 @@ class TestG7NoPermitNegative(unittest.TestCase):
         )
 
     def test_expired_wrong_scope_permit_out_of_scope(self):
-        """State that expired/wrong-scope permit testing is out of scope per constraints.
+        """An expired invocation permit is refused before transport sends."""
+        case = de.WiringTests('test_send_without_permit_refused')
+        case.setUp()
+        try:
+            case.grant(phase='release')
+            with patch.object(case.wiring.transport, 'send',
+                              side_effect=RuntimeError('captured')) as transport_send:
+                with self.assertRaisesRegex(RuntimeError, 'captured'):
+                    case.first()
 
-        The existing test fixtures primarily test valid and no-permit cases.
-        Expired/wrong-scope permit handling is a separate concern that would
-        require additional fixture work; it is noted as out of scope here.
-        """
-        self.skipTest("Expired/wrong-scope permit: out of scope for this slice; "
-                      "would require additional gate fixture changes")
+            permit = next(
+                r for r, b in case.service.log.events('gate-permit')
+                if b['boundary'] == 'invocation'
+            )
+            request = transport_send.call_args[0][1]
+            case.wiring.clock = lambda: 31  # The fixture's permit expires at 30.
+            with self.assertRaisesRegex(ValueError, 'expired/future'):
+                case.wiring.send(permit, request)
+            self.assertEqual(case.sent, [])
+        finally:
+            case.tearDown()
+            case.doCleanups()
 
 
 class TestG7MechanicalScanCoverage(unittest.TestCase):
@@ -243,6 +257,24 @@ class TestG7MechanicalScanCoverage(unittest.TestCase):
         the scanned scope without a corresponding RouteEntry, this test fails.
         """
         inv = build_inventory()
+
+        # agents/llm_client.py is outside scan scope; G7 remains OPEN.
+        # This pins scanned call-site classification and makes changes fail.
+        expected_model_entries = {
+            ('api.py:ExecutionContext._call()', True),
+            ('api.py:ExecutionContext.stage()', True),
+            ('k13_evidence.py:_authorize_ollama_request()', False),
+            ('wiring.py:LBSInvocation.call()', True),
+            ('wiring.py:LBSInvocation.send()', True),
+        }
+        actual_model_entries = {
+            (entry.route, entry.model_bound) for entry in inv['model_entries']
+        }
+        self.assertEqual(actual_model_entries, expected_model_entries)
+        self.assertEqual(
+            {route for route, model_bound in actual_model_entries if not model_bound},
+            {'k13_evidence.py:_authorize_ollama_request()'},
+        )
 
         # Verify all model entries have correct model_bound flag
         for r in inv['model_entries']:
