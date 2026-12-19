@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 71,
+    "excluded": 76,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -280,6 +280,18 @@
     },
     {
       "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Literal",
+      "reason": "G6 successor payload codec exists, but exact byte capture remains OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Mapping",
+      "reason": "G6 successor payload codec exists, but exact byte mapping remains OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
       "module": null,
       "name": "MigrationAuthority",
       "reason": "OPEN-G5 (spec 10.4); referenced as a seal target only"
@@ -413,6 +425,12 @@
     {
       "disposition": "excluded",
       "module": "w1.lbs.g6_schemas",
+      "name": "RegionEvidence",
+      "reason": "G6 successor payload codec exists, but capture and transformation evidence remain OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
       "name": "RequestPreparation",
       "reason": "G6 successor payload for section 4.2 step 5; capture method/authority remains OPEN-G4 and this payload is excluded from the G5 closed registry"
     },
@@ -421,6 +439,12 @@
       "module": "w1.lbs.g6_schemas",
       "name": "Result",
       "reason": "G6 successor payload codec exists, but capture authority, producer authentication, digest/blob recomputation and extraction recomputation remain OPEN-G4/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ReviewReceipt",
+      "reason": "G6 successor payload codec exists, but independent-review authority remains OPEN-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -487,6 +511,12 @@
       "module": "w1.lbs.g6_schemas",
       "name": "Submission",
       "reason": "G6 successor payload codec exists, but capture method/authority, producer authentication, send evidence validity, digest/blob and prompt/entity recomputation, deployment qualification and provider receipt/completion remain OPEN-G4/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Transformation",
+      "reason": "G6 successor payload codec exists, but transformation proof and authority remain OPEN-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",

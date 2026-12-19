@@ -1,7 +1,8 @@
 """G6 payload codecs: first set plus Connection, RequestPreparation, TransportHandoff,
 RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof, Submission, Attempt,
 HistoryEvent, ObserverAuthority, IssuerAuthority, ObservedIdentity,
-RevocationEvent, RevocationLog.
+RevocationEvent, RevocationLog, Mapping, Literal, Transformation,
+RegionEvidence, ReviewReceipt.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
@@ -10,7 +11,8 @@ Connection (connection facts), RequestPreparation (request/preparation)
 TransportHandoff (local acceptance/handoff), RawResponseExtraction (raw
 response/extraction), HandoffResponseProof (response capture binding), Result,
 RoundTripProof, Submission, final Attempt, HistoryEvent, ObserverAuthority,
-IssuerAuthority, ObservedIdentity, RevocationEvent, and RevocationLog
+IssuerAuthority, ObservedIdentity, RevocationEvent, RevocationLog, Mapping,
+Literal, Transformation, RegionEvidence, and ReviewReceipt
 as the implemented steps. Capture format and producer authentication remain OPEN-G4/G6.
 Remaining families stay unresolved/OPEN as listed; G6 remains OPEN and Q6
 FAIL.
@@ -281,6 +283,19 @@ A17. Legacy ``IssuerAuthority``, ``ObservedIdentity``, ``RevocationEvent`` and
     recomputed. The codecs do not establish authority validity, approval,
     drift truth, revocation effect or current status. Rows 5-12 remain OPEN.
     G6 OPEN Q6 FAIL; no closure claim.
+A18. ``Mapping``, ``Literal``, ``Transformation``, ``RegionEvidence`` and
+    ``ReviewReceipt`` are payload-only successors. Literal bytes are
+    represented by ``BlobRef(record_type="LiteralData")`` sized to the target
+    region; Transformation actor/evidence are ``S[AuthorityGrant]`` /
+    ``S[TransformationEvidence]`` (spec 2.4 line 90, never future
+    RegionEvidence/Attempt seals); RegionEvidence binds prior
+    ``S[Attempt]``/``S[Scope]`` and DeclaredArtifact values, post-Attempt and
+    never fed back; ReviewReceipt subject is ``S[Attempt]``, observed target
+    in {Connection, Deployment, Stage, Result, Attempt}, authority
+    ``S[AuthorityGrant]``, evidence ``S[ReviewEvidence]``. The codecs do not
+    establish exact byte mapping/capture, transformation proof, artifact
+    content, or independent-review authority; those remain OPEN-G6. Rows
+    6-12 remain OPEN. G6 OPEN Q6 FAIL; no closure claim.
 """
 from dataclasses import dataclass
 import json
@@ -326,7 +341,8 @@ IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
     "RawResponseExtraction", "HandoffResponseProof", "Result",
     "RoundTripProof", "Submission", "Attempt", "HistoryEvent",
     "ObserverAuthority", "IssuerAuthority", "ObservedIdentity",
-    "RevocationEvent", "RevocationLog")
+    "RevocationEvent", "RevocationLog", "Mapping", "Literal",
+    "Transformation", "RegionEvidence", "ReviewReceipt")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -878,12 +894,117 @@ class ObserverAuthority(c.Value):
         c.expect(self.approval_ref, "ObserverAuthorization")
 
 
+@dataclass(frozen=True, kw_only=True)
+class Mapping(c.Value):
+    source: c.Region
+    target: c.Region
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.target.end - self.target.start != self.source.end - self.source.start:
+            raise ValueError("mapping regions must have equal length")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Literal(c.Value):
+    target: c.Region
+    data: c.BlobRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.data, "LiteralData")
+        if self.data.size_bytes != self.target.end - self.target.start:
+            raise ValueError("literal data size must match target region")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Transformation(c.Value):
+    operation: str
+    inputs: tuple[str, ...]
+    output: str
+    mappings: tuple[Mapping, ...]
+    literals: tuple[Literal, ...]
+    actor_ref: c.SealRef
+    evidence_ref: c.SealRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.actor_ref, "AuthorityGrant")
+        c.expect(self.evidence_ref, "TransformationEvidence")
+        if not self.inputs or len(set(self.inputs)) != len(self.inputs):
+            raise ValueError("transformation inputs must be nonempty and unique")
+        if not self.mappings and not self.literals:
+            raise ValueError("transformation mappings or literals required")
+        targets = [mapping.target for mapping in self.mappings]
+        targets.extend(literal.target for literal in self.literals)
+        for i, target in enumerate(targets):
+            for other in targets[i + 1:]:
+                if (target.artifact_id == other.artifact_id
+                        and target.start < other.end and other.start < target.end):
+                    raise ValueError("overlapping transformation targets")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RegionEvidence(c.Value):
+    attempt_ref: c.SealRef
+    scope_ref: c.SealRef
+    artifacts: tuple[c.DeclaredArtifact, ...]
+    transformations: tuple[Transformation, ...]
+    final_artifact_id: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.attempt_ref, "Attempt")
+        c.expect(self.scope_ref, "Scope")
+        if not self.artifacts:
+            raise ValueError("region evidence artifacts required")
+        artifact_ids = tuple(artifact.artifact_id for artifact in self.artifacts)
+        if len(set(artifact_ids)) != len(artifact_ids):
+            raise ValueError("duplicate region evidence artifact")
+        if self.final_artifact_id not in artifact_ids:
+            raise ValueError("final artifact must be declared")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewReceipt(c.Value):
+    kind: str
+    subject_ref: c.SealRef
+    observed_ref: c.SealRef
+    authority_ref: c.SealRef
+    evidence_ref: c.SealRef
+    state: str
+    invoked_at: int
+    reviewed_at: int
+    expires_at: int
+    revoked: bool
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.subject_ref, "Attempt")
+        if self.observed_ref.record_type not in (
+                "Connection", "Deployment", "Stage", "Result", "Attempt"):
+            raise ValueError("unsupported reviewed object")
+        c.expect(self.authority_ref, "AuthorityGrant")
+        c.expect(self.evidence_ref, "ReviewEvidence")
+        if self.kind not in (
+                "connection", "deployment", "envelope", "context",
+                "completion", "governance", "independent_acceptance"):
+            raise ValueError("unsupported review method")
+        if self.state not in ("pass", "fail", "unknown"):
+            raise ValueError("unknown review state")
+        if not self.invoked_at <= self.reviewed_at < self.expires_at:
+            raise ValueError("invalid review interval")
+
+
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          TransportHandoff, RawResponseExtraction, HandoffResponseProof,
          Result, RoundTripProof, Submission, Attempt, HistoryEvent,
          ObserverAuthority, IssuerAuthority, ObservedIdentity,
-         RevocationEvent, RevocationLog)
+         RevocationEvent, RevocationLog, Mapping, Literal, Transformation,
+         RegionEvidence, ReviewReceipt)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -1140,6 +1261,55 @@ def encode_revocation_log(value):
 def decode_revocation_log(encoded):
     return decode_payload("RevocationLog", encoded)
 
+
+def encode_mapping(value):
+    if type(value) is not Mapping:
+        raise ValueError("exact Mapping required")
+    return encode_payload(value)
+
+
+def decode_mapping(encoded):
+    return decode_payload("Mapping", encoded)
+
+
+def encode_literal(value):
+    if type(value) is not Literal:
+        raise ValueError("exact Literal required")
+    return encode_payload(value)
+
+
+def decode_literal(encoded):
+    return decode_payload("Literal", encoded)
+
+
+def encode_transformation(value):
+    if type(value) is not Transformation:
+        raise ValueError("exact Transformation required")
+    return encode_payload(value)
+
+
+def decode_transformation(encoded):
+    return decode_payload("Transformation", encoded)
+
+
+def encode_region_evidence(value):
+    if type(value) is not RegionEvidence:
+        raise ValueError("exact RegionEvidence required")
+    return encode_payload(value)
+
+
+def decode_region_evidence(encoded):
+    return decode_payload("RegionEvidence", encoded)
+
+
+def encode_review_receipt(value):
+    if type(value) is not ReviewReceipt:
+        raise ValueError("exact ReviewReceipt required")
+    return encode_payload(value)
+
+
+def decode_review_receipt(encoded):
+    return decode_payload("ReviewReceipt", encoded)
 
 def encode_attempt_id(value):
     """Canonical standalone AttemptID reference for the Stage/Binding step."""
