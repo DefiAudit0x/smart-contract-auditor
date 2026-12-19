@@ -331,8 +331,14 @@ A21. ``Disclosure``, ``ConsentEvent``, ``ConsentLedger``, ``ReleasedRecord``
     separately; the codec does not evaluate either grant. It does not establish
     authority, authentication, ledger ordering/chain validity, current recheck,
     revocation or delivery. Model-analyzed subset remains UNKNOWN and
-    downstream preservation remains None; neither is a field. Rows 9-12
+    downstream preservation remains None; neither is a field. Rows 10-12
     remain OPEN; G6 remains OPEN and Q6 FAIL.
+A22. ``RegistryEvent`` and ``LBSRegistry`` are payload-only successor values
+    containing typed references, never inline legacy events. They carry
+    acceptance history last and never Registration. A withdrawal targets a
+    prior entry by reference, which is not resolved here. Authority, trusted
+    roots, chain ordering, anchoring and acceptance computation remain
+    OPEN-G6; rows 10-12 remain OPEN. G6 remains OPEN and Q6 FAIL.
 """
 from dataclasses import dataclass
 import json
@@ -359,7 +365,8 @@ FAMILY_ROWS = (
     (("StageSubset", "SubmittedSubset"), "OPEN-G6; post-Attempt"),
     (("Disclosure", "ConsentEvent", "ConsentLedger", "ReleasedRecord",
       "DeliveryPayload"), "successor payload codecs; authority/recheck/delivery OPEN-G7"),
-    (("RegistryEvent", "LBSRegistry"), "OPEN-G6; acceptance history last"),
+    (("RegistryEvent", "LBSRegistry"),
+     "successor payload codecs; acceptance history last; computation OPEN-G6"),
     (("CurrentState", "LBSObserver"), "runtime helpers; no durable codec"),
     (("StoreEnvelope", "Journal", "Anchor", "VerifierEnvelope",
       "RegistryEnvelope", "ExportView"), "historical; OPEN-G3/G5/G6-G7"),
@@ -385,6 +392,7 @@ IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
 IMPLEMENTED_FAMILIES += (
     "Disclosure", "ConsentEvent", "ConsentLedger", "ReleasedRecord",
     "DeliveryPayload")
+IMPLEMENTED_FAMILIES += ("RegistryEvent", "LBSRegistry")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1135,6 +1143,91 @@ class DeliveryPayload(c.Value):
             raise ValueError("revocation status must be effective")
 
 
+@dataclass(frozen=True, kw_only=True)
+class RegistryEvent(c.Value):
+    registry_id: str
+    acceptance_list_id: str
+    sequence: int
+    previous_ref: c.SealRef | None
+    kind: str
+    verification_ref: c.SealRef
+    target_ref: c.SealRef | None
+    authority_ref: c.SealRef
+    reason_ref: c.SealRef
+    occurred_at: int
+    revocation_status: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        if (not self.registry_id.startswith("lbs:")
+                or len(self.registry_id) <= len("lbs:")
+                or not self.acceptance_list_id.startswith("lbs:")
+                or len(self.acceptance_list_id) <= len("lbs:")):
+            raise ValueError("separate LBS identities required")
+        if self.sequence < 0 or self.occurred_at < 0:
+            raise ValueError("negative registry event integer")
+        if self.kind not in ("evaluation", "withdrawal"):
+            raise ValueError("unknown registry event")
+        if ((self.sequence == 0) != (self.previous_ref is None)):
+            raise ValueError("sequence and previous reference disagree")
+        if self.previous_ref is not None:
+            c.expect(self.previous_ref, "RegistryEvent")
+        c.expect(self.verification_ref, "Verification")
+        if (self.kind == "withdrawal") != (self.target_ref is not None):
+            raise ValueError("withdrawal must retain its original entry")
+        if self.target_ref is not None:
+            c.expect(self.target_ref, "RegistryEvent")
+        c.expect(self.authority_ref, "AuthorityGrant")
+        c.expect(self.reason_ref, "Reason")
+        if self.revocation_status not in ("effective", "revoked", "expired"):
+            raise ValueError("unknown revocation state")
+        if (self.kind == "evaluation"
+                and self.revocation_status != "effective"):
+            raise ValueError("evaluation must be effective")
+        if (self.kind == "withdrawal"
+                and self.revocation_status not in ("revoked", "expired")):
+            raise ValueError("withdrawal requires revocation or expiry")
+
+
+@dataclass(frozen=True, kw_only=True)
+class LBSRegistry(c.Value):
+    registry_version: str
+    acceptance_list_version: str
+    registry_id: str
+    acceptance_list_id: str
+    authority_ref: c.SealRef
+    trusted_verification_refs: tuple[c.SealRef, ...]
+    event_refs: tuple[c.SealRef, ...]
+    head_ref: c.SealRef | None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if (self.registry_version != "lbs-registry-v1"
+                or self.acceptance_list_version != "lbs-acceptance-list-v1"
+                or not self.registry_id.startswith("lbs:")
+                or len(self.registry_id) <= len("lbs:")
+                or not self.acceptance_list_id.startswith("lbs:")
+                or len(self.acceptance_list_id) <= len("lbs:")):
+            raise ValueError("unknown or foreign registry namespace/version")
+        c.expect(self.authority_ref, "AuthorityGrant")
+        for ref in self.trusted_verification_refs:
+            c.expect(ref, "Verification")
+        if len({ref.digest for ref in self.trusted_verification_refs}) != len(
+                self.trusted_verification_refs):
+            raise ValueError("duplicate trusted verification reference")
+        for ref in self.event_refs:
+            c.expect(ref, "RegistryEvent")
+        if len({ref.digest for ref in self.event_refs}) != len(self.event_refs):
+            raise ValueError("duplicate registry event reference")
+        if self.event_refs and not self.trusted_verification_refs:
+            raise ValueError("events require trusted verification references")
+        if ((not self.event_refs and self.head_ref is not None)
+                or (self.event_refs and self.head_ref != self.event_refs[-1])):
+            raise ValueError("registry head must match its event references")
+        if self.head_ref is not None:
+            c.expect(self.head_ref, "RegistryEvent")
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          StageSubset, SubmittedSubset)
@@ -1586,7 +1679,8 @@ TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          RegionEvidence, ReviewReceipt, Observation, Verification,
          StageDecision, IntegrityDecision, Gate, RunDecision,
          ClaimReferences, StageSubset, SubmittedSubset, Disclosure,
-         ConsentEvent, ConsentLedger, ReleasedRecord, DeliveryPayload)
+         ConsentEvent, ConsentLedger, ReleasedRecord, DeliveryPayload,
+         RegistryEvent, LBSRegistry)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -2032,6 +2126,26 @@ def encode_delivery_payload(value):
 
 def decode_delivery_payload(encoded):
     return decode_payload("DeliveryPayload", encoded)
+
+
+def encode_registry_event(value):
+    if type(value) is not RegistryEvent:
+        raise TypeError("exact RegistryEvent required")
+    return encode_payload(value)
+
+
+def decode_registry_event(encoded):
+    return decode_payload("RegistryEvent", encoded)
+
+
+def encode_lbs_registry(value):
+    if type(value) is not LBSRegistry:
+        raise TypeError("exact LBSRegistry required")
+    return encode_payload(value)
+
+
+def decode_lbs_registry(encoded):
+    return decode_payload("LBSRegistry", encoded)
 
 
 def encode_attempt_id(value):

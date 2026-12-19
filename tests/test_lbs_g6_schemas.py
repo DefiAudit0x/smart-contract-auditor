@@ -485,6 +485,34 @@ def make_delivery_payload():
         report_ref=blob("Report", 10, "3"), revocation_status="EFFECTIVE")
 
 
+def make_registry_event(sequence=0, kind="evaluation", status="effective",
+                        previous=None, target=None):
+    return g.RegistryEvent(
+        registry_id="lbs:registry:fixture",
+        acceptance_list_id="lbs:acceptance:fixture",
+        sequence=sequence,
+        previous_ref=previous,
+        kind=kind,
+        verification_ref=seal("Verification", "1"),
+        target_ref=target,
+        authority_ref=seal("AuthorityGrant", "2"),
+        reason_ref=seal("Reason", "3"),
+        occurred_at=10 + sequence,
+        revocation_status=status)
+
+
+def make_lbs_registry(event_refs=(), trusted_refs=()):
+    return g.LBSRegistry(
+        registry_version="lbs-registry-v1",
+        acceptance_list_version="lbs-acceptance-list-v1",
+        registry_id="lbs:registry:fixture",
+        acceptance_list_id="lbs:acceptance:fixture",
+        authority_ref=seal("AuthorityGrant", "2"),
+        trusted_verification_refs=trusted_refs,
+        event_refs=event_refs,
+        head_ref=event_refs[-1] if event_refs else None)
+
+
 def make_verification():
     return g.Verification(
         evaluator_version="lbs-verifier-v1",
@@ -559,7 +587,8 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "StageSubset", "SubmittedSubset",
                                                 "Disclosure", "ConsentEvent",
                                                 "ConsentLedger", "ReleasedRecord",
-                                                "DeliveryPayload"))
+                                                "DeliveryPayload",
+                                                "RegistryEvent", "LBSRegistry"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -588,7 +617,7 @@ class G6FirstSetTests(unittest.TestCase):
         for later in ("Qualification",
                       "QualificationRecord", "Admission",
                       "Deployment",
-                      "RegistryEvent", "WorkerLease", "LedgerEvent"):
+                      "WorkerLease", "LedgerEvent"):
             self.assertIn(later, all_names)
             self.assertIn(later, g.UNRESOLVED_FAMILIES)
             self.assertNotIn(later, g.FIRST_FAMILY_SET)
@@ -1806,6 +1835,80 @@ class G6FirstSetTests(unittest.TestCase):
                         json.dumps(parsed, sort_keys=True).encode("utf-8")):
                 with self.assertRaises(ValueError):
                     decoder(bad)
+
+    def test_row9_roundtrip_generic_and_membership(self):
+        event = make_registry_event()
+        registry = make_lbs_registry(
+            (seal("RegistryEvent", "4"),),
+            (seal("Verification", "5"),))
+        for value, encoder, decoder in (
+                (event, g.encode_registry_event, g.decode_registry_event),
+                (registry, g.encode_lbs_registry, g.decode_lbs_registry)):
+            with self.subTest(type=type(value).__name__):
+                encoded = g.encode_payload(value)
+                name = type(value).__name__
+                self.assertEqual(encoder(value), encoded)
+                self.assertEqual(decoder(encoded), value)
+                self.assertEqual(g.decode_payload(name, encoded), value)
+                self.assertIn(name, g.IMPLEMENTED_FAMILIES)
+                self.assertNotIn(name, g.UNRESOLVED_FAMILIES)
+
+    def test_row9_rejects_invalid_fields(self):
+        event = make_registry_event()
+        with self.assertRaises(ValueError):
+            replace(event, registry_id="foreign:registry")
+        with self.assertRaises(ValueError):
+            replace(event, sequence=1, previous_ref=None)
+        with self.assertRaises(ValueError):
+            replace(event, sequence=0, previous_ref=seal("RegistryEvent", "4"))
+        with self.assertRaises(ValueError):
+            replace(event, target_ref=seal("RegistryEvent", "4"))
+        with self.assertRaises(ValueError):
+            replace(event, revocation_status="revoked")
+        with self.assertRaises(ValueError):
+            replace(event, kind="withdrawal", target_ref=None)
+        with self.assertRaises(ValueError):
+            replace(event, kind="withdrawal",
+                    target_ref=seal("RegistryEvent", "4"),
+                    revocation_status="effective")
+        with self.assertRaises(ValueError):
+            replace(event, verification_ref=seal("Reason", "4"))
+        with self.assertRaises(ValueError):
+            replace(event, authority_ref=seal("Verification", "4"))
+
+        registry = make_lbs_registry()
+        with self.assertRaises(ValueError):
+            replace(registry, registry_version="wrong")
+        refs = (seal("RegistryEvent", "4"), seal("RegistryEvent", "5"))
+        with self.assertRaises(ValueError):
+            replace(make_lbs_registry(refs, (seal("Verification", "6"),)),
+                    head_ref=refs[0])
+        duplicate = seal("RegistryEvent", "4")
+        with self.assertRaises(ValueError):
+            make_lbs_registry((duplicate, duplicate),
+                              (seal("Verification", "6"),))
+        with self.assertRaises(ValueError):
+            make_lbs_registry((seal("RegistryEvent", "4"),), ())
+
+    def test_row9_strict_payloads(self):
+        for value, decoder in (
+                (make_registry_event(), g.decode_registry_event),
+                (make_lbs_registry(), g.decode_lbs_registry)):
+            encoded = g.encode_payload(value)
+            parsed = json.loads(encoded)
+            with self.assertRaises(ValueError):
+                decoder(c.canonical_json(dict(parsed, extra_field=1)))
+            missing = dict(parsed)
+            del missing[next(iter(parsed))]
+            with self.assertRaises(ValueError):
+                decoder(c.canonical_json(missing))
+            for bad in (encoded + b" ", b"\n" + encoded,
+                        json.dumps(parsed, sort_keys=True).encode("utf-8")):
+                with self.assertRaises(ValueError):
+                    decoder(bad)
+        with self.assertRaises(ValueError):
+            g.decode_registry_event(
+                g.encode_payload(make_registry_event())[:-1] + b',"sequence":true}')
 
     def test_row6_strict_payloads(self):
         for value, decoder in (
