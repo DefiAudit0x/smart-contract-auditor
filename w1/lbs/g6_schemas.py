@@ -28,12 +28,13 @@ the existing code at the base commit. In table/construction order:
  1. ``Record``, ``Snapshot``, ``Artifact`` -- legacy historical only;
     no operational successor decoding authorised (10.4 line 287).
     Post-Admission SourceObject/Artifact codec remains OPEN-G1/G6.
+    Historical-only disposition is implemented below (A26).
  2. ``Run``, ``Scope``, ``Qualification``, ``Admission``,
-    ``QualificationRecord`` -- exact new payloads in sections 2.2/3.2/3.5,
-    future codecs unbuilt per 10.4 line 288 (Stage 3A/3B codecs for the
-    ``Run``/``Scope`` payloads in ``w1/lbs/canonical.py`` and for the
-    ``Qualification``/``QualificationRecord``/``Admission`` payloads in
-    ``w1/lbs/admission.py`` exist at base, but see first-set note below).
+    ``QualificationRecord`` -- exact new payloads in sections 2.2/3.2/3.5
+    (10.4 line 288). ``Run``/``Scope`` reuse ``w1/lbs/canonical.py``;
+    ``Qualification``/``QualificationRecord`` reuse the exact section 3.2
+    types in ``w1/lbs/admission.py``; ``Admission`` is the payload-only
+    successor below (A26).
  3. ``Stage``, ``Binding``, ``Attempt``, ``Submission``, ``Connection``,
     ``HistoryEvent``, ``Result``, ``RoundTripProof`` -- successor
     final-evidence field sets/codecs OPEN-G6 (10.4 line 289). Required
@@ -109,13 +110,13 @@ family.
 * ``Binding`` (legacy ``w1/lbs/evidence.py`` lines 151-153) carries exactly
   that ``Stage`` plus the allocated AttemptID of the same line-289 step.
 
-``Qualification``, ``QualificationRecord`` and ``Admission`` (row 2) are
-exact-payload families but are NOT closure-resolved roots: their seal
-targets / embedded envelopes include the unresolved ``Deployment`` and
-``ObserverAuthority`` successors (sections 3.2/3.5; 10.4 line 300), so a
-closed codec for them cannot be built in this slice. They remain unresolved below; HandoffResponseProof capture format and producer
-authentication remain OPEN, as do remaining row-4+ families
-(rows 4-12).
+``Qualification``, ``QualificationRecord`` and ``Admission`` (row 2) were
+not closure-resolved roots in the first slice: their seal targets /
+embedded envelopes included the then-unresolved ``Deployment`` and
+``ObserverAuthority`` successors (sections 3.2/3.5; 10.4 line 300). Those
+successors now exist (rows 4 and 12), so the three payload codecs are
+implemented below (A26). HandoffResponseProof capture format and producer
+authentication remain OPEN.
 
 Exact fields (no defaults anywhere; every field required)
 -----------------------------------------------------------
@@ -368,19 +369,37 @@ A25. Row-12 authority families are payload-only successor values carrying
     payload class or codec. ``RoleKeyEvent`` carries the exact section 9
     payload shape; genesis prior reference is None and root verification
     remains OPEN-G5. G6 remains OPEN and Q6 FAIL.
+A26. ``Record``, ``Snapshot`` and ``Artifact`` deliberately have no
+    successor payload codec: ``encode_payload`` and ``decode_payload``
+    fail closed for all three names, legacy bytes keep their historical
+    meaning and are never decoded as successor types, and a
+    source-bearing Snapshot is never embedded into a pre-Admission Run.
+    Post-Admission SourceObject/Artifact codec, byte storage and pin
+    evidence remain OPEN-G1/G6. ``Qualification`` and
+    ``QualificationRecord`` reuse the exact section 3.2 types from
+    ``w1/lbs/admission.py`` unchanged (A6 precedent). ``Admission``
+    carries typed SealRefs to the section 3.5 embedded records instead
+    of their complete SignedRecord envelopes, following every prior G6
+    slice and A24 (section 10.1 envelope design-only). These codecs mint
+    no qualification, admission, consent or authority; authorized
+    producers, root custody, signing, envelope and revocation effect
+    remain OPEN-G2-G6. ``UNRESOLVED_FAMILIES`` is now empty, which does
+    not close G6. G6 remains OPEN and Q6 FAIL.
 """
 from dataclasses import dataclass
 import json
 
 from . import canonical as c
+from .admission import Qualification, QualificationRecord
 from .endpoint import destination, endpoint_urls
 
 # Full section 10.4 disposition in dependency (table/construction) order:
 # (family names in that row/step, disposition). See module docstring.
 FAMILY_ROWS = (
-    (("Record", "Snapshot", "Artifact"), "historical-only"),
+    (("Record", "Snapshot", "Artifact"),
+     "historical-only; no successor codec; source-object OPEN-G1/G6"),
     (("Run", "Scope", "Qualification", "Admission", "QualificationRecord"),
-     "exact payloads; Qualification/Admission not closure-resolved"),
+     "exact payloads; successor payload codecs; authority OPEN-G2-G6"),
     (("Stage", "Binding", "Attempt", "Submission", "Connection",
       "TransportHandoff", "RawResponseExtraction", "HandoffResponseProof",
       "HistoryEvent", "Result", "RoundTripProof"),
@@ -432,12 +451,16 @@ IMPLEMENTED_FAMILIES += (
     "MigrationAuthority", "CompatibilityPolicy", "ObserverAuthorization",
     "TrustRules", "ValidityRules", "RevocationRules",
     "QualificationEvidence", "RoleKeyEvent", "Deployment")
+IMPLEMENTED_FAMILIES += ("Qualification", "Admission", "QualificationRecord")
 
 # Row 12: LedgerEvent is a reference union, never a payload record.
 LEDGER_EVENT_UNION = ("LedgerEvent",)
 
 # Row 10 disposition: runtime helpers, deliberately no durable payload codec.
 RUNTIME_HELPER_FAMILIES = ("CurrentState", "LBSObserver")
+
+# Row 1 disposition: historical only; deliberately no successor codec.
+HISTORICAL_RECORD_FAMILIES = ("Record", "Snapshot", "Artifact")
 
 # Row 11 disposition: historical codecs only; deliberately no successor codec.
 HISTORICAL_ENVELOPE_FAMILIES = (
@@ -1278,6 +1301,37 @@ class LBSRegistry(c.Value):
             c.expect(self.head_ref, "RegistryEvent")
 
 
+@dataclass(frozen=True, kw_only=True)
+class Admission(c.Value):
+    evaluator_version: str
+    approval_ref: c.IDRef
+    run_ref: c.SealRef
+    qualification_ref: c.SealRef
+    observer_ref: c.SealRef
+    deployment_ref: c.SealRef
+    scope_ref: c.SealRef
+    qualification_record_ref: c.SealRef
+    qualification_decision_ref: c.SealRef
+    registration_ref: c.SealRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.evaluator_version != "lbs-consolidated-evaluator-design-v1":
+            raise ValueError("evaluator version")
+        c.expect(self.approval_ref, "AdmissionEventID")
+        for ref, target in (
+                (self.run_ref, "Run"),
+                (self.qualification_ref, "Qualification"),
+                (self.observer_ref, "ObserverAuthority"),
+                (self.deployment_ref, "Deployment"),
+                (self.scope_ref, "Scope"),
+                (self.qualification_record_ref, "QualificationRecord"),
+                (self.qualification_decision_ref,
+                 "QualificationDecisionEvent"),
+                (self.registration_ref, "Registration")):
+            c.expect(ref, target)
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          StageSubset, SubmittedSubset)
@@ -2062,7 +2116,8 @@ TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          ProviderStopRequestEvent, EmergencyAuthority, ConsentAuthority,
          AuthorityGrant, MigrationAuthority, CompatibilityPolicy,
          ObserverAuthorization, TrustRules, ValidityRules, RevocationRules,
-         QualificationEvidence, RoleKeyEvent, Deployment)
+         QualificationEvidence, RoleKeyEvent, Deployment, Qualification,
+         Admission, QualificationRecord)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -2071,6 +2126,7 @@ UNRESOLVED_FAMILIES = tuple(
     if name not in IMPLEMENTED_FAMILIES
     and name not in RUNTIME_HELPER_FAMILIES
     and name not in HISTORICAL_ENVELOPE_FAMILIES
+    and name not in HISTORICAL_RECORD_FAMILIES
     and name not in LEDGER_EVENT_UNION)
 
 
@@ -2681,6 +2737,36 @@ def encode_deployment(value):
 
 def decode_deployment(encoded):
     return decode_payload("Deployment", encoded)
+
+
+def encode_qualification(value):
+    if type(value) is not Qualification:
+        raise TypeError("exact Qualification required")
+    return encode_payload(value)
+
+
+def decode_qualification(encoded):
+    return decode_payload("Qualification", encoded)
+
+
+def encode_admission(value):
+    if type(value) is not Admission:
+        raise TypeError("exact Admission required")
+    return encode_payload(value)
+
+
+def decode_admission(encoded):
+    return decode_payload("Admission", encoded)
+
+
+def encode_qualification_record(value):
+    if type(value) is not QualificationRecord:
+        raise TypeError("exact QualificationRecord required")
+    return encode_payload(value)
+
+
+def decode_qualification_record(encoded):
+    return decode_payload("QualificationRecord", encoded)
 
 
 def encode_attempt_id(value):
