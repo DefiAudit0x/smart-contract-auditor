@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 65,
+    "excluded": 66,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -85,6 +85,12 @@
       "module": "w1.lbs.admission",
       "name": "AdmissionEvent",
       "reason": "spec 3.5 field set is exact, but it binds ConsentDecision/BindingObservation whose authority/producer schemas are OPEN-G2/G4/G6"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Attempt",
+      "reason": "G6 successor payload codec exists, but submission/history binding, history chain, prior-attempt retention, capture/producer authority and provider receipt/completion remain OPEN-G4/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
