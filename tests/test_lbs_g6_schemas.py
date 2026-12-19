@@ -1935,7 +1935,7 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertTrue(set(names).isdisjoint(
             tuple(value.__name__ for value in g.TYPES)))
         self.assertTrue(set(names).isdisjoint(g.UNRESOLVED_FAMILIES))
-        for later in ("WorkerLease", "LedgerEvent", "Anchor"):
+        for later in ("WorkerLease", "LedgerEvent", "Deployment"):
             self.assertIn(later, g.UNRESOLVED_FAMILIES)
 
     def test_row10_runtime_helpers_have_no_payload_codec(self):
@@ -1949,6 +1949,31 @@ class G6FirstSetTests(unittest.TestCase):
             with self.subTest(value=type(runtime_value).__name__):
                 with self.assertRaises(ValueError):
                     g.encode_payload(runtime_value)
+
+    def test_row11_historical_envelope_disposition(self):
+        names = g.FAMILY_ROWS[10][0]
+        self.assertEqual(names, ("StoreEnvelope", "Journal", "Anchor",
+                                 "VerifierEnvelope", "RegistryEnvelope",
+                                 "ExportView"))
+        self.assertEqual(g.HISTORICAL_ENVELOPE_FAMILIES, names)
+        self.assertTrue(set(names).isdisjoint(g.IMPLEMENTED_FAMILIES))
+        self.assertTrue(set(names).isdisjoint(
+            tuple(value.__name__ for value in g.TYPES)))
+        self.assertTrue(set(names).isdisjoint(g.UNRESOLVED_FAMILIES))
+        self.assertTrue(set(names).isdisjoint(g.RUNTIME_HELPER_FAMILIES))
+        for later in ("WorkerLease", "LedgerEvent", "Deployment"):
+            self.assertIn(later, g.UNRESOLVED_FAMILIES)
+
+    def test_row11_historical_envelopes_have_no_successor_codec(self):
+        for name in g.HISTORICAL_ENVELOPE_FAMILIES:
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(g, name))
+                with self.assertRaises(ValueError):
+                    g.decode_payload(name, b"{}")
+        for value in (object(), {}):
+            with self.subTest(value=type(value).__name__):
+                with self.assertRaises(ValueError):
+                    g.encode_payload(value)
 
 if __name__ == "__main__":
     unittest.main()
