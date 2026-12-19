@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 68,
+    "excluded": 71,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -256,6 +256,12 @@
     },
     {
       "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "IssuerAuthority",
+      "reason": "G6 successor payload codec exists, but approval and authority validity remain OPEN-G4/G5/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
       "module": null,
       "name": "LeaseRevocationEvent",
       "reason": "spec 5.2 payload exact, but prior_lease_ref targets OPEN WorkerLease; no Value codec exists at base"
@@ -295,6 +301,12 @@
       "module": null,
       "name": "NetworkNamespaceEvidence",
       "reason": "capture schema OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ObservedIdentity",
+      "reason": "G6 successor payload codec exists, but it is a runtime-view snapshot and provenance remains OPEN-G4/G5/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -412,9 +424,15 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "RevocationEvent",
-      "reason": "successor exact scope OPEN-G3/G5/G6 (spec 6, 10.4); only legacy/HMAC-era classes exist"
+      "reason": "G6 successor payload codec exists, but signed revocation and producer authentication remain OPEN-G4/G5/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "RevocationLog",
+      "reason": "G6 successor payload codec exists, but seal-chain recomputation and current status remain OPEN-G4/G5/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",

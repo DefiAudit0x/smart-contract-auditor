@@ -1,6 +1,7 @@
 """G6 payload codecs: first set plus Connection, RequestPreparation, TransportHandoff,
 RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof, Submission, Attempt,
-HistoryEvent, ObserverAuthority.
+HistoryEvent, ObserverAuthority, IssuerAuthority, ObservedIdentity,
+RevocationEvent, RevocationLog.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
@@ -8,9 +9,9 @@ claim is made here: this module covers the first family set (below) and
 Connection (connection facts), RequestPreparation (request/preparation)
 TransportHandoff (local acceptance/handoff), RawResponseExtraction (raw
 response/extraction), HandoffResponseProof (response capture binding), Result,
-RoundTripProof, Submission, final Attempt, HistoryEvent, and ObserverAuthority
-as the implemented
-steps. Capture format and producer authentication remain OPEN-G4/G6.
+RoundTripProof, Submission, final Attempt, HistoryEvent, ObserverAuthority,
+IssuerAuthority, ObservedIdentity, RevocationEvent, and RevocationLog
+as the implemented steps. Capture format and producer authentication remain OPEN-G4/G6.
 Remaining families stay unresolved/OPEN as listed; G6 remains OPEN and Q6
 FAIL.
 
@@ -39,7 +40,7 @@ the existing code at the base commit. In table/construction order:
     HistoryEvent is implemented below.
  4. ``ObserverAuthority``, ``IssuerAuthority``, ``ObservedIdentity``,
     ``RevocationEvent``, ``RevocationLog`` -- OPEN-G4/G5/G6 (line 290);
-    ObserverAuthority is implemented below; its successor depends on prior
+    Row 4 is implemented below; successors depend on prior
     ObserverAuthorization /
     TrustRules / ValidityRules / RevocationRules (2.4 lines 83-84, 10.4
     line 300).
@@ -265,9 +266,21 @@ A16. Legacy ``ObserverAuthority`` retains its identity, version, configuration,
     implementation/configuration digests. Payload only, no envelope or
     signature. The codec does not establish approval/trust/rules validity,
     implementation/configuration measurement, scope matching, or producer
-    authentication. ``IssuerAuthority``, ``ObservedIdentity``,
-    ``RevocationEvent``, ``RevocationLog`` and rows 5-12 remain OPEN. G6 OPEN
-    Q6 FAIL; no closure claim.
+    authentication. Rows 5-12 remain OPEN. G6 OPEN Q6 FAIL; no closure claim.
+A17. Legacy ``IssuerAuthority``, ``ObservedIdentity``, ``RevocationEvent`` and
+    ``RevocationLog`` are adapted payload-only. Approval is
+    ``S[AuthorityGrant]`` and qualified records are
+    ``S[QualificationRecord]``; they may follow QualificationRecord but are
+    never decision evidence or a prerequisite pointing back into it (spec 2.4
+    line 95). ``ObservedIdentity`` is a runtime-view snapshot only; the
+    durable fresh supplier is section 3.4 and the codec establishes no
+    provenance. ``RevocationEvent`` drops the legacy HMAC
+    ``authentication_tag``; signed revocation and producer authentication
+    remain OPEN-G5/G6. ``RevocationLog`` validates order, sequence, time and
+    log binding payload-locally, but the ``previous_ref`` seal chain is not
+    recomputed. The codecs do not establish authority validity, approval,
+    drift truth, revocation effect or current status. Rows 5-12 remain OPEN.
+    G6 OPEN Q6 FAIL; no closure claim.
 """
 from dataclasses import dataclass
 import json
@@ -312,7 +325,8 @@ IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
     "Connection", "RequestPreparation", "TransportHandoff",
     "RawResponseExtraction", "HandoffResponseProof", "Result",
     "RoundTripProof", "Submission", "Attempt", "HistoryEvent",
-    "ObserverAuthority")
+    "ObserverAuthority", "IssuerAuthority", "ObservedIdentity",
+    "RevocationEvent", "RevocationLog")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -424,6 +438,107 @@ class RequestPreparation(c.Value):
             previous_start = mapping.prompt_start
             previous_end = mapping.prompt_end
 
+
+
+@dataclass(frozen=True, kw_only=True)
+class IssuerAuthority(c.Value):
+    issuer_id: str
+    approval_ref: c.SealRef
+    qualified_record_refs: tuple[c.SealRef, ...]
+    effective_from: int
+    expires_at: int
+    revoked: bool
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.namespace(self.issuer_id)
+        c.expect(self.approval_ref, "AuthorityGrant")
+        for ref in self.qualified_record_refs:
+            c.expect(ref, "QualificationRecord")
+        if len({ref.digest for ref in self.qualified_record_refs}) != len(
+                self.qualified_record_refs):
+            raise ValueError("duplicate qualified record reference")
+        if self.effective_from >= self.expires_at:
+            raise ValueError("effective_from must precede expires_at")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ObservedIdentity(c.Value):
+    deployment_ref: c.SealRef
+    observer_ref: c.SealRef
+    preparation_ref: c.SealRef
+    configuration_digest: str
+    operating_envelope_ref: c.SealRef
+    endpoint_ref: c.SealRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.deployment_ref, "Deployment")
+        c.expect(self.observer_ref, "ObserverAuthority")
+        c.expect(self.preparation_ref, "PreparationIdentity")
+        c.hex32(self.configuration_digest)
+        c.expect(self.operating_envelope_ref, "OperatingEnvelope")
+        c.expect(self.endpoint_ref, "EndpointIdentity")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RevocationEvent(c.Value):
+    log_id: str
+    qualification_id: str
+    qualification_ref: c.SealRef
+    issuer_id: str
+    sequence: int
+    previous_ref: c.SealRef | None
+    kind: str
+    reason_ref: c.SealRef
+    effective_at: int
+    affected_claim_refs: tuple[c.SealRef, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.namespace(self.log_id)
+        c.namespace(self.qualification_id)
+        c.namespace(self.issuer_id)
+        c.expect(self.qualification_ref, "QualificationRecord")
+        c.expect(self.reason_ref, "Reason")
+        if self.kind not in (
+                "qualification_revoked", "observer_revoked", "drift",
+                "withdrawal", "invalid"):
+            raise ValueError("unknown revocation event kind")
+        if not self.affected_claim_refs:
+            raise ValueError("affected_claim_refs must be nonempty")
+        for ref in self.affected_claim_refs:
+            c.expect(ref, "ClaimReferences")
+        if len({ref.digest for ref in self.affected_claim_refs}) != len(
+                self.affected_claim_refs):
+            raise ValueError("duplicate affected claim reference")
+        if self.sequence == 0:
+            if self.previous_ref is not None:
+                raise ValueError("sequence zero must not have a previous reference")
+        elif self.previous_ref is None:
+            raise ValueError("nonzero sequence requires a previous reference")
+        else:
+            c.expect(self.previous_ref, "RevocationEvent")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RevocationLog(c.Value):
+    log_id: str
+    events: tuple[RevocationEvent, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.namespace(self.log_id)
+        previous_effective_at = None
+        for i, event in enumerate(self.events):
+            if event.log_id != self.log_id:
+                raise ValueError("event log_id does not match log")
+            if event.sequence != i:
+                raise ValueError("event sequence does not match position")
+            if (previous_effective_at is not None
+                    and event.effective_at < previous_effective_at):
+                raise ValueError("event effective_at must be nondecreasing")
+            previous_effective_at = event.effective_at
 
 
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
@@ -767,7 +882,8 @@ class ObserverAuthority(c.Value):
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          TransportHandoff, RawResponseExtraction, HandoffResponseProof,
          Result, RoundTripProof, Submission, Attempt, HistoryEvent,
-         ObserverAuthority)
+         ObserverAuthority, IssuerAuthority, ObservedIdentity,
+         RevocationEvent, RevocationLog)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -983,6 +1099,46 @@ def encode_observer_authority(value):
 
 def decode_observer_authority(encoded):
     return decode_payload("ObserverAuthority", encoded)
+
+
+def encode_issuer_authority(value):
+    if type(value) is not IssuerAuthority:
+        raise ValueError("exact IssuerAuthority required")
+    return encode_payload(value)
+
+
+def decode_issuer_authority(encoded):
+    return decode_payload("IssuerAuthority", encoded)
+
+
+def encode_observed_identity(value):
+    if type(value) is not ObservedIdentity:
+        raise ValueError("exact ObservedIdentity required")
+    return encode_payload(value)
+
+
+def decode_observed_identity(encoded):
+    return decode_payload("ObservedIdentity", encoded)
+
+
+def encode_revocation_event(value):
+    if type(value) is not RevocationEvent:
+        raise ValueError("exact RevocationEvent required")
+    return encode_payload(value)
+
+
+def decode_revocation_event(encoded):
+    return decode_payload("RevocationEvent", encoded)
+
+
+def encode_revocation_log(value):
+    if type(value) is not RevocationLog:
+        raise ValueError("exact RevocationLog required")
+    return encode_payload(value)
+
+
+def decode_revocation_log(encoded):
+    return decode_payload("RevocationLog", encoded)
 
 
 def encode_attempt_id(value):
