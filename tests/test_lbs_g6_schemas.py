@@ -326,6 +326,100 @@ def make_revocation_log():
                                       kind="drift")))
 
 
+
+def make_observation(stage_id="audit"):
+    return g.Observation(
+        stage_id=stage_id,
+        attempt_id=idref("AttemptID", 1),
+        snapshot_ref=seal("Snapshot", "1"),
+        deployment_ref=seal("Deployment", "2"),
+        connection_ref=seal("Connection", "3"),
+        listener_ref=seal("ListenerEvidence", "4"),
+        process_ref=seal("ProcessEvidence", "5"),
+        network_namespace_ref=seal("NetworkNamespaceEvidence", "6"),
+        configured_url="http://127.0.0.1:11434/api/generate",
+        requested_destination="127.0.0.1:11434",
+        actual_peer="127.0.0.1:11434",
+        capture_point="producer-http-client-send",
+        capture_kind="DELIVERED",
+        send_outcome="complete",
+        fresh_invocation=True,
+        invoked_at=10,
+        request_entity_digest="a" * 64,
+        raw_response_digest="b" * 64,
+        result_text_digest="c" * 64)
+
+
+def make_stage_decision():
+    return g.StageDecision(
+        attempt_ref=seal("Attempt", "1"),
+        status="SUBMISSION_VERIFIED",
+        reason_ref=seal("Reason", "2"),
+        evidence_refs=(seal("Attempt", "3"), seal("Submission", "4")))
+
+
+def make_integrity_decision():
+    return g.IntegrityDecision(
+        status="MISMATCH",
+        reason_ref=seal("Reason", "5"),
+        evidence_refs=(seal("Attempt", "6"),))
+
+
+def make_gate(name="qualification", state="pass"):
+    return g.Gate(
+        name=name, state=state,
+        evidence_ref=None if state == "unknown" else seal("ReviewReceipt", "7"))
+
+
+def make_run_decision():
+    return g.RunDecision(
+        stage_decision_refs=(seal("StageDecision", "1"),
+                             seal("StageDecision", "2")),
+        gates=tuple(make_gate(name) for name in (
+            "qualification", "context", "completion", "integrity",
+            "governance", "independent_acceptance")))
+
+
+def make_claim_references():
+    return g.ClaimReferences(
+        acceptance_ref=seal("RunDecision", "1"),
+        per_stage_subset_refs=(seal("StageSubset", "2"),
+                               seal("StageSubset", "3")),
+        common_subset_ref=seal("SubmittedSubset", "4"),
+        findings_ref=seal("Findings", "5"),
+        report_ref=blob("Report", 10, "c"))
+
+
+def make_verification():
+    return g.Verification(
+        evaluator_version="lbs-verifier-v1",
+        admission_ref=seal("AdmissionEvent", "1"),
+        qualification_ref=seal("QualificationRecord", "2"),
+        scope_ref=seal("Scope", "3"),
+        run_ref=seal("Run", "4"),
+        variant="default",
+        observer_ref=seal("ObserverAuthority", "5"),
+        evaluated_at=10,
+        expires_at=20,
+        attempt_refs=(seal("Attempt", "6"), seal("Attempt", "7")),
+        stage_ids=("audit", "validation"),
+        stage_statuses=("SUBMISSION_VERIFIED", "INCONCLUSIVE"),
+        boundary_statuses=("SUBMISSION_VERIFIED", "INCONCLUSIVE"),
+        provenance_statuses=("SUBMISSION_VERIFIED", "INCONCLUSIVE"),
+        obligation_statuses=("SUBMISSION_VERIFIED", "INCONCLUSIVE"),
+        gates=tuple(make_gate(name) for name in (
+            "qualification", "context", "completion", "integrity",
+            "governance", "independent_acceptance")),
+        actual_observations=(make_observation("audit"),
+                             make_observation("validation")),
+        observation_refs=(seal("Observation", "8"), seal("Observation", "9")),
+        unknowns=("unsupported context",),
+        evidence_refs=(seal("Verification", "a"), seal("ReviewReceipt", "b")),
+        revocation_status="effective")
+
+
+
+
 class G6FirstSetTests(unittest.TestCase):
     def setUp(self):
         self.scope = make_scope()
@@ -362,7 +456,11 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "Literal",
                                                 "Transformation",
                                                 "RegionEvidence",
-                                                "ReviewReceipt"))
+                                                "ReviewReceipt",
+                                                "Observation",
+                                                "Verification", "StageDecision",
+                                                "IntegrityDecision", "Gate",
+                                                "RunDecision", "ClaimReferences"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -1430,6 +1528,68 @@ class G6FirstSetTests(unittest.TestCase):
             for bad in (encoded + b" ", b"\n" + encoded):
                 with self.assertRaises(ValueError):
                     decode(bad)
+
+    def test_row6_roundtrip_generic_and_membership(self):
+        values = (
+            make_observation(), make_verification(), make_stage_decision(),
+            make_integrity_decision(), make_gate(), make_run_decision(),
+            make_claim_references())
+        for value in values:
+            with self.subTest(type=type(value).__name__):
+                name = type(value).__name__
+                encoded = g.encode_payload(value)
+                self.assertEqual(g.decode_payload(name, encoded), value)
+                self.assertIn(name, g.IMPLEMENTED_FAMILIES)
+                self.assertNotIn(name, g.UNRESOLVED_FAMILIES)
+                self.assertEqual(g.encode_payload(
+                    g.decode_payload(name, encoded)), encoded)
+
+    def test_row6_rejects_invalid_fields(self):
+        with self.assertRaises(ValueError):
+            replace(make_observation(), attempt_id=idref("RunID", 1))
+        with self.assertRaises(ValueError):
+            replace(make_observation(), request_entity_digest="g" * 64)
+        with self.assertRaises(ValueError):
+            replace(make_stage_decision(), status="PASS")
+        with self.assertRaises(ValueError):
+            replace(make_stage_decision(),
+                    evidence_refs=(seal("Reason", "1"),))
+        with self.assertRaises(ValueError):
+            replace(make_integrity_decision(), status="INCONCLUSIVE")
+        with self.assertRaises(ValueError):
+            replace(make_gate(), state="pass", evidence_ref=None)
+        with self.assertRaises(ValueError):
+            replace(make_gate(), name="other")
+        with self.assertRaises(ValueError):
+            replace(make_run_decision(),
+                    stage_decision_refs=(seal("StageDecision", "1"),
+                                         seal("StageDecision", "1")))
+        with self.assertRaises(ValueError):
+            replace(make_claim_references(),
+                    common_subset_ref=seal("StageSubset", "4"))
+        with self.assertRaises(ValueError):
+            replace(make_verification(), evaluated_at=20)
+        with self.assertRaises(ValueError):
+            replace(make_verification(),
+                    actual_observations=(make_observation("validation"),
+                                         make_observation("audit")))
+
+    def test_row6_strict_payloads(self):
+        for value, decoder in (
+                (make_observation(), g.decode_observation),
+                (make_verification(), g.decode_verification)):
+            encoded = g.encode_payload(value)
+            parsed = json.loads(encoded)
+            with self.assertRaises(ValueError):
+                decoder(c.canonical_json(dict(parsed, extra_field=1)))
+            field = next(iter(parsed))
+            missing = dict(parsed)
+            del missing[field]
+            with self.assertRaises(ValueError):
+                decoder(c.canonical_json(missing))
+            for bad in (encoded + b" ", b"\n" + encoded):
+                with self.assertRaises(ValueError):
+                    decoder(bad)
 
 if __name__ == "__main__":
     unittest.main()

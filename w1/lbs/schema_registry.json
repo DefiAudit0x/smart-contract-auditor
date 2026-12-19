@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 76,
+    "excluded": 83,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -148,6 +148,12 @@
     },
     {
       "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ClaimReferences",
+      "reason": "G6 successor payload codec exists, but claim authority, subset/findings/report semantics remain OPEN-G6/G7; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
       "module": null,
       "name": "CompatibilityPolicy",
       "reason": "OPEN-G5 (spec 6, 10.4); referenced as a seal target only"
@@ -227,6 +233,12 @@
     {
       "disposition": "excluded",
       "module": "w1.lbs.g6_schemas",
+      "name": "Gate",
+      "reason": "G6 successor payload codec exists, but gate authority and evidence semantics remain OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
       "name": "HandoffResponseProof",
       "reason": "G6 successor payload codec exists, but capture format and producer authentication remain OPEN-G4/G6; excluded from G5 closed registry"
     },
@@ -241,6 +253,12 @@
       "module": "w1.lbs.service_spec",
       "name": "InstalledServiceSpec",
       "reason": "installed-service pin (lbs-installed-service/v*), not a consolidated-design-v1 B/E payload"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "IntegrityDecision",
+      "reason": "G6 successor payload codec exists, but diagnostic evidence authority remains OPEN-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -313,6 +331,12 @@
       "module": null,
       "name": "NetworkNamespaceEvidence",
       "reason": "capture schema OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Observation",
+      "reason": "G6 successor payload codec exists, but observation capture authority and producer authentication remain OPEN-G4/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -490,6 +514,12 @@
     },
     {
       "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "RunDecision",
+      "reason": "G6 successor payload codec exists, but aggregate decision authority and acceptance semantics remain OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
       "module": "w1.lbs.canonical",
       "name": "SigningContext",
       "reason": "runtime signing context, not a B/E payload; its authority_ref targets the OPEN AuthorityGrant type (spec 10.4)"
@@ -509,6 +539,12 @@
     {
       "disposition": "excluded",
       "module": "w1.lbs.g6_schemas",
+      "name": "StageDecision",
+      "reason": "G6 successor payload codec exists, but decision authority and evidence semantics remain OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
       "name": "Submission",
       "reason": "G6 successor payload codec exists, but capture method/authority, producer authentication, send evidence validity, digest/blob and prompt/entity recomputation, deployment qualification and provider receipt/completion remain OPEN-G4/G6; excluded from G5 closed registry"
     },
@@ -523,6 +559,12 @@
       "module": "w1.lbs.g6_schemas",
       "name": "TransportHandoff",
       "reason": "G6 successor payload codec exists, but DispatchAuthorization/AdmissionEvent/LedgerEvent targets are not recursively closed and atomic local acceptance/anchor evidence is runtime OPEN-G3/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Verification",
+      "reason": "G6 successor payload codec exists, but evaluator authority, evidence readback and acceptance semantics remain OPEN-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
