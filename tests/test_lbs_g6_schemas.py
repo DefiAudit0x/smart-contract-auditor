@@ -543,6 +543,82 @@ def make_verification():
 
 
 
+def make_row12_values():
+    return (
+        g.WorkerLease(run_ref=seal("Run", "1"), attempt_id=idref("AttemptID", 1),
+                      worker_namespace=NS, authority_ref=seal("AuthorityGrant", "2"),
+                      fence_generation=1, issued_at=10, expires_at=20),
+        g.ModelAccessBlockEvent(run_ref=seal("Run", "1"),
+                                attempt_id=idref("AttemptID", 1),
+                                authority_ref=seal("EmergencyAuthority", "3"),
+                                reason_ref=seal("Reason", "4"), occurred_at=15),
+        g.ProviderStopRequestEvent(run_ref=seal("Run", "1"),
+                                   attempt_id=idref("AttemptID", 1),
+                                   provider_id="provider-1",
+                                   authority_ref=seal("EmergencyAuthority", "3"),
+                                   reason_ref=seal("Reason", "4"), occurred_at=15),
+        g.EmergencyAuthority(subject_namespace=NS, run_ref=seal("Run", "1"),
+                             reason_ref=seal("Reason", "4"), valid_from=10,
+                             valid_until=20, revocation_status="effective"),
+        g.ConsentAuthority(subject_namespace=NS, dimension="work",
+                           scope_ref=seal("Scope", "5"), valid_from=10,
+                           valid_until=20, revocation_status="effective"),
+        g.AuthorityGrant(grantor_namespace=NS, grantee_namespace=NS,
+                         role="observer", action="observe", scope_digest="6" * 64,
+                         prior_grant_ref=None, valid_from=10, valid_until=20,
+                         revocation_status="effective"),
+        g.MigrationAuthority(subject_namespace=NS,
+                             compatibility_policy_ref=seal("CompatibilityPolicy", "7"),
+                             valid_from=10, valid_until=20,
+                             revocation_status="effective"),
+        g.CompatibilityPolicy(from_version="v1", to_version="v2",
+                              policy_digest="8" * 64,
+                              authority_ref=seal("MigrationAuthority", "9"),
+                              effective_from=10, effective_until=20),
+        g.ObserverAuthorization(observer_namespace=NS,
+                                scope_terms_ref=seal("ObserverScopeTerms", "a"),
+                                implementation_digest="b" * 64,
+                                configuration_digest="c" * 64,
+                                trust_rules_ref=seal("TrustRules", "d"),
+                                validity_rules_ref=seal("ValidityRules", "e"),
+                                revocation_rules_ref=seal("RevocationRules", "f"),
+                                valid_from=10, valid_until=20,
+                                revocation_status="effective"),
+        g.TrustRules(version="v1", rules_digest="1" * 64,
+                     authority_ref=seal("AuthorityGrant", "2"),
+                     effective_from=10, effective_until=20),
+        g.ValidityRules(version="v1", rules_digest="2" * 64,
+                        authority_ref=seal("AuthorityGrant", "2"),
+                        effective_from=10, effective_until=20),
+        g.RevocationRules(version="v1", rules_digest="3" * 64,
+                          authority_ref=seal("AuthorityGrant", "2"),
+                          effective_from=10, effective_until=20),
+        g.QualificationEvidence(qualification_id=idref("QualificationID", 1),
+                                deployment_ref=seal("Deployment", "4"),
+                                evidence_refs=(seal("RuntimeBuild", "5"),),
+                                method_ref=seal("CaptureMethod", "6"),
+                                observed_at=15),
+        g.RoleKeyEvent(role="registration", role_key_id="key-1",
+                       public_key_ed25519="7" * 64, valid_from=10,
+                       valid_until=30, overlap_until=20, action="activate",
+                       prior_role_event_ref=None, reason_ref=seal("Reason", "4")),
+        g.Deployment(deployment_id="dep-1", runtime_build_ref=seal("RuntimeBuild", "1"),
+                     configuration_ref=seal("ConfigurationIdentity", "2"),
+                     requested_model_tag="model:1",
+                     manifest_ref=seal("ModelManifest", "3"),
+                     weight_blob_refs=(blob("WeightBlob", 10, "4"),),
+                     complete_weights_inventory_ref=seal("WeightsInventory", "5"),
+                     tokenizer_ref=seal("TokenizerIdentity", "6"),
+                     template_ref=seal("TemplateIdentity", "7"),
+                     adapters_ref=seal("AdaptersInventory", "8"),
+                     quantization_ref=seal("QuantizationIdentity", "9"),
+                     qualification_id=idref("QualificationID", 1),
+                     operating_envelope_ref=seal("OperatingEnvelope", "a"),
+                     invocation_identity_rules_ref=seal("InvocationIdentityRules", "b"),
+                     drift_controls_ref=seal("DriftControls", "c")),
+    )
+
+
 class G6FirstSetTests(unittest.TestCase):
     def setUp(self):
         self.scope = make_scope()
@@ -588,7 +664,20 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "Disclosure", "ConsentEvent",
                                                 "ConsentLedger", "ReleasedRecord",
                                                 "DeliveryPayload",
-                                                "RegistryEvent", "LBSRegistry"))
+                                                "RegistryEvent", "LBSRegistry",
+                                                "WorkerLease",
+                                                "ModelAccessBlockEvent",
+                                                "ProviderStopRequestEvent",
+                                                "EmergencyAuthority",
+                                                "ConsentAuthority",
+                                                "AuthorityGrant",
+                                                "MigrationAuthority",
+                                                "CompatibilityPolicy",
+                                                "ObserverAuthorization",
+                                                "TrustRules", "ValidityRules",
+                                                "RevocationRules",
+                                                "QualificationEvidence",
+                                                "RoleKeyEvent", "Deployment"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -615,9 +704,7 @@ class G6FirstSetTests(unittest.TestCase):
         all_names = [n for names, _ in rows for n in names]
         self.assertEqual(len(all_names), len(set(all_names)))
         for later in ("Qualification",
-                      "QualificationRecord", "Admission",
-                      "Deployment",
-                      "WorkerLease", "LedgerEvent"):
+                      "QualificationRecord", "Admission"):
             self.assertIn(later, all_names)
             self.assertIn(later, g.UNRESOLVED_FAMILIES)
             self.assertNotIn(later, g.FIRST_FAMILY_SET)
@@ -1935,7 +2022,7 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertTrue(set(names).isdisjoint(
             tuple(value.__name__ for value in g.TYPES)))
         self.assertTrue(set(names).isdisjoint(g.UNRESOLVED_FAMILIES))
-        for later in ("WorkerLease", "LedgerEvent", "Deployment"):
+        for later in ("Record", "Qualification", "Admission"):
             self.assertIn(later, g.UNRESOLVED_FAMILIES)
 
     def test_row10_runtime_helpers_have_no_payload_codec(self):
@@ -1961,7 +2048,7 @@ class G6FirstSetTests(unittest.TestCase):
             tuple(value.__name__ for value in g.TYPES)))
         self.assertTrue(set(names).isdisjoint(g.UNRESOLVED_FAMILIES))
         self.assertTrue(set(names).isdisjoint(g.RUNTIME_HELPER_FAMILIES))
-        for later in ("WorkerLease", "LedgerEvent", "Deployment"):
+        for later in ("Record", "Qualification", "Admission"):
             self.assertIn(later, g.UNRESOLVED_FAMILIES)
 
     def test_row11_historical_envelopes_have_no_successor_codec(self):
@@ -1974,6 +2061,51 @@ class G6FirstSetTests(unittest.TestCase):
             with self.subTest(value=type(value).__name__):
                 with self.assertRaises(ValueError):
                     g.encode_payload(value)
+
+    def test_row12_authority_disposition(self):
+        names = g.FAMILY_ROWS[11][0]
+        self.assertEqual(len(names), 16)
+        self.assertEqual(g.LEDGER_EVENT_UNION, ("LedgerEvent",))
+        self.assertFalse(hasattr(g, "LedgerEvent"))
+        with self.assertRaises(ValueError):
+            g.decode_payload("LedgerEvent", b"{}")
+        implemented = tuple(n for n in names if n != "LedgerEvent")
+        for name in implemented:
+            self.assertIn(name, g.IMPLEMENTED_FAMILIES)
+            self.assertIn(name, g.TYPES_BY_NAME)
+        self.assertTrue(set(names).isdisjoint(g.UNRESOLVED_FAMILIES))
+        self.assertEqual(g.UNRESOLVED_FAMILIES,
+                         ("Record", "Snapshot", "Artifact", "Qualification",
+                          "Admission", "QualificationRecord"))
+
+    def test_row12_round_trip(self):
+        values = make_row12_values()
+        self.assertEqual(len(values), 15)
+        for value in values:
+            with self.subTest(name=type(value).__name__):
+                encoded = g.encode_payload(value)
+                self.assertEqual(
+                    g.decode_payload(type(value).__name__, encoded), value)
+
+    def test_row12_negative(self):
+        values = {type(v).__name__: v for v in make_row12_values()}
+        with self.assertRaises(ValueError):
+            replace(values["WorkerLease"], expires_at=10)
+        with self.assertRaises(ValueError):
+            replace(values["ConsentAuthority"], dimension="other")
+        with self.assertRaises(ValueError):
+            replace(values["AuthorityGrant"], role="root")
+        with self.assertRaises(ValueError):
+            replace(values["CompatibilityPolicy"], to_version="v1")
+        with self.assertRaises(ValueError):
+            replace(values["RoleKeyEvent"], public_key_ed25519="zz")
+        with self.assertRaises(ValueError):
+            replace(values["Deployment"], weight_blob_refs=())
+        with self.assertRaises(ValueError):
+            replace(values["QualificationEvidence"], evidence_refs=())
+        with self.assertRaises(ValueError):
+            g.decode_worker_lease(g.encode_payload(values["Deployment"]))
+
 
 if __name__ == "__main__":
     unittest.main()
