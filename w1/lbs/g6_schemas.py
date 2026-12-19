@@ -2,7 +2,8 @@
 RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof, Submission, Attempt,
 HistoryEvent, ObserverAuthority, IssuerAuthority, ObservedIdentity,
 RevocationEvent, RevocationLog, Mapping, Literal, Transformation,
-RegionEvidence, ReviewReceipt.
+RegionEvidence, ReviewReceipt, Observation, Verification, StageDecision,
+IntegrityDecision, Gate, RunDecision, ClaimReferences.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
@@ -296,6 +297,17 @@ A18. ``Mapping``, ``Literal``, ``Transformation``, ``RegionEvidence`` and
     establish exact byte mapping/capture, transformation proof, artifact
     content, or independent-review authority; those remain OPEN-G6. Rows
     6-12 remain OPEN. G6 OPEN Q6 FAIL; no closure claim.
+A19. Row-6 records are payload-only ``c.Value`` dataclasses. ``Observation``
+    uses typed refs for Snapshot, Deployment, ListenerEvidence, ProcessEvidence
+    and NetworkNamespaceEvidence; ``StageDecision.reason_ref`` is a typed
+    ``S[Reason]``; ``StageDecision`` evidence targets are limited to prior
+    attempt/submission/transport/result/history/region/review and row-6
+    observation or diagnostic records; ``Gate.evidence_ref`` accepts prior
+    review/evidence and row-6 decision records; ``ClaimReferences.findings_ref``
+    is ``S[Findings]`` and ``report_ref`` is ``BlobRef("Report")``. These
+    schemas carry references only and never mint acceptance, release,
+    authority, or claim status. Exact schemas/signatures/authority remain
+    OPEN-G6; rows 7-12 remain OPEN and G6 remains OPEN Q6 FAIL.
 """
 from dataclasses import dataclass
 import json
@@ -342,7 +354,9 @@ IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
     "RoundTripProof", "Submission", "Attempt", "HistoryEvent",
     "ObserverAuthority", "IssuerAuthority", "ObservedIdentity",
     "RevocationEvent", "RevocationLog", "Mapping", "Literal",
-    "Transformation", "RegionEvidence", "ReviewReceipt")
+    "Transformation", "RegionEvidence", "ReviewReceipt", "Observation",
+    "Verification", "StageDecision", "IntegrityDecision", "Gate",
+    "RunDecision", "ClaimReferences")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -555,6 +569,243 @@ class RevocationLog(c.Value):
                     and event.effective_at < previous_effective_at):
                 raise ValueError("event effective_at must be nondecreasing")
             previous_effective_at = event.effective_at
+
+
+_STAGE_STATUS_VALUES = frozenset(
+    ("SUBMISSION_VERIFIED", "MISMATCH", "INCONCLUSIVE"))
+_GATE_STATE_VALUES = frozenset(("pass", "fail", "unknown"))
+_GATE_NAMES = frozenset((
+    "qualification", "context", "completion", "integrity", "governance",
+    "independent_acceptance"))
+_STAGE_DECISION_EVIDENCE_TARGETS = frozenset((
+    "Attempt", "Submission", "Connection", "TransportHandoff",
+    "RawResponseExtraction", "HandoffResponseProof", "Result",
+    "RoundTripProof", "HistoryEvent", "RegionEvidence", "ReviewReceipt",
+    "Observation", "Verification", "IntegrityDecision"))
+_GATE_EVIDENCE_TARGETS = frozenset((
+    "ReviewReceipt", "Verification", "Observation", "StageDecision",
+    "IntegrityDecision", "RegionEvidence", "Attempt", "Submission",
+    "Connection", "Result", "RunDecision"))
+
+
+def _expect_allowed(ref, targets, label):
+    if ref.record_type not in targets:
+        raise ValueError("unsupported %s reference target" % label)
+    c.expect(ref, ref.record_type)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Observation(c.Value):
+    stage_id: str
+    attempt_id: c.IDRef
+    snapshot_ref: c.SealRef
+    deployment_ref: c.SealRef
+    connection_ref: c.SealRef
+    listener_ref: c.SealRef
+    process_ref: c.SealRef
+    network_namespace_ref: c.SealRef
+    configured_url: str
+    requested_destination: str
+    actual_peer: str
+    capture_point: str
+    capture_kind: str
+    send_outcome: str
+    fresh_invocation: bool
+    invoked_at: int | None
+    request_entity_digest: str | None
+    raw_response_digest: str | None
+    result_text_digest: str | None
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.attempt_id, "AttemptID")
+        c.expect(self.snapshot_ref, "Snapshot")
+        c.expect(self.deployment_ref, "Deployment")
+        c.expect(self.connection_ref, "Connection")
+        c.expect(self.listener_ref, "ListenerEvidence")
+        c.expect(self.process_ref, "ProcessEvidence")
+        c.expect(self.network_namespace_ref, "NetworkNamespaceEvidence")
+        for value in (self.invoked_at,):
+            if value is not None and type(value) is not int:
+                raise ValueError("invalid observation timestamp")
+        for value in (self.request_entity_digest, self.raw_response_digest,
+                      self.result_text_digest):
+            if value is not None:
+                c.hex32(value)
+
+
+@dataclass(frozen=True, kw_only=True)
+class StageDecision(c.Value):
+    attempt_ref: c.SealRef
+    status: str
+    reason_ref: c.SealRef
+    evidence_refs: tuple[c.SealRef, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.attempt_ref, "Attempt")
+        c.expect(self.reason_ref, "Reason")
+        if self.status not in _STAGE_STATUS_VALUES:
+            raise ValueError("unknown stage decision status")
+        if not self.evidence_refs:
+            raise ValueError("decision evidence required")
+        for ref in self.evidence_refs:
+            _expect_allowed(ref, _STAGE_DECISION_EVIDENCE_TARGETS, "decision evidence")
+        if len({ref.digest for ref in self.evidence_refs}) != len(self.evidence_refs):
+            raise ValueError("duplicate decision evidence reference")
+
+
+@dataclass(frozen=True, kw_only=True)
+class IntegrityDecision(c.Value):
+    status: str
+    reason_ref: c.SealRef
+    evidence_refs: tuple[c.SealRef, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.reason_ref, "Reason")
+        if self.status != "MISMATCH":
+            raise ValueError("integrity diagnostic must report mismatch")
+        if not self.evidence_refs:
+            raise ValueError("integrity evidence required")
+        for ref in self.evidence_refs:
+            c.expect(ref, ref.record_type)
+        if len({ref.digest for ref in self.evidence_refs}) != len(
+                self.evidence_refs):
+            raise ValueError("duplicate integrity evidence reference")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Gate(c.Value):
+    name: str
+    state: str
+    evidence_ref: c.SealRef | None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.name not in _GATE_NAMES:
+            raise ValueError("unknown gate name")
+        if self.state not in _GATE_STATE_VALUES:
+            raise ValueError("unknown gate state")
+        if self.state != "unknown" and self.evidence_ref is None:
+            raise ValueError("gate result needs independent evidence")
+        if self.evidence_ref is not None:
+            _expect_allowed(self.evidence_ref, _GATE_EVIDENCE_TARGETS,
+                            "gate evidence")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Verification(c.Value):
+    evaluator_version: str
+    admission_ref: c.SealRef
+    qualification_ref: c.SealRef
+    scope_ref: c.SealRef
+    run_ref: c.SealRef
+    variant: str
+    observer_ref: c.SealRef
+    evaluated_at: int
+    expires_at: int
+    attempt_refs: tuple[c.SealRef, ...]
+    stage_ids: tuple[str, ...]
+    stage_statuses: tuple[str, ...]
+    boundary_statuses: tuple[str, ...]
+    provenance_statuses: tuple[str, ...]
+    obligation_statuses: tuple[str, ...]
+    gates: tuple[Gate, ...]
+    actual_observations: tuple[Observation, ...]
+    observation_refs: tuple[c.SealRef, ...]
+    unknowns: tuple[str, ...]
+    evidence_refs: tuple[c.SealRef, ...]
+    revocation_status: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.admission_ref, "AdmissionEvent")
+        c.expect(self.qualification_ref, "QualificationRecord")
+        c.expect(self.scope_ref, "Scope")
+        c.expect(self.run_ref, "Run")
+        c.expect(self.observer_ref, "ObserverAuthority")
+        if self.evaluator_version != "lbs-verifier-v1":
+            raise ValueError("unknown evaluator version")
+        if self.revocation_status != "effective":
+            raise ValueError("unknown revocation status")
+        if self.evaluated_at >= self.expires_at:
+            raise ValueError("invalid verification interval")
+        arrays = (self.attempt_refs, self.stage_ids, self.stage_statuses,
+                  self.boundary_statuses, self.provenance_statuses,
+                  self.obligation_statuses, self.actual_observations)
+        if any(len(value) != 2 for value in arrays):
+            raise ValueError("both fixed stages required")
+        if len(set(self.stage_ids)) != 2:
+            raise ValueError("stage IDs must be distinct")
+        if len({ref.digest for ref in self.attempt_refs}) != 2:
+            raise ValueError("attempt references must be distinct")
+        for ref in self.attempt_refs:
+            c.expect(ref, "Attempt")
+        for status in (*self.stage_statuses, *self.boundary_statuses,
+                       *self.provenance_statuses, *self.obligation_statuses):
+            if status not in _STAGE_STATUS_VALUES:
+                raise ValueError("unknown stage status")
+        names = tuple(gate.name for gate in self.gates)
+        if len(names) != 6 or set(names) != _GATE_NAMES:
+            raise ValueError("all named gates required exactly once")
+        if tuple(observation.stage_id for observation in
+                  self.actual_observations) != self.stage_ids:
+            raise ValueError("observations must follow stage order")
+        for ref in self.observation_refs:
+            c.expect(ref, "Observation")
+        if len({ref.digest for ref in self.observation_refs}) != len(
+                self.observation_refs):
+            raise ValueError("duplicate observation reference")
+        if len(set(self.unknowns)) != len(self.unknowns):
+            raise ValueError("duplicate verification unknown")
+        if not self.evidence_refs:
+            raise ValueError("verification evidence required")
+        for ref in self.evidence_refs:
+            c.expect(ref, ref.record_type)
+        if len({ref.digest for ref in self.evidence_refs}) != len(
+                self.evidence_refs):
+            raise ValueError("duplicate verification evidence reference")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunDecision(c.Value):
+    stage_decision_refs: tuple[c.SealRef, ...]
+    gates: tuple[Gate, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        if len(self.stage_decision_refs) != 2:
+            raise ValueError("both stage decisions required")
+        for ref in self.stage_decision_refs:
+            c.expect(ref, "StageDecision")
+        if len({ref.digest for ref in self.stage_decision_refs}) != 2:
+            raise ValueError("stage decision references must be distinct")
+        names = tuple(gate.name for gate in self.gates)
+        if len(names) != 6 or set(names) != _GATE_NAMES:
+            raise ValueError("all named gates required exactly once")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClaimReferences(c.Value):
+    acceptance_ref: c.SealRef
+    per_stage_subset_refs: tuple[c.SealRef, ...]
+    common_subset_ref: c.SealRef
+    findings_ref: c.SealRef
+    report_ref: c.BlobRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.acceptance_ref, "RunDecision")
+        if len(self.per_stage_subset_refs) != 2:
+            raise ValueError("both stage subset references required")
+        for ref in self.per_stage_subset_refs:
+            c.expect(ref, "StageSubset")
+        if len({ref.digest for ref in self.per_stage_subset_refs}) != 2:
+            raise ValueError("stage subset references must be distinct")
+        c.expect(self.common_subset_ref, "SubmittedSubset")
+        c.expect(self.findings_ref, "Findings")
+        c.expect(self.report_ref, "Report")
 
 
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
@@ -1004,7 +1255,9 @@ TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          Result, RoundTripProof, Submission, Attempt, HistoryEvent,
          ObserverAuthority, IssuerAuthority, ObservedIdentity,
          RevocationEvent, RevocationLog, Mapping, Literal, Transformation,
-         RegionEvidence, ReviewReceipt)
+         RegionEvidence, ReviewReceipt, Observation, Verification,
+         StageDecision, IntegrityDecision, Gate, RunDecision,
+         ClaimReferences)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -1310,6 +1563,77 @@ def encode_review_receipt(value):
 
 def decode_review_receipt(encoded):
     return decode_payload("ReviewReceipt", encoded)
+
+
+def encode_observation(value):
+    if type(value) is not Observation:
+        raise ValueError("exact Observation required")
+    return encode_payload(value)
+
+
+def decode_observation(encoded):
+    return decode_payload("Observation", encoded)
+
+
+def encode_verification(value):
+    if type(value) is not Verification:
+        raise ValueError("exact Verification required")
+    return encode_payload(value)
+
+
+def decode_verification(encoded):
+    return decode_payload("Verification", encoded)
+
+
+def encode_stage_decision(value):
+    if type(value) is not StageDecision:
+        raise ValueError("exact StageDecision required")
+    return encode_payload(value)
+
+
+def decode_stage_decision(encoded):
+    return decode_payload("StageDecision", encoded)
+
+
+def encode_integrity_decision(value):
+    if type(value) is not IntegrityDecision:
+        raise ValueError("exact IntegrityDecision required")
+    return encode_payload(value)
+
+
+def decode_integrity_decision(encoded):
+    return decode_payload("IntegrityDecision", encoded)
+
+
+def encode_gate(value):
+    if type(value) is not Gate:
+        raise ValueError("exact Gate required")
+    return encode_payload(value)
+
+
+def decode_gate(encoded):
+    return decode_payload("Gate", encoded)
+
+
+def encode_run_decision(value):
+    if type(value) is not RunDecision:
+        raise ValueError("exact RunDecision required")
+    return encode_payload(value)
+
+
+def decode_run_decision(encoded):
+    return decode_payload("RunDecision", encoded)
+
+
+def encode_claim_references(value):
+    if type(value) is not ClaimReferences:
+        raise ValueError("exact ClaimReferences required")
+    return encode_payload(value)
+
+
+def decode_claim_references(encoded):
+    return decode_payload("ClaimReferences", encoded)
+
 
 def encode_attempt_id(value):
     """Canonical standalone AttemptID reference for the Stage/Binding step."""
