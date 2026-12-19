@@ -420,6 +420,71 @@ def make_submitted_subset(state="KNOWN", refs=None, common=None):
         common_interface_submitted_subset=common)
 
 
+def make_disclosure(phase="work"):
+    region = c.Region(artifact_id="Fixture.sol", start=0, end=4)
+    final = phase == "release"
+    return g.Disclosure(
+        phase=phase, issued_at=10, run_ref=seal("Run", "1"),
+        snapshot_ref=seal("Snapshot", "2"),
+        qualification_ref=seal("QualificationRecord", "3"),
+        deployment_ref=seal("Deployment", "4"),
+        observer_ref=seal("ObserverAuthority", "5"),
+        original_requested_scope=(region,), admitted_source_scope=(region,),
+        proposed_source_scope=() if final else (region,), known_omissions=(),
+        duty_refs=(seal("DutyTerms", "6"), seal("DutyTerms", "7")),
+        service_limitations="service limits",
+        findings_limitations="findings limits",
+        trust_assumptions="trust assumptions",
+        operating_envelope_ref=seal("OperatingEnvelope", "8"),
+        actual_conditions_ref=seal("ActualConditions", "9"),
+        submitted_subset_ref=seal("SubmittedSubset", "a") if final else None,
+        verification_ref=seal("Verification", "b") if final else None,
+        claim_references_ref=seal("ClaimReferences", "c") if final else None,
+        result_refs=(seal("Result", "d"), seal("Result", "e")) if final else (),
+        raw_response_digests=("1" * 64, "2" * 64) if final else (),
+        result_text_digests=("3" * 64, "4" * 64) if final else (),
+        report_ref=blob("Report", 10, "f") if final else None,
+        work_disclosure_ref=seal("Disclosure", "a") if final else None)
+
+
+def make_consent_event(action="authorize", sequence=0):
+    invalidating = action == "invalidate"
+    return g.ConsentEvent(
+        sequence=sequence,
+        previous_ref=seal("ConsentEvent", "1") if sequence else None,
+        occurred_at=11, actor_ref=seal("ConsentAuthority", "2"),
+        authentication_ref=seal("AuthenticationEvidence", "3"),
+        decision_ref=seal("ConsentDecision", "4"),
+        disclosure_ref=seal("Disclosure", "5"), phase="work",
+        action=action, dimension="scope" if action == "authorize" else None,
+        invalidated_grant_refs=(seal("ConsentEvent", "6"),) if invalidating else (),
+        reason="material change" if invalidating else None,
+        replacement_disclosure_ref=None)
+
+
+def make_consent_ledger():
+    refs = (seal("ConsentEvent", "1"), seal("ConsentEvent", "2"))
+    return g.ConsentLedger(event_refs=refs, head_ref=refs[-1])
+
+
+def make_released_record():
+    return g.ReleasedRecord(
+        disclosure_ref=seal("Disclosure", "1"),
+        consent_ledger_ref=seal("ConsentLedger", "2"),
+        work_grant_refs=(seal("ConsentEvent", "3"), seal("ConsentEvent", "4")),
+        release_grant_refs=(seal("ConsentEvent", "5"), seal("ConsentEvent", "6")),
+        verification_ref=seal("Verification", "7"), released_at=12,
+        claim="LIMITED LOOPBACK ANALYSIS; limited findings.")
+
+
+def make_delivery_payload():
+    return g.DeliveryPayload(
+        released_record_ref=seal("ReleasedRecord", "1"),
+        qualification_id="qualification:fixture",
+        qualification_record_ref=seal("QualificationRecord", "2"),
+        report_ref=blob("Report", 10, "3"), revocation_status="EFFECTIVE")
+
+
 def make_verification():
     return g.Verification(
         evaluator_version="lbs-verifier-v1",
@@ -491,7 +556,10 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "Verification", "StageDecision",
                                                 "IntegrityDecision", "Gate",
                                                 "RunDecision", "ClaimReferences",
-                                                "StageSubset", "SubmittedSubset"))
+                                                "StageSubset", "SubmittedSubset",
+                                                "Disclosure", "ConsentEvent",
+                                                "ConsentLedger", "ReleasedRecord",
+                                                "DeliveryPayload"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -519,7 +587,7 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertEqual(len(all_names), len(set(all_names)))
         for later in ("Qualification",
                       "QualificationRecord", "Admission",
-                      "Deployment", "Disclosure",
+                      "Deployment",
                       "RegistryEvent", "WorkerLease", "LedgerEvent"):
             self.assertIn(later, all_names)
             self.assertIn(later, g.UNRESOLVED_FAMILIES)
@@ -1656,6 +1724,76 @@ class G6FirstSetTests(unittest.TestCase):
         for value, decoder in (
                 (make_stage_subset(), g.decode_stage_subset),
                 (make_submitted_subset(), g.decode_submitted_subset)):
+            encoded = g.encode_payload(value)
+            parsed = json.loads(encoded)
+            with self.assertRaises(ValueError):
+                decoder(c.canonical_json(dict(parsed, extra_field=1)))
+            missing = dict(parsed)
+            del missing[next(iter(parsed))]
+            with self.assertRaises(ValueError):
+                decoder(c.canonical_json(missing))
+            for bad in (encoded + b" ", b"\n" + encoded,
+                        json.dumps(parsed, sort_keys=True).encode("utf-8")):
+                with self.assertRaises(ValueError):
+                    decoder(bad)
+
+    def test_row8_roundtrip_generic_and_membership(self):
+        for value, encoder, decoder in (
+                (make_disclosure(), g.encode_disclosure, g.decode_disclosure),
+                (make_disclosure("release"), g.encode_disclosure,
+                 g.decode_disclosure),
+                (make_consent_event(), g.encode_consent_event,
+                 g.decode_consent_event),
+                (make_consent_ledger(), g.encode_consent_ledger,
+                 g.decode_consent_ledger),
+                (make_released_record(), g.encode_released_record,
+                 g.decode_released_record),
+                (make_delivery_payload(), g.encode_delivery_payload,
+                 g.decode_delivery_payload)):
+            with self.subTest(type=type(value).__name__):
+                name = type(value).__name__
+                encoded = g.encode_payload(value)
+                self.assertEqual(encoder(value), encoded)
+                self.assertEqual(decoder(encoded), value)
+                self.assertEqual(g.decode_payload(name, encoded), value)
+                self.assertIn(name, g.IMPLEMENTED_FAMILIES)
+                self.assertNotIn(name, g.UNRESOLVED_FAMILIES)
+
+    def test_row8_rejects_invalid_fields(self):
+        work = make_disclosure()
+        release = make_disclosure("release")
+        with self.assertRaises(ValueError):
+            replace(work, verification_ref=seal("Verification", "1"))
+        with self.assertRaises(ValueError):
+            replace(release, report_ref=None)
+        with self.assertRaises(ValueError):
+            replace(make_consent_event(), dimension=None)
+        with self.assertRaises(ValueError):
+            replace(make_consent_event("invalidate"), invalidated_grant_refs=(),
+                    reason=None)
+        ledger = make_consent_ledger()
+        with self.assertRaises(ValueError):
+            replace(ledger, head_ref=seal("ConsentEvent", "3"))
+        released = make_released_record()
+        with self.assertRaises(ValueError):
+            replace(released, release_grant_refs=released.work_grant_refs)
+        with self.assertRaises(ValueError):
+            replace(released, claim="limited analysis")
+        with self.assertRaises(ValueError):
+            replace(make_delivery_payload(), revocation_status="UNKNOWN")
+        with self.assertRaises(ValueError):
+            replace(work, run_ref=seal("Snapshot", "1"))
+        with self.assertRaises(ValueError):
+            replace(make_consent_event(), actor_ref=seal("AuthorityGrant", "1"))
+        with self.assertRaises(ValueError):
+            replace(ledger, event_refs=(seal("ConsentLedger", "1"),),
+                    head_ref=seal("ConsentLedger", "1"))
+
+    def test_row8_strict_payloads(self):
+        for value, decoder in (
+                (make_disclosure(), g.decode_disclosure),
+                (make_consent_ledger(), g.decode_consent_ledger),
+                (make_delivery_payload(), g.decode_delivery_payload)):
             encoded = g.encode_payload(value)
             parsed = json.loads(encoded)
             with self.assertRaises(ValueError):

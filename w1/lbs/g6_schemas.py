@@ -63,8 +63,10 @@ the existing code at the base commit. In table/construction order:
     unknown/conflicting/unsupported/empty common subsets prevent substantive
     release when enforced later. Model-analyzed subset remains UNKNOWN.
  8. ``Disclosure``, ``ConsentEvent``, ``ConsentLedger``,
-    ``ReleasedRecord``, ``DeliveryPayload`` -- OPEN-G7 (line 294); final
-    disclosure/release follows subsets/evaluation (2.4 line 94).
+    ``ReleasedRecord``, ``DeliveryPayload`` -- successor payload codecs are
+    implemented below. Final disclosure follows subsets/evaluation (2.4
+    line 94); authority, authentication, ordering, recheck and delivery
+    remain OPEN-G7.
  9. ``RegistryEvent``, ``LBSRegistry``, registry/list codec -- OPEN-G6
     (line 295); acceptance history appended last (section 14 step 12).
 10. ``CurrentState``, ``LBSObserver`` -- runtime helpers, not durable
@@ -322,6 +324,15 @@ A20. ``StageSubset`` and ``SubmittedSubset`` are payload-only successor
     model-analyzed subset remains ``UNKNOWN`` and is not a field here. No
     downstream preservation or release claim is made. Rows 8-12 remain OPEN;
     G6 remains OPEN and Q6 FAIL.
+A21. ``Disclosure``, ``ConsentEvent``, ``ConsentLedger``, ``ReleasedRecord``
+    and ``DeliveryPayload`` are payload-only successor values containing
+    typed references, never inline legacy records. Final Disclosure follows
+    SubmittedSubset/evaluation. ConsentEvent carries both consent dimensions
+    separately; the codec does not evaluate either grant. It does not establish
+    authority, authentication, ledger ordering/chain validity, current recheck,
+    revocation or delivery. Model-analyzed subset remains UNKNOWN and
+    downstream preservation remains None; neither is a field. Rows 9-12
+    remain OPEN; G6 remains OPEN and Q6 FAIL.
 """
 from dataclasses import dataclass
 import json
@@ -347,7 +358,7 @@ FAMILY_ROWS = (
       "Gate", "RunDecision", "ClaimReferences"), "OPEN-G6; post-Attempt"),
     (("StageSubset", "SubmittedSubset"), "OPEN-G6; post-Attempt"),
     (("Disclosure", "ConsentEvent", "ConsentLedger", "ReleasedRecord",
-      "DeliveryPayload"), "OPEN-G7; final disclosure/release last"),
+      "DeliveryPayload"), "successor payload codecs; authority/recheck/delivery OPEN-G7"),
     (("RegistryEvent", "LBSRegistry"), "OPEN-G6; acceptance history last"),
     (("CurrentState", "LBSObserver"), "runtime helpers; no durable codec"),
     (("StoreEnvelope", "Journal", "Anchor", "VerifierEnvelope",
@@ -371,6 +382,9 @@ IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
     "Transformation", "RegionEvidence", "ReviewReceipt", "Observation",
     "Verification", "StageDecision", "IntegrityDecision", "Gate",
     "RunDecision", "ClaimReferences", "StageSubset", "SubmittedSubset")
+IMPLEMENTED_FAMILIES += (
+    "Disclosure", "ConsentEvent", "ConsentLedger", "ReleasedRecord",
+    "DeliveryPayload")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -913,6 +927,214 @@ def _validate_subset_regions(regions):
         previous = (key, region)
 
 
+@dataclass(frozen=True, kw_only=True)
+class Disclosure(c.Value):
+    phase: str
+    issued_at: int
+    run_ref: c.SealRef
+    snapshot_ref: c.SealRef
+    qualification_ref: c.SealRef
+    deployment_ref: c.SealRef
+    observer_ref: c.SealRef
+    original_requested_scope: tuple[c.Region, ...]
+    admitted_source_scope: tuple[c.Region, ...]
+    proposed_source_scope: tuple[c.Region, ...]
+    known_omissions: tuple[c.Region, ...]
+    duty_refs: tuple[c.SealRef, ...]
+    service_limitations: str
+    findings_limitations: str
+    trust_assumptions: str
+    operating_envelope_ref: c.SealRef
+    actual_conditions_ref: c.SealRef
+    submitted_subset_ref: c.SealRef | None
+    verification_ref: c.SealRef | None
+    claim_references_ref: c.SealRef | None
+    result_refs: tuple[c.SealRef, ...]
+    raw_response_digests: tuple[str, ...]
+    result_text_digests: tuple[str, ...]
+    report_ref: c.BlobRef | None
+    work_disclosure_ref: c.SealRef | None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.phase not in ("work", "release"):
+            raise ValueError("unsupported disclosure phase")
+        for ref, target in (
+                (self.run_ref, "Run"), (self.snapshot_ref, "Snapshot"),
+                (self.qualification_ref, "QualificationRecord"),
+                (self.deployment_ref, "Deployment"),
+                (self.observer_ref, "ObserverAuthority"),
+                (self.operating_envelope_ref, "OperatingEnvelope"),
+                (self.actual_conditions_ref, "ActualConditions")):
+            c.expect(ref, target)
+        if (len(self.duty_refs) != 2
+                or len({ref.digest for ref in self.duty_refs}) != 2):
+            raise ValueError("two unique duty references required")
+        for ref in self.duty_refs:
+            c.expect(ref, "DutyTerms")
+        for regions in (self.original_requested_scope,
+                        self.admitted_source_scope,
+                        self.proposed_source_scope, self.known_omissions):
+            _validate_subset_regions(regions)
+        if not self.original_requested_scope or not self.admitted_source_scope:
+            raise ValueError("original and admitted scopes are required")
+        for value in (self.service_limitations, self.findings_limitations,
+                      self.trust_assumptions):
+            if not value:
+                raise ValueError("disclosure limitations must be nonempty")
+        if self.submitted_subset_ref is not None:
+            c.expect(self.submitted_subset_ref, "SubmittedSubset")
+        if self.verification_ref is not None:
+            c.expect(self.verification_ref, "Verification")
+        if self.claim_references_ref is not None:
+            c.expect(self.claim_references_ref, "ClaimReferences")
+        if self.report_ref is not None:
+            c.expect(self.report_ref, "Report")
+        if self.work_disclosure_ref is not None:
+            c.expect(self.work_disclosure_ref, "Disclosure")
+        for ref in self.result_refs:
+            c.expect(ref, "Result")
+        for digest in (*self.raw_response_digests, *self.result_text_digests):
+            c.hex32(digest)
+        if self.phase == "work":
+            if (self.proposed_source_scope != self.admitted_source_scope
+                    or self.submitted_subset_ref is not None
+                    or self.verification_ref is not None
+                    or self.claim_references_ref is not None
+                    or self.result_refs or self.raw_response_digests
+                    or self.result_text_digests or self.report_ref is not None
+                    or self.work_disclosure_ref is not None):
+                raise ValueError("work disclosure contains final fields")
+        elif (self.proposed_source_scope
+              or self.submitted_subset_ref is None
+              or self.verification_ref is None
+              or self.claim_references_ref is None
+              or self.report_ref is None
+              or self.work_disclosure_ref is None
+              or len(self.result_refs) != 2
+              or len({ref.digest for ref in self.result_refs}) != 2
+              or len(self.raw_response_digests) != 2
+              or len(set(self.raw_response_digests)) != 2
+              or len(self.result_text_digests) != 2
+              or len(set(self.result_text_digests)) != 2):
+            raise ValueError("release disclosure requires final references")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConsentEvent(c.Value):
+    sequence: int
+    previous_ref: c.SealRef | None
+    occurred_at: int
+    actor_ref: c.SealRef
+    authentication_ref: c.SealRef
+    decision_ref: c.SealRef
+    disclosure_ref: c.SealRef
+    phase: str
+    action: str
+    dimension: str | None
+    invalidated_grant_refs: tuple[c.SealRef, ...]
+    reason: str | None
+    replacement_disclosure_ref: c.SealRef | None
+
+    def __post_init__(self):
+        super().__post_init__()
+        for ref, target in (
+                (self.actor_ref, "ConsentAuthority"),
+                (self.authentication_ref, "AuthenticationEvidence"),
+                (self.decision_ref, "ConsentDecision"),
+                (self.disclosure_ref, "Disclosure")):
+            c.expect(ref, target)
+        if self.previous_ref is not None:
+            c.expect(self.previous_ref, "ConsentEvent")
+        if (self.sequence == 0) != (self.previous_ref is None):
+            raise ValueError("consent sequence and previous reference disagree")
+        if self.phase not in ("work", "release"):
+            raise ValueError("unsupported consent phase")
+        if self.action not in ("authorize", "revise", "cancel", "invalidate"):
+            raise ValueError("unsupported consent action")
+        if self.action == "authorize":
+            if self.dimension not in ("scope", "profile"):
+                raise ValueError("authorization requires a consent dimension")
+        elif self.dimension is not None:
+            raise ValueError("control event has no consent dimension")
+        for ref in self.invalidated_grant_refs:
+            c.expect(ref, "ConsentEvent")
+        if len({ref.digest for ref in self.invalidated_grant_refs}) != len(
+                self.invalidated_grant_refs):
+            raise ValueError("duplicate invalidated grant reference")
+        if self.replacement_disclosure_ref is not None:
+            c.expect(self.replacement_disclosure_ref, "Disclosure")
+        if self.action == "invalidate":
+            if not self.invalidated_grant_refs or not self.reason:
+                raise ValueError("invalidation requires grants and a reason")
+        elif (self.invalidated_grant_refs or self.reason is not None
+              or self.replacement_disclosure_ref is not None):
+            raise ValueError("invalidation metadata on another action")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConsentLedger(c.Value):
+    event_refs: tuple[c.SealRef, ...]
+    head_ref: c.SealRef | None
+
+    def __post_init__(self):
+        super().__post_init__()
+        for ref in self.event_refs:
+            c.expect(ref, "ConsentEvent")
+        if len({ref.digest for ref in self.event_refs}) != len(self.event_refs):
+            raise ValueError("duplicate consent event reference")
+        if ((not self.event_refs and self.head_ref is not None)
+                or (self.event_refs and self.head_ref != self.event_refs[-1])):
+            raise ValueError("consent ledger head must match its event references")
+        if self.head_ref is not None:
+            c.expect(self.head_ref, "ConsentEvent")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReleasedRecord(c.Value):
+    disclosure_ref: c.SealRef
+    consent_ledger_ref: c.SealRef
+    work_grant_refs: tuple[c.SealRef, ...]
+    release_grant_refs: tuple[c.SealRef, ...]
+    verification_ref: c.SealRef
+    released_at: int
+    claim: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.disclosure_ref, "Disclosure")
+        c.expect(self.consent_ledger_ref, "ConsentLedger")
+        c.expect(self.verification_ref, "Verification")
+        for refs in (self.work_grant_refs, self.release_grant_refs):
+            if len(refs) != 2 or len({ref.digest for ref in refs}) != 2:
+                raise ValueError("two unique consent grants required")
+            for ref in refs:
+                c.expect(ref, "ConsentEvent")
+        grant_digests = [ref.digest for ref in (
+            *self.work_grant_refs, *self.release_grant_refs)]
+        if len(set(grant_digests)) != 4:
+            raise ValueError("work and release grants must be distinct")
+        if "LIMITED LOOPBACK ANALYSIS" not in self.claim:
+            raise ValueError("limited loopback claim marker required")
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeliveryPayload(c.Value):
+    released_record_ref: c.SealRef
+    qualification_id: str
+    qualification_record_ref: c.SealRef
+    report_ref: c.BlobRef
+    revocation_status: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.released_record_ref, "ReleasedRecord")
+        c.expect(self.qualification_record_ref, "QualificationRecord")
+        c.expect(self.report_ref, "Report")
+        if self.revocation_status != "EFFECTIVE":
+            raise ValueError("revocation status must be effective")
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          StageSubset, SubmittedSubset)
@@ -1363,7 +1585,8 @@ TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          RevocationEvent, RevocationLog, Mapping, Literal, Transformation,
          RegionEvidence, ReviewReceipt, Observation, Verification,
          StageDecision, IntegrityDecision, Gate, RunDecision,
-         ClaimReferences, StageSubset, SubmittedSubset)
+         ClaimReferences, StageSubset, SubmittedSubset, Disclosure,
+         ConsentEvent, ConsentLedger, ReleasedRecord, DeliveryPayload)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -1759,6 +1982,56 @@ def encode_submitted_subset(value):
 
 def decode_submitted_subset(encoded):
     return decode_payload("SubmittedSubset", encoded)
+
+
+def encode_disclosure(value):
+    if type(value) is not Disclosure:
+        raise TypeError("exact Disclosure required")
+    return encode_payload(value)
+
+
+def decode_disclosure(encoded):
+    return decode_payload("Disclosure", encoded)
+
+
+def encode_consent_event(value):
+    if type(value) is not ConsentEvent:
+        raise TypeError("exact ConsentEvent required")
+    return encode_payload(value)
+
+
+def decode_consent_event(encoded):
+    return decode_payload("ConsentEvent", encoded)
+
+
+def encode_consent_ledger(value):
+    if type(value) is not ConsentLedger:
+        raise TypeError("exact ConsentLedger required")
+    return encode_payload(value)
+
+
+def decode_consent_ledger(encoded):
+    return decode_payload("ConsentLedger", encoded)
+
+
+def encode_released_record(value):
+    if type(value) is not ReleasedRecord:
+        raise TypeError("exact ReleasedRecord required")
+    return encode_payload(value)
+
+
+def decode_released_record(encoded):
+    return decode_payload("ReleasedRecord", encoded)
+
+
+def encode_delivery_payload(value):
+    if type(value) is not DeliveryPayload:
+        raise TypeError("exact DeliveryPayload required")
+    return encode_payload(value)
+
+
+def decode_delivery_payload(encoded):
+    return decode_payload("DeliveryPayload", encoded)
 
 
 def encode_attempt_id(value):

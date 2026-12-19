@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 85,
+    "excluded": 90,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -190,6 +190,24 @@
     },
     {
       "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ConsentEvent",
+      "reason": "G6 successor payload codec carries typed references only; consent authority and authentication remain OPEN-G7; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ConsentLedger",
+      "reason": "G6 successor payload codec carries event references only; chain ordering and current-head authority remain OPEN-G7; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "DeliveryPayload",
+      "reason": "G6 successor payload codec carries a report BlobRef only; delivery and publication remain OPEN-G7; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
       "module": null,
       "name": "DeployedIdentity",
       "reason": "runtime supplied-bytes struct (w1/lbs/service_spec.py), not a B/E payload"
@@ -199,6 +217,12 @@
       "module": null,
       "name": "Deployment",
       "reason": "successor producer fields OPEN-G4 (spec 2.4, 10.4); only the legacy lbs-schema-v1 class exists in evidence.py"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "Disclosure",
+      "reason": "G6 successor payload codec carries typed references only; consent authority and release semantics remain OPEN-G7; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -451,6 +475,12 @@
       "module": "w1.lbs.g6_schemas",
       "name": "RegionEvidence",
       "reason": "G6 successor payload codec exists, but capture and transformation evidence remain OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ReleasedRecord",
+      "reason": "G6 successor payload codec carries typed references only; acceptance and release recheck remain OPEN-G7; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
