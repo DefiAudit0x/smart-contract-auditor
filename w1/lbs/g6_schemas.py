@@ -1,5 +1,6 @@
 """G6 payload codecs: first set plus Connection, RequestPreparation, TransportHandoff,
-RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof, Submission, Attempt.
+RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof, Submission, Attempt,
+HistoryEvent, ObserverAuthority.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
@@ -7,7 +8,8 @@ claim is made here: this module covers the first family set (below) and
 Connection (connection facts), RequestPreparation (request/preparation)
 TransportHandoff (local acceptance/handoff), RawResponseExtraction (raw
 response/extraction), HandoffResponseProof (response capture binding), Result,
-RoundTripProof, Submission, and the final Attempt as the next implemented
+RoundTripProof, Submission, final Attempt, HistoryEvent, and ObserverAuthority
+as the implemented
 steps. Capture format and producer authentication remain OPEN-G4/G6.
 Remaining families stay unresolved/OPEN as listed; G6 remains OPEN and Q6
 FAIL.
@@ -34,10 +36,11 @@ the existing code at the base commit. In table/construction order:
     -> connection facts -> local acceptance/handoff -> raw
     response/extraction -> HandoffResponseProof -> Result/RoundTripProof
     -> Submission -> final Attempt. Attempt is now implemented below;
-    HistoryEvent remains OPEN.
+    HistoryEvent is implemented below.
  4. ``ObserverAuthority``, ``IssuerAuthority``, ``ObservedIdentity``,
     ``RevocationEvent``, ``RevocationLog`` -- OPEN-G4/G5/G6 (line 290);
-    ObserverAuthority successor depends on prior ObserverAuthorization /
+    ObserverAuthority is implemented below; its successor depends on prior
+    ObserverAuthorization /
     TrustRules / ValidityRules / RevocationRules (2.4 lines 83-84, 10.4
     line 300).
  5. ``Mapping``, ``Literal``, ``Transformation``, ``RegionEvidence``,
@@ -96,8 +99,8 @@ exact-payload families but are NOT closure-resolved roots: their seal
 targets / embedded envelopes include the unresolved ``Deployment`` and
 ``ObserverAuthority`` successors (sections 3.2/3.5; 10.4 line 300), so a
 closed codec for them cannot be built in this slice. They remain unresolved below; HandoffResponseProof capture format and producer
-authentication remain OPEN, as do remaining row-3+ families
-(``HistoryEvent`` and rows 4-12).
+authentication remain OPEN, as do remaining row-4+ families
+(rows 4-12).
 
 Exact fields (no defaults anywhere; every field required)
 -----------------------------------------------------------
@@ -237,8 +240,7 @@ A13. Legacy ``Submission`` is adapted to a payload-only successor. Inline
     signature is defined. The codec does not establish capture method or
     authority, producer authentication, send evidence validity, digest/blob
     recomputation, prompt/entity JSON recomputation, deployment qualification,
-    or provider receipt/completion; these remain OPEN-G4/G6. Final Attempt
-    and HistoryEvent remain OPEN at the time of this assumption. G6 OPEN
+    or provider receipt/completion; these remain OPEN-G4/G6. G6 OPEN
     Q6 FAIL.
 A14. Legacy ``Attempt`` is adapted to a payload-only successor. Its inline
     ``Submission`` and ``HistoryEvent`` values become typed SealRefs, with
@@ -248,8 +250,24 @@ A14. Legacy ``Attempt`` is adapted to a payload-only successor. Its inline
     release Disclosure of row 8. The codec does not establish submission/
     history binding consistency, history sequence/previous-chain/created-first,
     prior-attempt retention membership, capture/producer authority, or provider
-    receipt/completion; resolver/runtime checks remain OPEN-G4/G6. HistoryEvent
-    codec and rows 4-12 remain OPEN. G6 OPEN Q6 FAIL; no closure claim.
+    receipt/completion; resolver/runtime checks remain OPEN-G4/G6. Rows 4-12
+    remain OPEN. G6 OPEN Q6 FAIL; no closure claim.
+A15. Legacy ``HistoryEvent`` is adapted to a payload-only successor. The codec
+    does not establish actor authority, evidence meaning, chain-binding
+    consistency, prior-attempt terminal retention, invalidation effect, or
+    replacement validity. Rows 4-12 remain OPEN. G6 OPEN Q6 FAIL; no closure
+    claim.
+A16. Legacy ``ObserverAuthority`` retains its identity, version, configuration,
+    method, scope, trust, rules and approval fields, with successor typed
+    SealRefs per section 2.4 (scope ``S[ObserverScopeTerms]``, trust
+    ``S[TrustRules]``, effective ``S[ValidityRules]``, revocation
+    ``S[RevocationRules]``, approval ``S[ObserverAuthorization]``) and hex32
+    implementation/configuration digests. Payload only, no envelope or
+    signature. The codec does not establish approval/trust/rules validity,
+    implementation/configuration measurement, scope matching, or producer
+    authentication. ``IssuerAuthority``, ``ObservedIdentity``,
+    ``RevocationEvent``, ``RevocationLog`` and rows 5-12 remain OPEN. G6 OPEN
+    Q6 FAIL; no closure claim.
 """
 from dataclasses import dataclass
 import json
@@ -293,7 +311,8 @@ FIRST_FAMILY_SET = ("Scope", "Run", "Stage", "Binding")
 IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
     "Connection", "RequestPreparation", "TransportHandoff",
     "RawResponseExtraction", "HandoffResponseProof", "Result",
-    "RoundTripProof", "Submission", "Attempt")
+    "RoundTripProof", "Submission", "Attempt", "HistoryEvent",
+    "ObserverAuthority")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -676,10 +695,79 @@ class Attempt(c.Value):
             raise ValueError("duplicate retained attempt reference")
 
 
+@dataclass(frozen=True, kw_only=True)
+class HistoryEvent(c.Value):
+    binding: Binding
+    sequence: int
+    kind: str
+    actor_ref: c.SealRef
+    occurred_at: int
+    reason_ref: c.SealRef
+    evidence_ref: c.SealRef
+    previous_ref: c.SealRef | None
+    prior_attempt_ref: c.SealRef | None
+    invalidated_grant_refs: tuple[c.SealRef, ...]
+    replacement_disclosure_ref: c.SealRef | None
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.actor_ref, "AuthorityGrant")
+        c.expect(self.reason_ref, "Reason")
+        c.expect(self.evidence_ref, "HistoryEvidence")
+        if self.previous_ref is not None:
+            c.expect(self.previous_ref, "HistoryEvent")
+        if self.prior_attempt_ref is not None:
+            c.expect(self.prior_attempt_ref, "Attempt")
+        for ref in self.invalidated_grant_refs:
+            c.expect(ref, "AuthorityGrant")
+        if self.replacement_disclosure_ref is not None:
+            c.expect(self.replacement_disclosure_ref, "Disclosure")
+        if self.kind not in (
+                "created", "change", "supersession", "failure", "partial_send",
+                "timeout", "retry", "cancellation", "revocation",
+                "re_evaluation", "completed"):
+            raise ValueError("unknown history event")
+        if self.sequence == 0:
+            if self.kind != "created" or self.previous_ref is not None:
+                raise ValueError("sequence zero requires created without previous")
+        elif self.previous_ref is None:
+            raise ValueError("later history event requires previous")
+        if self.kind == "retry" and self.prior_attempt_ref is None:
+            raise ValueError("retry requires prior attempt")
+        if len({ref.digest for ref in self.invalidated_grant_refs}) != len(
+                self.invalidated_grant_refs):
+            raise ValueError("duplicate invalidated grant reference")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ObserverAuthority(c.Value):
+    observer_id: str
+    implementation_version: str
+    implementation_digest: str
+    configuration_digest: str
+    evidence_method: str
+    scope_ref: c.SealRef
+    trust_basis_ref: c.SealRef
+    effective_rules_ref: c.SealRef
+    revocation_rules_ref: c.SealRef
+    approval_ref: c.SealRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.hex32(self.implementation_digest)
+        c.hex32(self.configuration_digest)
+        c.expect(self.scope_ref, "ObserverScopeTerms")
+        c.expect(self.trust_basis_ref, "TrustRules")
+        c.expect(self.effective_rules_ref, "ValidityRules")
+        c.expect(self.revocation_rules_ref, "RevocationRules")
+        c.expect(self.approval_ref, "ObserverAuthorization")
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          TransportHandoff, RawResponseExtraction, HandoffResponseProof,
-         Result, RoundTripProof, Submission, Attempt)
+         Result, RoundTripProof, Submission, Attempt, HistoryEvent,
+         ObserverAuthority)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -875,6 +963,26 @@ def encode_attempt(value):
 
 def decode_attempt(encoded):
     return decode_payload("Attempt", encoded)
+
+
+def encode_history_event(value):
+    if type(value) is not HistoryEvent:
+        raise ValueError("exact HistoryEvent required")
+    return encode_payload(value)
+
+
+def decode_history_event(encoded):
+    return decode_payload("HistoryEvent", encoded)
+
+
+def encode_observer_authority(value):
+    if type(value) is not ObserverAuthority:
+        raise ValueError("exact ObserverAuthority required")
+    return encode_payload(value)
+
+
+def decode_observer_authority(encoded):
+    return decode_payload("ObserverAuthority", encoded)
 
 
 def encode_attempt_id(value):

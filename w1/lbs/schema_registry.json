@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 66,
+    "excluded": 68,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -232,6 +232,12 @@
     },
     {
       "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "HistoryEvent",
+      "reason": "G6 successor payload codec exists, but actor authority, evidence meaning, chain binding, prior-attempt retention, invalidation effect and replacement validity remain OPEN-G4/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
       "module": "w1.lbs.service_spec",
       "name": "InstalledServiceSpec",
       "reason": "installed-service pin (lbs-installed-service/v*), not a consolidated-design-v1 B/E payload"
@@ -289,6 +295,12 @@
       "module": null,
       "name": "NetworkNamespaceEvidence",
       "reason": "capture schema OPEN-G4 (spec 2.4); referenced as a seal target only"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ObserverAuthority",
+      "reason": "G6 successor payload codec exists, but approval/trust/rules validity, implementation/configuration measurement, scope matching and producer authentication remain OPEN-G4/G5/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",

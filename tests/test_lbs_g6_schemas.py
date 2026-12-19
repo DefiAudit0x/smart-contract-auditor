@@ -218,6 +218,35 @@ def make_attempt(stage):
         retained_attempt_refs=(seal("Attempt", "7"),))
 
 
+def make_history_event(stage, sequence=1, kind="change"):
+    return g.HistoryEvent(
+        binding=make_binding(stage),
+        sequence=sequence,
+        kind=kind,
+        actor_ref=seal("AuthorityGrant", "1"),
+        occurred_at=0,
+        reason_ref=seal("Reason", "2"),
+        evidence_ref=seal("HistoryEvidence", "3"),
+        previous_ref=seal("HistoryEvent", "4") if sequence else None,
+        prior_attempt_ref=seal("Attempt", "5") if kind == "retry" else None,
+        invalidated_grant_refs=(seal("AuthorityGrant", "6"),),
+        replacement_disclosure_ref=seal("Disclosure", "7"))
+
+
+def make_observer_authority():
+    return g.ObserverAuthority(
+        observer_id="observer-1",
+        implementation_version="1.0.0",
+        implementation_digest="a" * 64,
+        configuration_digest="b" * 64,
+        evidence_method="attestation",
+        scope_ref=seal("ObserverScopeTerms", "1"),
+        trust_basis_ref=seal("TrustRules", "2"),
+        effective_rules_ref=seal("ValidityRules", "3"),
+        revocation_rules_ref=seal("RevocationRules", "4"),
+        approval_ref=seal("ObserverAuthorization", "5"))
+
+
 class G6FirstSetTests(unittest.TestCase):
     def setUp(self):
         self.scope = make_scope()
@@ -243,7 +272,9 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "Result",
                                                 "RoundTripProof",
                                                 "Submission",
-                                                "Attempt"))
+                                                "Attempt",
+                                                "HistoryEvent",
+                                                "ObserverAuthority"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -252,6 +283,8 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertNotIn("HandoffResponseProof", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("Submission", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("Attempt", g.UNRESOLVED_FAMILIES)
+        self.assertNotIn("HistoryEvent", g.UNRESOLVED_FAMILIES)
+        self.assertNotIn("ObserverAuthority", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("ByteMapping", tuple(t.__name__ for t in g.TYPES))
         rows = g.FAMILY_ROWS
         # Full section 10.4 order pinned (rows 1-12 of the spec table).
@@ -264,9 +297,9 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertNotIn("HandoffResponseProof", rows[-1][0])
         all_names = [n for names, _ in rows for n in names]
         self.assertEqual(len(all_names), len(set(all_names)))
-        for later in ("HistoryEvent",
-                      "Qualification",
-                      "QualificationRecord", "Admission", "ObserverAuthority",
+        for later in ("Qualification",
+                      "QualificationRecord", "Admission", "IssuerAuthority",
+                      "RevocationEvent",
                       "Deployment", "StageSubset", "Disclosure",
                       "RegistryEvent", "WorkerLease", "LedgerEvent"):
             self.assertIn(later, all_names)
@@ -1053,6 +1086,113 @@ class G6FirstSetTests(unittest.TestCase):
         for bad in (encoded + b" ", b"\n" + encoded):
             with self.subTest(noncanonical=bad[:20]), self.assertRaises(ValueError):
                 g.decode_attempt(bad)
+
+
+    def test_history_event_roundtrip_generic_membership_and_created_variant(self):
+        for value in (make_history_event(self.stage),
+                      make_history_event(self.stage, sequence=0, kind="created")):
+            encoded = g.encode_history_event(value)
+            self.assertEqual(g.decode_history_event(encoded), value)
+            self.assertEqual(g.encode_payload(value), encoded)
+            self.assertEqual(g.decode_payload("HistoryEvent", encoded), value)
+            self.assertEqual(
+                g.encode_history_event(g.decode_history_event(encoded)), encoded)
+        empty = replace(make_history_event(self.stage), invalidated_grant_refs=())
+        self.assertEqual(g.decode_history_event(g.encode_history_event(empty)), empty)
+        with self.assertRaises(ValueError):
+            g.encode_history_event(self.binding)
+        self.assertIn("HistoryEvent", g.IMPLEMENTED_FAMILIES)
+        self.assertNotIn("HistoryEvent", g.UNRESOLVED_FAMILIES)
+        self.assertEqual(tuple(t.__name__ for t in g.TYPES),
+                         g.IMPLEMENTED_FAMILIES)
+
+    def test_history_event_rejects_targets_and_constraints(self):
+        value = make_history_event(self.stage)
+        created = make_history_event(self.stage, sequence=0, kind="created")
+        cases = [
+            ("actor_ref", seal("Run", "1")),
+            ("reason_ref", seal("Run", "2")),
+            ("evidence_ref", seal("Run", "3")),
+            ("previous_ref", seal("Run", "4")),
+            ("prior_attempt_ref", seal("Run", "5")),
+            ("invalidated_grant_refs", (seal("Reason", "6"),)),
+            ("replacement_disclosure_ref", seal("Reason", "7")),
+            ("kind", "unknown"),
+        ]
+        for field, bad in cases:
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError):
+                    replace(value, **{field: bad})
+                parsed = json.loads(g.encode_history_event(value))
+                parsed[field] = c.primitive(bad)
+                with self.assertRaises(ValueError):
+                    g.decode_history_event(c.canonical_json(parsed))
+        for base, changes in (
+                (created, {"kind": "change"}),
+                (created, {"previous_ref": seal("HistoryEvent", "8")}),
+                (value, {"previous_ref": None}),
+                (value, {"kind": "retry"}),
+                (value, {"invalidated_grant_refs": (
+                    seal("AuthorityGrant", "6"), seal("AuthorityGrant", "6"))}),
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(base, **changes)
+
+    def test_history_event_strict_payload(self):
+        encoded = g.encode_history_event(make_history_event(self.stage))
+        parsed = json.loads(encoded)
+        with self.assertRaises(ValueError):
+            g.decode_history_event(c.canonical_json(dict(parsed, extra=1)))
+        for field in parsed:
+            missing = dict(parsed)
+            del missing[field]
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                g.decode_history_event(c.canonical_json(missing))
+        for bad in (encoded + b" ", b"\n" + encoded,
+                    json.dumps(parsed, sort_keys=True).encode("utf-8")):
+            with self.subTest(noncanonical=bad[:20]), self.assertRaises(ValueError):
+                g.decode_history_event(bad)
+
+    def test_observer_authority_roundtrip_generic_and_membership(self):
+        value = make_observer_authority()
+        encoded = g.encode_observer_authority(value)
+        self.assertEqual(g.decode_observer_authority(encoded), value)
+        self.assertEqual(g.encode_payload(value), encoded)
+        self.assertEqual(g.decode_payload("ObserverAuthority", encoded), value)
+        self.assertIn("ObserverAuthority", g.IMPLEMENTED_FAMILIES)
+        self.assertNotIn("ObserverAuthority", g.UNRESOLVED_FAMILIES)
+        with self.assertRaises(ValueError):
+            g.encode_observer_authority(self.binding)
+
+    def test_observer_authority_rejects_wrong_targets_and_digests(self):
+        value = make_observer_authority()
+        for field in ("scope_ref", "trust_basis_ref", "effective_rules_ref",
+                      "revocation_rules_ref", "approval_ref"):
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError):
+                    replace(value, **{field: seal("Run", "9")})
+                parsed = json.loads(g.encode_observer_authority(value))
+                parsed[field] = c.primitive(seal("Run", "9"))
+                with self.assertRaises(ValueError):
+                    g.decode_observer_authority(c.canonical_json(parsed))
+        for field in ("implementation_digest", "configuration_digest"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                replace(value, **{field: "a" * 63})
+
+    def test_observer_authority_strict_payload(self):
+        encoded = g.encode_observer_authority(make_observer_authority())
+        parsed = json.loads(encoded)
+        with self.assertRaises(ValueError):
+            g.decode_observer_authority(c.canonical_json(dict(parsed, extra=1)))
+        for field in parsed:
+            missing = dict(parsed)
+            del missing[field]
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                g.decode_observer_authority(c.canonical_json(missing))
+        for bad in (encoded + b" ", b"\n" + encoded,
+                    json.dumps(parsed, sort_keys=True).encode("utf-8")):
+            with self.subTest(noncanonical=bad[:20]), self.assertRaises(ValueError):
+                g.decode_observer_authority(bad)
 
 
 if __name__ == "__main__":
