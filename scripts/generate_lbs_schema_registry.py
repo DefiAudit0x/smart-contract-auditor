@@ -170,6 +170,8 @@ EXCLUDED_VALUE_TYPES = {
     "ConsentLedger": "G6 successor payload codec carries event references only; chain ordering and current-head authority remain OPEN-G7; excluded from G5 closed registry",
     "ReleasedRecord": "G6 successor payload codec carries typed references only; acceptance and release recheck remain OPEN-G7; excluded from G5 closed registry",
     "DeliveryPayload": "G6 successor payload codec carries a report BlobRef only; delivery and publication remain OPEN-G7; excluded from G5 closed registry",
+    "RegistryEvent": "G6 successor payload codec carries typed references only; acceptance computation and authority remain OPEN-G6; excluded from G5 closed registry",
+    "LBSRegistry": "G6 successor payload codec carries event and trusted-root references only; chain ordering, anchoring and acceptance computation remain OPEN-G6; excluded from G5 closed registry",
     "TransportHandoff": "G6 successor payload codec exists, but DispatchAuthorization/AdmissionEvent/LedgerEvent targets are not recursively closed and atomic local acceptance/anchor evidence is runtime OPEN-G3/G6; excluded from G5 closed registry",
     "RawResponseExtraction": "G6 successor payload codec exists, but capture authority and digest/extraction recomputation remain OPEN-G4/G6; excluded from G5 closed registry",
     "HandoffResponseProof": "G6 successor payload codec exists, but capture format and producer authentication remain OPEN-G4/G6; excluded from G5 closed registry",

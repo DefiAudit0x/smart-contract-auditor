@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 90,
+    "excluded": 92,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -304,6 +304,12 @@
     },
     {
       "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "LBSRegistry",
+      "reason": "G6 successor payload codec carries event and trusted-root references only; chain ordering, anchoring and acceptance computation remain OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
       "module": null,
       "name": "LeaseRevocationEvent",
       "reason": "spec 5.2 payload exact, but prior_lease_ref targets OPEN WorkerLease; no Value codec exists at base"
@@ -475,6 +481,12 @@
       "module": "w1.lbs.g6_schemas",
       "name": "RegionEvidence",
       "reason": "G6 successor payload codec exists, but capture and transformation evidence remain OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "RegistryEvent",
+      "reason": "G6 successor payload codec carries typed references only; acceptance computation and authority remain OPEN-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
