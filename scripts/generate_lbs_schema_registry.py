@@ -156,6 +156,7 @@ EXCLUDED_VALUE_TYPES = {
     "HandoffResponseProof": "G6 successor payload codec exists, but capture format and producer authentication remain OPEN-G4/G6; excluded from G5 closed registry",
     "Result": "G6 successor payload codec exists, but capture authority, producer authentication, digest/blob recomputation and extraction recomputation remain OPEN-G4/G6; excluded from G5 closed registry",
     "RoundTripProof": "G6 successor payload codec exists, but capture authority, producer authentication and digest/prompt recomputation remain OPEN-G4/G6; excluded from G5 closed registry",
+    "Submission": "G6 successor payload codec exists, but capture method/authority, producer authentication, send evidence validity, digest/blob and prompt/entity recomputation, deployment qualification and provider receipt/completion remain OPEN-G4/G6; excluded from G5 closed registry",
     "SourceReceipt": "spec 4.2 field set is exact, but admission_ref/observation_ref bind AdmissionEvent/BindingObservation, which are not recursively closed (above)",
     "RoleKeyEvent": "spec 9 field set is exact, but its genesis authority-reference exception is tied to root trust provisioning, which remains OPEN-G5; excluded from this slice, no root-custody claim made",
     "ProcessingEvent": "instance-ledger internal record (w1/lbs/recovery.py, instance LEDGER_RECORD_TYPES); not a consolidated-design B/E payload in spec sections 2-9",

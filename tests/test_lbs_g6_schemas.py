@@ -177,6 +177,35 @@ def make_round_trip_proof(stage):
         result_text_digest="d" * 64)
 
 
+def make_submission(stage, successful=True):
+    delivered = blob("DeliveredEntity", 5, "e") if successful else None
+    decoded = blob("DecodedPrompt", 12, "d") if successful else None
+    return g.Submission(
+        binding=make_binding(stage),
+        observer_authority_ref=seal("ObserverAuthority", "1"),
+        deployment_ref=seal("Deployment", "2"),
+        connection_ref=seal("Connection", "3"),
+        prepared_prompt_ref=blob("PreparedPrompt", 12, "d"),
+        prepared_entity_ref=blob("PreparedEntity", 5, "e"),
+        delivered_entity_ref=delivered,
+        decoded_prompt_ref=decoded,
+        preparation_change_ref=None,
+        capture_point="producer-http-client-send",
+        capture_method_ref=seal("CaptureMethod", "4"),
+        capture_kind="DELIVERED" if successful else "PREPARED",
+        send_outcome="complete" if successful else "failure",
+        handoff_order=1,
+        response_order=2 if successful else None,
+        send_evidence_ref=seal("SendEvidence", "5"),
+        method="POST",
+        path="/api/generate",
+        authenticated=False,
+        fresh_invocation=successful,
+        handoff_response_proof_ref=(
+            seal("HandoffResponseProof", "6") if successful else None),
+        round_trip_proof_ref=seal("RoundTripProof", "7") if successful else None,
+        result_ref=seal("Result", "8") if successful else None)
+
 
 class G6FirstSetTests(unittest.TestCase):
     def setUp(self):
@@ -201,13 +230,15 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "RawResponseExtraction",
                                                 "HandoffResponseProof",
                                                 "Result",
-                                                "RoundTripProof"))
+                                                "RoundTripProof",
+                                                "Submission"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("TransportHandoff", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RawResponseExtraction", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("HandoffResponseProof", g.UNRESOLVED_FAMILIES)
+        self.assertNotIn("Submission", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("ByteMapping", tuple(t.__name__ for t in g.TYPES))
         rows = g.FAMILY_ROWS
         # Full section 10.4 order pinned (rows 1-12 of the spec table).
@@ -220,7 +251,7 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertNotIn("HandoffResponseProof", rows[-1][0])
         all_names = [n for names, _ in rows for n in names]
         self.assertEqual(len(all_names), len(set(all_names)))
-        for later in ("Attempt", "Submission", "HistoryEvent",
+        for later in ("Attempt", "HistoryEvent",
                       "Qualification",
                       "QualificationRecord", "Admission", "ObserverAuthority",
                       "Deployment", "StageSubset", "Disclosure",
@@ -874,6 +905,96 @@ class G6FirstSetTests(unittest.TestCase):
                     g.encode_payload(bad)
                 with self.assertRaises(ValueError):
                     g.encode_stage(bad)
+
+    def test_submission_roundtrip_and_failure_form(self):
+        for value in (make_submission(self.stage),
+                      make_submission(self.stage, successful=False)):
+            encoded = g.encode_submission(value)
+            self.assertEqual(g.decode_submission(encoded), value)
+            self.assertEqual(g.encode_payload(value), encoded)
+            self.assertEqual(g.decode_payload("Submission", encoded), value)
+            self.assertEqual(g.encode_submission(g.decode_submission(encoded)),
+                             encoded)
+        with self.assertRaises(ValueError):
+            g.encode_submission(self.binding)
+
+    def test_submission_rejects_bad_refs_fields_and_consistency(self):
+        value = make_submission(self.stage)
+        cases = [
+            ("observer_authority_ref", seal("Run", "1")),
+            ("deployment_ref", seal("Run", "2")),
+            ("connection_ref", seal("Run", "3")),
+            ("prepared_prompt_ref", blob("PreparedEntity", 1)),
+            ("prepared_entity_ref", blob("PreparedPrompt", 1)),
+            ("delivered_entity_ref", blob("PreparedEntity", 5)),
+            ("decoded_prompt_ref", blob("PreparedPrompt", 1)),
+            ("preparation_change_ref", seal("Run", "4")),
+            ("capture_method_ref", seal("Run", "5")),
+            ("send_evidence_ref", seal("Run", "6")),
+            ("handoff_response_proof_ref", seal("Result", "7")),
+            ("round_trip_proof_ref", seal("Result", "8")),
+            ("result_ref", seal("RoundTripProof", "9")),
+            ("prepared_prompt_ref", blob("PreparedPrompt", 0)),
+            ("prepared_entity_ref", blob("PreparedEntity", 0)),
+            ("capture_point", "other"),
+            ("method", "GET"),
+            ("path", "/other"),
+            ("authenticated", True),
+            ("capture_kind", "OTHER"),
+            ("send_outcome", "other"),
+            ("handoff_order", -1),
+            ("response_order", 1),
+            ("delivered_entity_ref", None),
+            ("decoded_prompt_ref", None),
+            ("response_order", None),
+            ("handoff_response_proof_ref", None),
+            ("round_trip_proof_ref", None),
+            ("capture_kind", "PREPARED"),
+            ("send_outcome", "partial"),
+            ("fresh_invocation", False),
+        ]
+        for field, bad in cases:
+            with self.subTest(field=field, bad=bad):
+                with self.assertRaises(ValueError):
+                    replace(value, **{field: bad})
+
+        prepared = make_submission(self.stage, successful=False)
+        with self.assertRaises(ValueError):
+            replace(prepared, capture_kind="DELIVERED",
+                    delivered_entity_ref=blob("DeliveredEntity", 6, "f"))
+        delivered = replace(
+            prepared, capture_kind="DELIVERED",
+            delivered_entity_ref=blob("DeliveredEntity", 6, "f"),
+            preparation_change_ref=seal("PreparationChange", "a"))
+        self.assertEqual(delivered.delivered_entity_ref.size_bytes, 6)
+
+    def test_submission_result_requires_all_success_proofs(self):
+        value = make_submission(self.stage)
+        for field, bad in (
+                ("handoff_response_proof_ref", None),
+                ("round_trip_proof_ref", None),
+                ("decoded_prompt_ref", None),
+                ("response_order", None),
+                ("send_outcome", "failure"),
+                ("fresh_invocation", False)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                replace(value, **{field: bad})
+        with self.assertRaises(ValueError):
+            replace(value, result_ref=None)
+
+    def test_submission_strict_payload(self):
+        encoded = g.encode_submission(make_submission(self.stage))
+        parsed = json.loads(encoded)
+        with self.assertRaises(ValueError):
+            g.decode_submission(c.canonical_json(dict(parsed, extra=1)))
+        for field in parsed:
+            missing = dict(parsed)
+            del missing[field]
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                g.decode_submission(c.canonical_json(missing))
+        for bad in (encoded + b" ", b"\n" + encoded):
+            with self.subTest(noncanonical=bad[:20]), self.assertRaises(ValueError):
+                g.decode_submission(bad)
 
 
 if __name__ == "__main__":
