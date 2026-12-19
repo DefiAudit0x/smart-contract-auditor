@@ -72,6 +72,46 @@ def blob(record_type, size, ch="b"):
                      digest=ch * 64, size_bytes=size)
 
 
+def make_mapping():
+    return g.Mapping(
+        source=c.Region(artifact_id="Input.sol", start=0, end=4),
+        target=c.Region(artifact_id="Output.sol", start=2, end=6))
+
+
+def make_literal():
+    return g.Literal(
+        target=c.Region(artifact_id="Output.sol", start=6, end=9),
+        data=blob("LiteralData", 3))
+
+
+def make_transformation():
+    return g.Transformation(
+        operation="copy-and-append", inputs=("Input.sol",), output="Output.sol",
+        mappings=(make_mapping(),), literals=(make_literal(),),
+        actor_ref=seal("AuthorityGrant", "a"),
+        evidence_ref=seal("TransformationEvidence", "b"))
+
+
+def make_region_evidence():
+    return g.RegionEvidence(
+        attempt_ref=seal("Attempt", "c"), scope_ref=seal("Scope", "d"),
+        artifacts=(
+            c.DeclaredArtifact(artifact_id="Input.sol", size_bytes=4,
+                               encoding=c.ENCODING, source_fingerprint="1" * 64),
+            c.DeclaredArtifact(artifact_id="Output.sol", size_bytes=9,
+                               encoding=c.ENCODING, source_fingerprint="2" * 64)),
+        transformations=(make_transformation(),), final_artifact_id="Output.sol")
+
+
+def make_review_receipt():
+    return g.ReviewReceipt(
+        kind="independent_acceptance", subject_ref=seal("Attempt", "e"),
+        observed_ref=seal("Result", "f"),
+        authority_ref=seal("AuthorityGrant", "a"),
+        evidence_ref=seal("ReviewEvidence", "b"), state="pass",
+        invoked_at=10, reviewed_at=11, expires_at=12, revoked=False)
+
+
 def make_request_preparation(stage):
     return g.RequestPreparation(
         binding=make_binding(stage),
@@ -317,7 +357,12 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "IssuerAuthority",
                                                 "ObservedIdentity",
                                                 "RevocationEvent",
-                                                "RevocationLog"))
+                                                "RevocationLog",
+                                                "Mapping",
+                                                "Literal",
+                                                "Transformation",
+                                                "RegionEvidence",
+                                                "ReviewReceipt"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -1321,6 +1366,68 @@ class G6FirstSetTests(unittest.TestCase):
                     decode(c.canonical_json(missing))
             for bad in (encoded + b" ", b"\n" + encoded,
                         json.dumps(parsed, sort_keys=True).encode("utf-8")):
+                with self.assertRaises(ValueError):
+                    decode(bad)
+
+    def test_row5_roundtrip_all_payloads(self):
+        values = (make_mapping(), make_literal(), make_transformation(),
+                  make_region_evidence(), make_review_receipt())
+        for value in values:
+            name = type(value).__name__
+            with self.subTest(name=name):
+                encoded = g.encode_payload(value)
+                self.assertEqual(g.decode_payload(name, encoded), value)
+                self.assertIn(name, g.IMPLEMENTED_FAMILIES)
+                self.assertNotIn(name, g.UNRESOLVED_FAMILIES)
+
+    def test_row5_rejects_invalid_fields(self):
+        with self.assertRaises(ValueError):
+            replace(make_mapping(), target=c.Region(
+                artifact_id="Output.sol", start=2, end=7))
+        with self.assertRaises(ValueError):
+            replace(make_literal(), data=blob("WrongLiteralData", 3))
+        with self.assertRaises(ValueError):
+            replace(make_literal(), data=blob("LiteralData", 2))
+        with self.assertRaises(ValueError):
+            replace(make_transformation(), actor_ref=seal("Attempt", "a"))
+        with self.assertRaises(ValueError):
+            replace(make_transformation(), evidence_ref=seal("Attempt", "a"))
+        with self.assertRaises(ValueError):
+            replace(make_transformation(), inputs=("Input.sol", "Input.sol"))
+        with self.assertRaises(ValueError):
+            replace(make_transformation(), mappings=(), literals=())
+        with self.assertRaises(ValueError):
+            replace(make_region_evidence(), attempt_ref=seal("Scope", "a"))
+        with self.assertRaises(ValueError):
+            replace(make_region_evidence(), final_artifact_id="missing.sol")
+        with self.assertRaises(ValueError):
+            replace(make_review_receipt(), subject_ref=seal("Result", "a"))
+        with self.assertRaises(ValueError):
+            replace(make_review_receipt(), observed_ref=seal("Scope", "a"))
+        with self.assertRaises(ValueError):
+            replace(make_review_receipt(), authority_ref=seal("Attempt", "a"))
+        with self.assertRaises(ValueError):
+            replace(make_review_receipt(), evidence_ref=seal("Attempt", "a"))
+        with self.assertRaises(ValueError):
+            replace(make_review_receipt(), state="maybe")
+        with self.assertRaises(ValueError):
+            replace(make_review_receipt(), invoked_at=12)
+
+    def test_row5_strict_payload(self):
+        for value, decode in (
+                (make_mapping(), g.decode_mapping),
+                (make_review_receipt(), g.decode_review_receipt)):
+            encoded = g.encode_payload(value)
+            parsed = json.loads(encoded)
+            with self.assertRaises(ValueError):
+                decode(c.canonical_json(dict(parsed, extra=1)))
+            for field in parsed:
+                missing = dict(parsed)
+                del missing[field]
+                with self.subTest(type=type(value).__name__, missing=field):
+                    with self.assertRaises(ValueError):
+                        decode(c.canonical_json(missing))
+            for bad in (encoded + b" ", b"\n" + encoded):
                 with self.assertRaises(ValueError):
                     decode(bad)
 
