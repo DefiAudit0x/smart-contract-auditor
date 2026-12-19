@@ -390,6 +390,36 @@ def make_claim_references():
         report_ref=blob("Report", 10, "c"))
 
 
+def make_stage_subset(state="KNOWN", regions=None):
+    if regions is None:
+        regions = ((c.Region(artifact_id="Fixture.sol", start=0, end=2),
+                    c.Region(artifact_id="Fixture.sol", start=4, end=6))
+                   if state == "KNOWN" else ())
+    return g.StageSubset(
+        snapshot_ref=seal("Snapshot", "1"), run_ref=seal("Run", "2"),
+        stage_id="audit", attempt_ref=seal("Attempt", "3"),
+        attempt_id=idref("AttemptID", 1),
+        region_evidence_ref=seal("RegionEvidence", "4"), state=state,
+        interface_submitted_subset=regions,
+        known_omissions=(c.Region(artifact_id="Fixture.sol", start=2, end=4),),
+        source_duty_status="SUBMISSION_VERIFIED",
+        context_duty_status="MISMATCH",
+        upstream_duty_status="INCONCLUSIVE", diagnostics=("diagnostic",))
+
+
+def make_submitted_subset(state="KNOWN", refs=None, common=None):
+    if refs is None:
+        refs = (seal("StageSubset", "5"), seal("StageSubset", "6"))
+    if common is None:
+        common = ((c.Region(artifact_id="Fixture.sol", start=0, end=2),)
+                  if state == "KNOWN" else ())
+    return g.SubmittedSubset(
+        snapshot_ref=seal("Snapshot", "1"), run_ref=seal("Run", "2"),
+        mandatory_stages=("audit", "validation"),
+        stage_subset_refs=refs, state=state,
+        common_interface_submitted_subset=common)
+
+
 def make_verification():
     return g.Verification(
         evaluator_version="lbs-verifier-v1",
@@ -460,7 +490,8 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "Observation",
                                                 "Verification", "StageDecision",
                                                 "IntegrityDecision", "Gate",
-                                                "RunDecision", "ClaimReferences"))
+                                                "RunDecision", "ClaimReferences",
+                                                "StageSubset", "SubmittedSubset"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -488,13 +519,15 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertEqual(len(all_names), len(set(all_names)))
         for later in ("Qualification",
                       "QualificationRecord", "Admission",
-                      "Deployment", "StageSubset", "Disclosure",
+                      "Deployment", "Disclosure",
                       "RegistryEvent", "WorkerLease", "LedgerEvent"):
             self.assertIn(later, all_names)
             self.assertIn(later, g.UNRESOLVED_FAMILIES)
             self.assertNotIn(later, g.FIRST_FAMILY_SET)
         self.assertTrue(set(g.IMPLEMENTED_FAMILIES).isdisjoint(
             g.UNRESOLVED_FAMILIES))
+        for name in ("StageSubset", "SubmittedSubset"):
+            self.assertNotIn(name, g.UNRESOLVED_FAMILIES)
 
     def test_scope_run_types_reused_not_redefined(self):
         self.assertIs(g.TYPES[0], c.Scope)
@@ -1573,6 +1606,68 @@ class G6FirstSetTests(unittest.TestCase):
             replace(make_verification(),
                     actual_observations=(make_observation("validation"),
                                          make_observation("audit")))
+
+    def test_row7_roundtrip_generic_and_membership(self):
+        for value, encoder, decoder in (
+                (make_stage_subset(), g.encode_stage_subset, g.decode_stage_subset),
+                (make_submitted_subset(), g.encode_submitted_subset,
+                 g.decode_submitted_subset)):
+            with self.subTest(type=type(value).__name__):
+                name = type(value).__name__
+                encoded = g.encode_payload(value)
+                self.assertEqual(encoder(value), encoded)
+                self.assertEqual(decoder(encoded), value)
+                self.assertEqual(g.decode_payload(name, encoded), value)
+                self.assertIn(name, g.IMPLEMENTED_FAMILIES)
+                self.assertNotIn(name, g.UNRESOLVED_FAMILIES)
+
+    def test_row7_rejects_invalid_fields(self):
+        stage = make_stage_subset()
+        for changes in (
+                {"state": "BAD"},
+                {"state": "UNKNOWN", "interface_submitted_subset": (
+                    c.Region(artifact_id="Fixture.sol", start=0, end=1),)},
+                {"interface_submitted_subset": (
+                    c.Region(artifact_id="Fixture.sol", start=2, end=4),
+                    c.Region(artifact_id="Fixture.sol", start=0, end=2))},
+                {"snapshot_ref": seal("Run", "1")},
+                {"attempt_id": idref("RunID", 1)},
+                {"region_evidence_ref": seal("Run", "4")},
+                {"diagnostics": ("duplicate", "duplicate")},):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(stage, **changes)
+        submitted = make_submitted_subset()
+        for changes in (
+                {"stage_subset_refs": (seal("StageSubset", "5"),)},
+                {"state": "UNKNOWN", "common_interface_submitted_subset": (
+                    c.Region(artifact_id="Fixture.sol", start=0, end=1),)},
+                {"state": "BAD"},
+                {"snapshot_ref": seal("Run", "1")},
+                {"stage_subset_refs": (seal("Run", "5"), seal("StageSubset", "6"))},
+                {"mandatory_stages": ("audit", "audit")},):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(submitted, **changes)
+        with self.assertRaises(ValueError):
+            make_stage_subset(regions=(
+                c.Region(artifact_id="Fixture.sol", start=0, end=2),
+                c.Region(artifact_id="Fixture.sol", start=1, end=3)))
+
+    def test_row7_strict_payloads(self):
+        for value, decoder in (
+                (make_stage_subset(), g.decode_stage_subset),
+                (make_submitted_subset(), g.decode_submitted_subset)):
+            encoded = g.encode_payload(value)
+            parsed = json.loads(encoded)
+            with self.assertRaises(ValueError):
+                decoder(c.canonical_json(dict(parsed, extra_field=1)))
+            missing = dict(parsed)
+            del missing[next(iter(parsed))]
+            with self.assertRaises(ValueError):
+                decoder(c.canonical_json(missing))
+            for bad in (encoded + b" ", b"\n" + encoded,
+                        json.dumps(parsed, sort_keys=True).encode("utf-8")):
+                with self.assertRaises(ValueError):
+                    decoder(bad)
 
     def test_row6_strict_payloads(self):
         for value, decoder in (

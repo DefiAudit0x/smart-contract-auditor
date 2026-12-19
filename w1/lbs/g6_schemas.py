@@ -3,7 +3,8 @@ RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof, Submission,
 HistoryEvent, ObserverAuthority, IssuerAuthority, ObservedIdentity,
 RevocationEvent, RevocationLog, Mapping, Literal, Transformation,
 RegionEvidence, ReviewReceipt, Observation, Verification, StageDecision,
-IntegrityDecision, Gate, RunDecision, ClaimReferences.
+IntegrityDecision, Gate, RunDecision, ClaimReferences, StageSubset,
+SubmittedSubset.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
@@ -55,8 +56,12 @@ the existing code at the base commit. In table/construction order:
     ``IntegrityDecision``, ``Gate``, ``RunDecision``, ``ClaimReferences``
     -- OPEN-G6 (line 292); these follow completed Attempts (2.4 line 97,
     section 14 step 12).
- 7. ``StageSubset``, ``SubmittedSubset`` -- OPEN-G6 (line 293); built from
-    Attempts/receipts/proofs downstream (2.4 line 97, section 14 step 12).
+ 7. ``StageSubset``, ``SubmittedSubset`` -- successor payload codecs are
+    implemented below. Per-stage intervals remain in original snapshot
+    coordinates; the common intersection is carried by ``SubmittedSubset``
+    and is not recomputed from refs here. Recompute/authority remains OPEN-G6;
+    unknown/conflicting/unsupported/empty common subsets prevent substantive
+    release when enforced later. Model-analyzed subset remains UNKNOWN.
  8. ``Disclosure``, ``ConsentEvent``, ``ConsentLedger``,
     ``ReleasedRecord``, ``DeliveryPayload`` -- OPEN-G7 (line 294); final
     disclosure/release follows subsets/evaluation (2.4 line 94).
@@ -307,7 +312,16 @@ A19. Row-6 records are payload-only ``c.Value`` dataclasses. ``Observation``
     is ``S[Findings]`` and ``report_ref`` is ``BlobRef("Report")``. These
     schemas carry references only and never mint acceptance, release,
     authority, or claim status. Exact schemas/signatures/authority remain
-    OPEN-G6; rows 7-12 remain OPEN and G6 remains OPEN Q6 FAIL.
+    OPEN-G6; rows 8-12 remain OPEN and G6 remains OPEN Q6 FAIL.
+A20. ``StageSubset`` and ``SubmittedSubset`` are payload-only successor
+    values. Stage regions are normalized intervals in original snapshot
+    coordinates. ``SubmittedSubset`` carries the common intersection supplied
+    by its producer; this codec does not recompute it from stage refs or
+    establish authority for it. Unknown, conflicting, unsupported, or empty
+    common subsets prevent substantive release when enforced by later logic;
+    model-analyzed subset remains ``UNKNOWN`` and is not a field here. No
+    downstream preservation or release claim is made. Rows 8-12 remain OPEN;
+    G6 remains OPEN and Q6 FAIL.
 """
 from dataclasses import dataclass
 import json
@@ -356,7 +370,7 @@ IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
     "RevocationEvent", "RevocationLog", "Mapping", "Literal",
     "Transformation", "RegionEvidence", "ReviewReceipt", "Observation",
     "Verification", "StageDecision", "IntegrityDecision", "Gate",
-    "RunDecision", "ClaimReferences")
+    "RunDecision", "ClaimReferences", "StageSubset", "SubmittedSubset")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -808,8 +822,100 @@ class ClaimReferences(c.Value):
         c.expect(self.report_ref, "Report")
 
 
+@dataclass(frozen=True, kw_only=True)
+class StageSubset(c.Value):
+    snapshot_ref: c.SealRef
+    run_ref: c.SealRef
+    stage_id: str
+    attempt_ref: c.SealRef
+    attempt_id: c.IDRef
+    region_evidence_ref: c.SealRef | None
+    state: str
+    interface_submitted_subset: tuple[c.Region, ...]
+    known_omissions: tuple[c.Region, ...]
+    source_duty_status: str
+    context_duty_status: str
+    upstream_duty_status: str
+    diagnostics: tuple[str, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.snapshot_ref, "Snapshot")
+        c.expect(self.run_ref, "Run")
+        c.expect(self.attempt_ref, "Attempt")
+        c.expect(self.attempt_id, "AttemptID")
+        if self.region_evidence_ref is not None:
+            c.expect(self.region_evidence_ref, "RegionEvidence")
+        if self.state not in _SUBSET_STATE_VALUES:
+            raise ValueError("unknown subset state")
+        _validate_subset_regions(self.interface_submitted_subset)
+        _validate_subset_regions(self.known_omissions)
+        for status in (self.source_duty_status, self.context_duty_status,
+                       self.upstream_duty_status):
+            if status not in _STAGE_STATUS_VALUES:
+                raise ValueError("unknown duty status")
+        if (self.state in ("UNKNOWN", "UNSUPPORTED")
+                and self.interface_submitted_subset):
+            raise ValueError("uncertain subset cannot claim submitted regions")
+        if len(set(self.diagnostics)) != len(self.diagnostics):
+            raise ValueError("duplicate diagnostic")
+        if any(not diagnostic for diagnostic in self.diagnostics):
+            raise ValueError("diagnostics must be nonempty")
+
+
+@dataclass(frozen=True, kw_only=True)
+class SubmittedSubset(c.Value):
+    snapshot_ref: c.SealRef
+    run_ref: c.SealRef
+    mandatory_stages: tuple[str, ...]
+    stage_subset_refs: tuple[c.SealRef, ...]
+    state: str
+    common_interface_submitted_subset: tuple[c.Region, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.snapshot_ref, "Snapshot")
+        c.expect(self.run_ref, "Run")
+        if len(self.mandatory_stages) != 2 or len(set(self.mandatory_stages)) != 2:
+            raise ValueError("exactly two unique mandatory stages required")
+        if any(not stage for stage in self.mandatory_stages):
+            raise ValueError("mandatory stage names must be nonempty")
+        for ref in self.stage_subset_refs:
+            c.expect(ref, "StageSubset")
+        if self.state not in _SUBSET_STATE_VALUES:
+            raise ValueError("unknown subset state")
+        if self.state == "KNOWN":
+            if (len(self.stage_subset_refs) != 2
+                    or len({ref.digest for ref in self.stage_subset_refs}) != 2):
+                raise ValueError("known subset requires two unique stage references")
+        elif self.state == "UNKNOWN" and len(self.stage_subset_refs) > 1:
+            raise ValueError("unknown subset permits at most one stage reference")
+        _validate_subset_regions(self.common_interface_submitted_subset)
+        if self.state != "KNOWN" and self.common_interface_submitted_subset:
+            raise ValueError("non-known subset cannot claim common submitted regions")
+
+
+_SUBSET_STATE_VALUES = frozenset((
+    "KNOWN", "UNKNOWN", "CONFLICTING", "UNSUPPORTED"))
+
+
+def _validate_subset_regions(regions):
+    previous = None
+    for region in regions:
+        key = (region.artifact_id, region.start, region.end)
+        if previous is not None:
+            previous_key, prior = previous
+            if key < previous_key:
+                raise ValueError("subset regions must be sorted")
+            if (region.artifact_id == prior.artifact_id
+                    and region.start <= prior.end):
+                raise ValueError("subset regions must not overlap or be adjacent")
+        previous = (key, region)
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
-TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation)
+TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
+         StageSubset, SubmittedSubset)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1257,7 +1363,7 @@ TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          RevocationEvent, RevocationLog, Mapping, Literal, Transformation,
          RegionEvidence, ReviewReceipt, Observation, Verification,
          StageDecision, IntegrityDecision, Gate, RunDecision,
-         ClaimReferences)
+         ClaimReferences, StageSubset, SubmittedSubset)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -1633,6 +1739,26 @@ def encode_claim_references(value):
 
 def decode_claim_references(encoded):
     return decode_payload("ClaimReferences", encoded)
+
+
+def encode_stage_subset(value):
+    if type(value) is not StageSubset:
+        raise ValueError("exact StageSubset required")
+    return encode_payload(value)
+
+
+def decode_stage_subset(encoded):
+    return decode_payload("StageSubset", encoded)
+
+
+def encode_submitted_subset(value):
+    if type(value) is not SubmittedSubset:
+        raise ValueError("exact SubmittedSubset required")
+    return encode_payload(value)
+
+
+def decode_submitted_subset(encoded):
+    return decode_payload("SubmittedSubset", encoded)
 
 
 def encode_attempt_id(value):
