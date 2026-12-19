@@ -1,5 +1,5 @@
 """G6 payload codecs: first set plus Connection, RequestPreparation, TransportHandoff,
-RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof, Submission.
+RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof, Submission, Attempt.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
@@ -7,9 +7,10 @@ claim is made here: this module covers the first family set (below) and
 Connection (connection facts), RequestPreparation (request/preparation)
 TransportHandoff (local acceptance/handoff), RawResponseExtraction (raw
 response/extraction), HandoffResponseProof (response capture binding), Result,
-RoundTripProof, and Submission as the next implemented steps. Capture format and producer
-authentication remain OPEN-G4/G6. Remaining families stay unresolved/OPEN as listed; G6
-remains OPEN and Q6 FAIL.
+RoundTripProof, Submission, and the final Attempt as the next implemented
+steps. Capture format and producer authentication remain OPEN-G4/G6.
+Remaining families stay unresolved/OPEN as listed; G6 remains OPEN and Q6
+FAIL.
 
 Dependency order of ALL section 10.4 families
 ---------------------------------------------
@@ -32,7 +33,8 @@ the existing code at the base commit. In table/construction order:
     order stated there: ``Stage+Binding/AttemptID`` -> request/preparation
     -> connection facts -> local acceptance/handoff -> raw
     response/extraction -> HandoffResponseProof -> Result/RoundTripProof
-    -> Submission -> final Attempt.
+    -> Submission -> final Attempt. Attempt is now implemented below;
+    HistoryEvent remains OPEN.
  4. ``ObserverAuthority``, ``IssuerAuthority``, ``ObservedIdentity``,
     ``RevocationEvent``, ``RevocationLog`` -- OPEN-G4/G5/G6 (line 290);
     ObserverAuthority successor depends on prior ObserverAuthorization /
@@ -94,8 +96,8 @@ exact-payload families but are NOT closure-resolved roots: their seal
 targets / embedded envelopes include the unresolved ``Deployment`` and
 ``ObserverAuthority`` successors (sections 3.2/3.5; 10.4 line 300), so a
 closed codec for them cannot be built in this slice. They remain unresolved below; HandoffResponseProof capture format and producer
-authentication remain OPEN, as do remaining row-3+ families (``Attempt``,
-``HistoryEvent`` and rows 4-12).
+authentication remain OPEN, as do remaining row-3+ families
+(``HistoryEvent`` and rows 4-12).
 
 Exact fields (no defaults anywhere; every field required)
 -----------------------------------------------------------
@@ -236,7 +238,18 @@ A13. Legacy ``Submission`` is adapted to a payload-only successor. Inline
     authority, producer authentication, send evidence validity, digest/blob
     recomputation, prompt/entity JSON recomputation, deployment qualification,
     or provider receipt/completion; these remain OPEN-G4/G6. Final Attempt
-    and HistoryEvent remain OPEN. G6 OPEN Q6 FAIL.
+    and HistoryEvent remain OPEN at the time of this assumption. G6 OPEN
+    Q6 FAIL.
+A14. Legacy ``Attempt`` is adapted to a payload-only successor. Its inline
+    ``Submission`` and ``HistoryEvent`` values become typed SealRefs, with
+    history order preserved by tuple order. Disclosure, prework-election,
+    selection-reason, and retained-prior-attempt references become typed
+    SealRefs; ``disclosure_ref`` means the work disclosure, not the final
+    release Disclosure of row 8. The codec does not establish submission/
+    history binding consistency, history sequence/previous-chain/created-first,
+    prior-attempt retention membership, capture/producer authority, or provider
+    receipt/completion; resolver/runtime checks remain OPEN-G4/G6. HistoryEvent
+    codec and rows 4-12 remain OPEN. G6 OPEN Q6 FAIL; no closure claim.
 """
 from dataclasses import dataclass
 import json
@@ -280,7 +293,7 @@ FIRST_FAMILY_SET = ("Scope", "Run", "Stage", "Binding")
 IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
     "Connection", "RequestPreparation", "TransportHandoff",
     "RawResponseExtraction", "HandoffResponseProof", "Result",
-    "RoundTripProof", "Submission")
+    "RoundTripProof", "Submission", "Attempt")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -634,10 +647,39 @@ class Submission(c.Value):
             raise ValueError("round-trip proof requires result")
 
 
+@dataclass(frozen=True, kw_only=True)
+class Attempt(c.Value):
+    binding: Binding
+    submission_ref: c.SealRef
+    history_refs: tuple[c.SealRef, ...]
+    disclosure_ref: c.SealRef
+    prework_election_ref: c.SealRef
+    selection_reason_ref: c.SealRef
+    retained_attempt_refs: tuple[c.SealRef, ...]
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.submission_ref, "Submission")
+        c.expect(self.disclosure_ref, "Disclosure")
+        c.expect(self.prework_election_ref, "PreworkElection")
+        c.expect(self.selection_reason_ref, "Reason")
+        if not self.history_refs:
+            raise ValueError("attempt history required")
+        for ref in self.history_refs:
+            c.expect(ref, "HistoryEvent")
+        for ref in self.retained_attempt_refs:
+            c.expect(ref, "Attempt")
+        if len({ref.digest for ref in self.history_refs}) != len(self.history_refs):
+            raise ValueError("duplicate history reference")
+        if len({ref.digest for ref in self.retained_attempt_refs}) != len(
+                self.retained_attempt_refs):
+            raise ValueError("duplicate retained attempt reference")
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          TransportHandoff, RawResponseExtraction, HandoffResponseProof,
-         Result, RoundTripProof, Submission)
+         Result, RoundTripProof, Submission, Attempt)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -823,6 +865,16 @@ def encode_submission(value):
 
 def decode_submission(encoded):
     return decode_payload("Submission", encoded)
+
+
+def encode_attempt(value):
+    if type(value) is not Attempt:
+        raise ValueError("exact Attempt required")
+    return encode_payload(value)
+
+
+def decode_attempt(encoded):
+    return decode_payload("Attempt", encoded)
 
 
 def encode_attempt_id(value):
