@@ -1927,5 +1927,28 @@ class G6FirstSetTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     decoder(bad)
 
+    def test_row10_runtime_helper_disposition(self):
+        names = g.FAMILY_ROWS[9][0]
+        self.assertEqual(names, ("CurrentState", "LBSObserver"))
+        self.assertEqual(g.RUNTIME_HELPER_FAMILIES, names)
+        self.assertTrue(set(names).isdisjoint(g.IMPLEMENTED_FAMILIES))
+        self.assertTrue(set(names).isdisjoint(
+            tuple(value.__name__ for value in g.TYPES)))
+        self.assertTrue(set(names).isdisjoint(g.UNRESOLVED_FAMILIES))
+        for later in ("WorkerLease", "LedgerEvent", "Anchor"):
+            self.assertIn(later, g.UNRESOLVED_FAMILIES)
+
+    def test_row10_runtime_helpers_have_no_payload_codec(self):
+        self.assertFalse(hasattr(g, "CurrentState"))
+        self.assertFalse(hasattr(g, "LBSObserver"))
+        for name in g.RUNTIME_HELPER_FAMILIES:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    g.decode_payload(name, b"{}")
+        for runtime_value in (object(), {}):
+            with self.subTest(value=type(runtime_value).__name__):
+                with self.assertRaises(ValueError):
+                    g.encode_payload(runtime_value)
+
 if __name__ == "__main__":
     unittest.main()

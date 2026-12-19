@@ -70,7 +70,8 @@ the existing code at the base commit. In table/construction order:
  9. ``RegistryEvent``, ``LBSRegistry``, registry/list codec -- OPEN-G6
     (line 295); acceptance history appended last (section 14 step 12).
 10. ``CurrentState``, ``LBSObserver`` -- runtime helpers, not durable
-    evidence records; no durable codec claimed (line 296).
+    evidence records; no durable codec/authority claimed; fresh supplier is
+    section 3.4 (line 296).
 11. Store envelope, journal, anchor, verifier envelope, registry
     envelope, export view -- historical codecs retained; independent
     anchor exact schema OPEN-G3/G5/G6, export OPEN-G7 (line 297).
@@ -331,14 +332,21 @@ A21. ``Disclosure``, ``ConsentEvent``, ``ConsentLedger``, ``ReleasedRecord``
     separately; the codec does not evaluate either grant. It does not establish
     authority, authentication, ledger ordering/chain validity, current recheck,
     revocation or delivery. Model-analyzed subset remains UNKNOWN and
-    downstream preservation remains None; neither is a field. Rows 10-12
+    downstream preservation remains None; neither is a field. Rows 11-12
     remain OPEN; G6 remains OPEN and Q6 FAIL.
 A22. ``RegistryEvent`` and ``LBSRegistry`` are payload-only successor values
     containing typed references, never inline legacy events. They carry
     acceptance history last and never Registration. A withdrawal targets a
     prior entry by reference, which is not resolved here. Authority, trusted
     roots, chain ordering, anchoring and acceptance computation remain
-    OPEN-G6; rows 10-12 remain OPEN. G6 remains OPEN and Q6 FAIL.
+    OPEN-G6; rows 11-12 remain OPEN. G6 remains OPEN and Q6 FAIL.
+A23. ``CurrentState`` and ``LBSObserver`` are runtime helpers, not durable
+    evidence records. Their payload codecs are deliberately absent:
+    ``encode_payload`` and ``decode_payload`` fail closed for both names.
+    Legacy ``delivery.CurrentState`` (verifier/observed/authorities/keys/now)
+    and ``observer.LBSObserver`` (authority) remain runtime-only and make no
+    persisted-evidence or authority claim. The durable fresh supplier is
+    section 3.4. Rows 11-12 remain unresolved; G6 remains OPEN and Q6 FAIL.
 """
 from dataclasses import dataclass
 import json
@@ -367,7 +375,8 @@ FAMILY_ROWS = (
       "DeliveryPayload"), "successor payload codecs; authority/recheck/delivery OPEN-G7"),
     (("RegistryEvent", "LBSRegistry"),
      "successor payload codecs; acceptance history last; computation OPEN-G6"),
-    (("CurrentState", "LBSObserver"), "runtime helpers; no durable codec"),
+    (("CurrentState", "LBSObserver"),
+     "runtime helpers; no durable codec/authority; fresh supplier section 3.4"),
     (("StoreEnvelope", "Journal", "Anchor", "VerifierEnvelope",
       "RegistryEnvelope", "ExportView"), "historical; OPEN-G3/G5/G6-G7"),
     (("WorkerLease", "ModelAccessBlockEvent", "ProviderStopRequestEvent",
@@ -393,6 +402,9 @@ IMPLEMENTED_FAMILIES += (
     "Disclosure", "ConsentEvent", "ConsentLedger", "ReleasedRecord",
     "DeliveryPayload")
 IMPLEMENTED_FAMILIES += ("RegistryEvent", "LBSRegistry")
+
+# Row 10 disposition: runtime helpers, deliberately no durable payload codec.
+RUNTIME_HELPER_FAMILIES = ("CurrentState", "LBSObserver")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1686,7 +1698,8 @@ TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 # Every other named section 10.4 family: unresolved in this slice.
 UNRESOLVED_FAMILIES = tuple(
     name for names, _disposition in FAMILY_ROWS for name in names
-    if name not in IMPLEMENTED_FAMILIES)
+    if name not in IMPLEMENTED_FAMILIES
+    and name not in RUNTIME_HELPER_FAMILIES)
 
 
 def _unique(pairs):
