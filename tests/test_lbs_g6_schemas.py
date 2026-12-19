@@ -247,6 +247,45 @@ def make_observer_authority():
         approval_ref=seal("ObserverAuthorization", "5"))
 
 
+def make_issuer_authority():
+    return g.IssuerAuthority(
+        issuer_id=NS,
+        approval_ref=seal("AuthorityGrant", "1"),
+        qualified_record_refs=(seal("QualificationRecord", "2"),
+                               seal("QualificationRecord", "3")),
+        effective_from=10, expires_at=20, revoked=False)
+
+
+def make_observed_identity():
+    return g.ObservedIdentity(
+        deployment_ref=seal("Deployment", "1"),
+        observer_ref=seal("ObserverAuthority", "2"),
+        preparation_ref=seal("PreparationIdentity", "3"),
+        configuration_digest="c" * 64,
+        operating_envelope_ref=seal("OperatingEnvelope", "4"),
+        endpoint_ref=seal("EndpointIdentity", "5"))
+
+
+def make_revocation_event(sequence=0, effective_at=10,
+                          kind="qualification_revoked"):
+    return g.RevocationEvent(
+        log_id=NS, qualification_id=NS,
+        qualification_ref=seal("QualificationRecord", "2"),
+        issuer_id=NS, sequence=sequence,
+        previous_ref=None if sequence == 0 else seal("RevocationEvent", "9"),
+        kind=kind, reason_ref=seal("Reason", "4"),
+        effective_at=effective_at,
+        affected_claim_refs=(seal("ClaimReferences", "5"),))
+
+
+def make_revocation_log():
+    return g.RevocationLog(
+        log_id=NS,
+        events=(make_revocation_event(sequence=0, effective_at=10),
+                make_revocation_event(sequence=1, effective_at=11,
+                                      kind="drift")))
+
+
 class G6FirstSetTests(unittest.TestCase):
     def setUp(self):
         self.scope = make_scope()
@@ -274,7 +313,11 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "Submission",
                                                 "Attempt",
                                                 "HistoryEvent",
-                                                "ObserverAuthority"))
+                                                "ObserverAuthority",
+                                                "IssuerAuthority",
+                                                "ObservedIdentity",
+                                                "RevocationEvent",
+                                                "RevocationLog"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -285,6 +328,9 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertNotIn("Attempt", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("HistoryEvent", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("ObserverAuthority", g.UNRESOLVED_FAMILIES)
+        for name in ("IssuerAuthority", "ObservedIdentity",
+                     "RevocationEvent", "RevocationLog"):
+            self.assertNotIn(name, g.UNRESOLVED_FAMILIES)
         self.assertNotIn("ByteMapping", tuple(t.__name__ for t in g.TYPES))
         rows = g.FAMILY_ROWS
         # Full section 10.4 order pinned (rows 1-12 of the spec table).
@@ -298,8 +344,7 @@ class G6FirstSetTests(unittest.TestCase):
         all_names = [n for names, _ in rows for n in names]
         self.assertEqual(len(all_names), len(set(all_names)))
         for later in ("Qualification",
-                      "QualificationRecord", "Admission", "IssuerAuthority",
-                      "RevocationEvent",
+                      "QualificationRecord", "Admission",
                       "Deployment", "StageSubset", "Disclosure",
                       "RegistryEvent", "WorkerLease", "LedgerEvent"):
             self.assertIn(later, all_names)
@@ -1194,6 +1239,90 @@ class G6FirstSetTests(unittest.TestCase):
             with self.subTest(noncanonical=bad[:20]), self.assertRaises(ValueError):
                 g.decode_observer_authority(bad)
 
+
+
+    def test_row4_roundtrip_generic_and_membership(self):
+        cases = ((make_issuer_authority(), g.encode_issuer_authority,
+                  g.decode_issuer_authority),
+                 (make_observed_identity(), g.encode_observed_identity,
+                  g.decode_observed_identity),
+                 (make_revocation_event(), g.encode_revocation_event,
+                  g.decode_revocation_event),
+                 (make_revocation_log(), g.encode_revocation_log,
+                  g.decode_revocation_log))
+        for value, encode, decode in cases:
+            with self.subTest(type=type(value).__name__):
+                encoded = encode(value)
+                self.assertEqual(decode(encoded), value)
+                self.assertEqual(g.encode_payload(value), encoded)
+                self.assertEqual(
+                    g.decode_payload(type(value).__name__, encoded), value)
+                self.assertIn(type(value).__name__, g.IMPLEMENTED_FAMILIES)
+                self.assertNotIn(type(value).__name__, g.UNRESOLVED_FAMILIES)
+        with self.assertRaises(ValueError):
+            g.encode_issuer_authority(make_observed_identity())
+
+    def test_row4_rejects_invalid_fields(self):
+        issuer = make_issuer_authority()
+        for changes in (
+                {"effective_from": 20},
+                {"qualified_record_refs": (seal("QualificationRecord", "2"),
+                                           seal("QualificationRecord", "2"))},
+                {"approval_ref": seal("Reason", "1")},
+                {"qualified_record_refs": (seal("Reason", "2"),)},
+                {"issuer_id": "invalid"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(issuer, **changes)
+        observed = make_observed_identity()
+        for field in ("deployment_ref", "observer_ref", "preparation_ref",
+                      "operating_envelope_ref", "endpoint_ref"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                replace(observed, **{field: seal("Reason", "9")})
+        with self.assertRaises(ValueError):
+            replace(observed, configuration_digest="c" * 63)
+        event = make_revocation_event()
+        for changes in (
+                {"kind": "unknown"},
+                {"affected_claim_refs": ()},
+                {"affected_claim_refs": (seal("ClaimReferences", "5"),
+                                          seal("ClaimReferences", "5"))},
+                {"previous_ref": seal("RevocationEvent", "9")},
+                {"qualification_ref": seal("Reason", "2")},
+                {"reason_ref": seal("ClaimReferences", "4")},
+                {"affected_claim_refs": (seal("Reason", "5"),)}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(event, **changes)
+        with self.assertRaises(ValueError):
+            replace(make_revocation_event(sequence=1), previous_ref=None)
+        other_ns = "lbs:" + "b" * 64 + ":registration:test"
+        for events in (
+                (replace(make_revocation_event(), log_id=other_ns),),
+                (make_revocation_event(sequence=1),
+                 make_revocation_event(sequence=0, effective_at=11)),
+                (make_revocation_event(sequence=0, effective_at=11),
+                 make_revocation_event(sequence=1, effective_at=10))):
+            with self.assertRaises(ValueError):
+                replace(make_revocation_log(), events=events)
+
+    def test_row4_strict_payload(self):
+        for value, encode, decode in (
+                (make_issuer_authority(), g.encode_issuer_authority,
+                 g.decode_issuer_authority),
+                (make_revocation_log(), g.encode_revocation_log,
+                 g.decode_revocation_log)):
+            encoded = encode(value)
+            parsed = json.loads(encoded)
+            with self.assertRaises(ValueError):
+                decode(c.canonical_json(dict(parsed, extra=1)))
+            for field in parsed:
+                missing = dict(parsed)
+                del missing[field]
+                with self.subTest(missing=field), self.assertRaises(ValueError):
+                    decode(c.canonical_json(missing))
+            for bad in (encoded + b" ", b"\n" + encoded,
+                        json.dumps(parsed, sort_keys=True).encode("utf-8")):
+                with self.assertRaises(ValueError):
+                    decode(bad)
 
 if __name__ == "__main__":
     unittest.main()
