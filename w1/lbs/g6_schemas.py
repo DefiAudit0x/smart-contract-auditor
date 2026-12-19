@@ -1,5 +1,5 @@
 """G6 payload codecs: first set plus Connection, RequestPreparation, TransportHandoff,
-RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof.
+RawResponseExtraction, HandoffResponseProof, Result, RoundTripProof, Submission.
 
 Spec: LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md section 10.4, "Complete
 schema/codec disposition of remaining records" (lines 281-302). No closure
@@ -7,7 +7,7 @@ claim is made here: this module covers the first family set (below) and
 Connection (connection facts), RequestPreparation (request/preparation)
 TransportHandoff (local acceptance/handoff), RawResponseExtraction (raw
 response/extraction), HandoffResponseProof (response capture binding), Result,
-and RoundTripProof as the next implemented steps. Capture format and producer
+RoundTripProof, and Submission as the next implemented steps. Capture format and producer
 authentication remain OPEN-G4/G6. Remaining families stay unresolved/OPEN as listed; G6
 remains OPEN and Q6 FAIL.
 
@@ -95,7 +95,7 @@ targets / embedded envelopes include the unresolved ``Deployment`` and
 ``ObserverAuthority`` successors (sections 3.2/3.5; 10.4 line 300), so a
 closed codec for them cannot be built in this slice. They remain unresolved below; HandoffResponseProof capture format and producer
 authentication remain OPEN, as do remaining row-3+ families (``Attempt``,
-``Submission``, ``HistoryEvent``, ``Result``, ``RoundTripProof`` and rows 4-12).
+``HistoryEvent`` and rows 4-12).
 
 Exact fields (no defaults anywhere; every field required)
 -----------------------------------------------------------
@@ -224,6 +224,19 @@ A12. Legacy ``Result`` is adapted by carrying inline raw response/result text
     identity/deployment qualification, or provider receipt/completion; those
     remain OPEN-G4/G6. Submission and final Attempt remain OPEN. G6 OPEN Q6
     FAIL.
+A13. Legacy ``Submission`` is adapted to a payload-only successor. Inline
+    observer/deployment/connection/result/proof values become SealRefs;
+    prepared/delivered/decoded content becomes BlobRefs. The optional
+    ``handoff_response_proof_ref`` follows spec 2.4, but a result-bearing
+    submission requires that proof together with RoundTripProof, delivered
+    entity, decoded prompt, response order, complete send, and fresh
+    invocation. The codec records only the supported interface constants;
+    unsupported submissions remain unrecorded (OPEN). No envelope or
+    signature is defined. The codec does not establish capture method or
+    authority, producer authentication, send evidence validity, digest/blob
+    recomputation, prompt/entity JSON recomputation, deployment qualification,
+    or provider receipt/completion; these remain OPEN-G4/G6. Final Attempt
+    and HistoryEvent remain OPEN. G6 OPEN Q6 FAIL.
 """
 from dataclasses import dataclass
 import json
@@ -267,7 +280,7 @@ FIRST_FAMILY_SET = ("Scope", "Run", "Stage", "Binding")
 IMPLEMENTED_FAMILIES = FIRST_FAMILY_SET + (
     "Connection", "RequestPreparation", "TransportHandoff",
     "RawResponseExtraction", "HandoffResponseProof", "Result",
-    "RoundTripProof")
+    "RoundTripProof", "Submission")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -532,10 +545,99 @@ class RoundTripProof(c.Value):
             raise ValueError("prepared/decoded prompt digest mismatch")
 
 
+@dataclass(frozen=True, kw_only=True)
+class Submission(c.Value):
+    binding: Binding
+    observer_authority_ref: c.SealRef
+    deployment_ref: c.SealRef
+    connection_ref: c.SealRef
+    prepared_prompt_ref: c.BlobRef
+    prepared_entity_ref: c.BlobRef
+    delivered_entity_ref: c.BlobRef | None
+    decoded_prompt_ref: c.BlobRef | None
+    preparation_change_ref: c.SealRef | None
+    capture_point: str
+    capture_method_ref: c.SealRef
+    capture_kind: str
+    send_outcome: str
+    handoff_order: int
+    response_order: int | None
+    send_evidence_ref: c.SealRef
+    method: str
+    path: str
+    authenticated: bool
+    fresh_invocation: bool
+    handoff_response_proof_ref: c.SealRef | None
+    round_trip_proof_ref: c.SealRef | None
+    result_ref: c.SealRef | None
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.observer_authority_ref, "ObserverAuthority")
+        c.expect(self.deployment_ref, "Deployment")
+        c.expect(self.connection_ref, "Connection")
+        c.expect(self.prepared_prompt_ref, "PreparedPrompt")
+        c.expect(self.prepared_entity_ref, "PreparedEntity")
+        c.expect(self.capture_method_ref, "CaptureMethod")
+        c.expect(self.send_evidence_ref, "SendEvidence")
+        for ref, target in (
+                (self.delivered_entity_ref, "DeliveredEntity"),
+                (self.decoded_prompt_ref, "DecodedPrompt"),
+                (self.preparation_change_ref, "PreparationChange"),
+                (self.handoff_response_proof_ref, "HandoffResponseProof"),
+                (self.round_trip_proof_ref, "RoundTripProof"),
+                (self.result_ref, "Result")):
+            if ref is not None:
+                c.expect(ref, target)
+        for ref in (self.prepared_prompt_ref, self.prepared_entity_ref,
+                    self.delivered_entity_ref, self.decoded_prompt_ref):
+            if ref is not None and ref.size_bytes < 1:
+                raise ValueError("submission content must be nonempty")
+        if self.capture_point != "producer-http-client-send":
+            raise ValueError("unsupported capture point")
+        if self.capture_kind not in ("PREPARED", "DELIVERED"):
+            raise ValueError("unsupported capture kind")
+        if self.send_outcome not in ("complete", "partial", "failure",
+                                     "timeout", "uncertain"):
+            raise ValueError("unsupported send outcome")
+        if self.method != "POST" or self.path != "/api/generate":
+            raise ValueError("unsupported submission interface")
+        if self.authenticated is not False:
+            raise ValueError("authenticated submission unsupported")
+        if self.handoff_order < 0:
+            raise ValueError("negative handoff order")
+        if (self.response_order is not None and
+                self.response_order <= self.handoff_order):
+            raise ValueError("response must follow handoff")
+        if self.capture_kind == "DELIVERED" and self.delivered_entity_ref is None:
+            raise ValueError("delivered capture requires delivered entity")
+        if self.capture_kind == "PREPARED" and self.delivered_entity_ref is not None:
+            raise ValueError("prepared capture cannot have delivered entity")
+        if (self.delivered_entity_ref is not None and
+                (self.delivered_entity_ref.digest,
+                 self.delivered_entity_ref.size_bytes) !=
+                (self.prepared_entity_ref.digest,
+                 self.prepared_entity_ref.size_bytes) and
+                self.preparation_change_ref is None):
+            raise ValueError("unexplained prepared/delivered difference")
+        if self.result_ref is not None and (
+                self.delivered_entity_ref is None or
+                self.decoded_prompt_ref is None or
+                self.response_order is None or
+                self.handoff_response_proof_ref is None or
+                self.round_trip_proof_ref is None or
+                self.capture_kind != "DELIVERED" or
+                self.send_outcome != "complete" or
+                self.fresh_invocation is not True):
+            raise ValueError("result requires complete fresh delivered proof")
+        if self.round_trip_proof_ref is not None and self.result_ref is None:
+            raise ValueError("round-trip proof requires result")
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          TransportHandoff, RawResponseExtraction, HandoffResponseProof,
-         Result, RoundTripProof)
+         Result, RoundTripProof, Submission)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -711,6 +813,16 @@ def encode_round_trip_proof(value):
 
 def decode_round_trip_proof(encoded):
     return decode_payload("RoundTripProof", encoded)
+
+
+def encode_submission(value):
+    if type(value) is not Submission:
+        raise ValueError("exact Submission required")
+    return encode_payload(value)
+
+
+def decode_submission(encoded):
+    return decode_payload("Submission", encoded)
 
 
 def encode_attempt_id(value):
