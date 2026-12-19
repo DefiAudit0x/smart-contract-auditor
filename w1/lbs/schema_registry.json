@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 83,
+    "excluded": 85,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -545,8 +545,20 @@
     {
       "disposition": "excluded",
       "module": "w1.lbs.g6_schemas",
+      "name": "StageSubset",
+      "reason": "G6 successor payload codec exists, but subset mapping recomputation and producer authority remain OPEN-G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
       "name": "Submission",
       "reason": "G6 successor payload codec exists, but capture method/authority, producer authentication, send evidence validity, digest/blob and prompt/entity recomputation, deployment qualification and provider receipt/completion remain OPEN-G4/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "SubmittedSubset",
+      "reason": "G6 successor payload codec exists, but common-intersection recomputation and release authority remain OPEN-G6/G7; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",

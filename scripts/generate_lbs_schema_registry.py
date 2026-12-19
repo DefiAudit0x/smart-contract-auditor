@@ -163,6 +163,8 @@ EXCLUDED_VALUE_TYPES = {
     "Gate": "G6 successor payload codec exists, but gate authority and evidence semantics remain OPEN-G6; excluded from G5 closed registry",
     "RunDecision": "G6 successor payload codec exists, but aggregate decision authority and acceptance semantics remain OPEN-G6; excluded from G5 closed registry",
     "ClaimReferences": "G6 successor payload codec exists, but claim authority, subset/findings/report semantics remain OPEN-G6/G7; excluded from G5 closed registry",
+    "StageSubset": "G6 successor payload codec exists, but subset mapping recomputation and producer authority remain OPEN-G6; excluded from G5 closed registry",
+    "SubmittedSubset": "G6 successor payload codec exists, but common-intersection recomputation and release authority remain OPEN-G6/G7; excluded from G5 closed registry",
     "TransportHandoff": "G6 successor payload codec exists, but DispatchAuthorization/AdmissionEvent/LedgerEvent targets are not recursively closed and atomic local acceptance/anchor evidence is runtime OPEN-G3/G6; excluded from G5 closed registry",
     "RawResponseExtraction": "G6 successor payload codec exists, but capture authority and digest/extraction recomputation remain OPEN-G4/G6; excluded from G5 closed registry",
     "HandoffResponseProof": "G6 successor payload codec exists, but capture format and producer authentication remain OPEN-G4/G6; excluded from G5 closed registry",
