@@ -335,21 +335,20 @@ A21. ``Disclosure``, ``ConsentEvent``, ``ConsentLedger``, ``ReleasedRecord``
     separately; the codec does not evaluate either grant. It does not establish
     authority, authentication, ledger ordering/chain validity, current recheck,
     revocation or delivery. Model-analyzed subset remains UNKNOWN and
-    downstream preservation remains None; neither is a field. Row 12
-    remains OPEN; G6 remains OPEN and Q6 FAIL.
+    downstream preservation remains None; neither is a field. G6 remains OPEN and Q6 FAIL.
 A22. ``RegistryEvent`` and ``LBSRegistry`` are payload-only successor values
     containing typed references, never inline legacy events. They carry
     acceptance history last and never Registration. A withdrawal targets a
     prior entry by reference, which is not resolved here. Authority, trusted
     roots, chain ordering, anchoring and acceptance computation remain
-    OPEN-G6; row 12 remains OPEN. G6 remains OPEN and Q6 FAIL.
+    OPEN-G6. G6 remains OPEN and Q6 FAIL.
 A23. ``CurrentState`` and ``LBSObserver`` are runtime helpers, not durable
     evidence records. Their payload codecs are deliberately absent:
     ``encode_payload`` and ``decode_payload`` fail closed for both names.
     Legacy ``delivery.CurrentState`` (verifier/observed/authorities/keys/now)
     and ``observer.LBSObserver`` (authority) remain runtime-only and make no
     persisted-evidence or authority claim. The durable fresh supplier is
-    section 3.4. Row 12 remains unresolved; G6 remains OPEN and Q6 FAIL.
+    section 3.4. G6 remains OPEN and Q6 FAIL.
 A24. ``StoreEnvelope``, ``Journal``, ``Anchor``, ``VerifierEnvelope``,
     ``RegistryEnvelope`` and ``ExportView`` deliberately have no successor
     payload/envelope codec. ``encode_payload`` and ``decode_payload`` fail
@@ -358,8 +357,17 @@ A24. ``StoreEnvelope``, ``Journal``, ``Anchor``, ``VerifierEnvelope``,
     Section 10.1's common envelope is design-only: there are no operational
     instances and no placeholder ``policy_digest``. Independent anchor exact
     schema/control and full durable successor readback remain OPEN-G3/G5/G6;
-    export/A3/output-policy codec remains OPEN-G7. Row 12 remains OPEN;
-    G6 remains OPEN and Q6 FAIL.
+    export/A3/output-policy codec remains OPEN-G7. G6 remains OPEN and
+    Q6 FAIL.
+A25. Row-12 authority families are payload-only successor values carrying
+    typed references, namespaces, digests and validity intervals only.
+    They mint no grant, trust, consent, qualification or emergency
+    authority; authorized producers, root custody, signing, scope
+    evaluation and revocation effect remain OPEN-G2-G6. ``LedgerEvent``
+    is a reference union over earlier concrete event types and has no
+    payload class or codec. ``RoleKeyEvent`` carries the exact section 9
+    payload shape; genesis prior reference is None and root verification
+    remains OPEN-G5. G6 remains OPEN and Q6 FAIL.
 """
 from dataclasses import dataclass
 import json
@@ -399,7 +407,8 @@ FAMILY_ROWS = (
       "MigrationAuthority", "CompatibilityPolicy", "ObserverAuthorization",
       "TrustRules", "ValidityRules", "RevocationRules",
       "QualificationEvidence", "LedgerEvent", "RoleKeyEvent",
-      "Deployment"), "OPEN-G2-G6 (Deployment: line 300)"),
+      "Deployment"), "successor payload codecs; LedgerEvent union no codec; "
+     "authority/producers/root OPEN-G2-G6"),
 )
 
 # First set only, in dependency order (Scope -> Run -> Stage -> Binding).
@@ -417,6 +426,15 @@ IMPLEMENTED_FAMILIES += (
     "Disclosure", "ConsentEvent", "ConsentLedger", "ReleasedRecord",
     "DeliveryPayload")
 IMPLEMENTED_FAMILIES += ("RegistryEvent", "LBSRegistry")
+IMPLEMENTED_FAMILIES += (
+    "WorkerLease", "ModelAccessBlockEvent", "ProviderStopRequestEvent",
+    "EmergencyAuthority", "ConsentAuthority", "AuthorityGrant",
+    "MigrationAuthority", "CompatibilityPolicy", "ObserverAuthorization",
+    "TrustRules", "ValidityRules", "RevocationRules",
+    "QualificationEvidence", "RoleKeyEvent", "Deployment")
+
+# Row 12: LedgerEvent is a reference union, never a payload record.
+LEDGER_EVENT_UNION = ("LedgerEvent",)
 
 # Row 10 disposition: runtime helpers, deliberately no durable payload codec.
 RUNTIME_HELPER_FAMILIES = ("CurrentState", "LBSObserver")
@@ -1702,6 +1720,334 @@ class ReviewReceipt(c.Value):
 
 
 
+
+def _row12_interval(start, end):
+    if not start < end:
+        raise ValueError("invalid validity interval")
+
+
+def _row12_status(status):
+    if status not in ("effective", "revoked", "expired"):
+        raise ValueError("unknown revocation state")
+
+
+@dataclass(frozen=True, kw_only=True)
+class WorkerLease(c.Value):
+    run_ref: c.SealRef
+    attempt_id: c.IDRef
+    worker_namespace: str
+    authority_ref: c.SealRef
+    fence_generation: int
+    issued_at: int
+    expires_at: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.run_ref, "Run")
+        c.expect(self.attempt_id, "AttemptID")
+        c.namespace(self.worker_namespace)
+        c.expect(self.authority_ref, "AuthorityGrant")
+        _row12_interval(self.issued_at, self.expires_at)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelAccessBlockEvent(c.Value):
+    run_ref: c.SealRef
+    attempt_id: c.IDRef
+    authority_ref: c.SealRef
+    reason_ref: c.SealRef
+    occurred_at: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.run_ref, "Run")
+        c.expect(self.attempt_id, "AttemptID")
+        c.expect(self.authority_ref, "EmergencyAuthority")
+        c.expect(self.reason_ref, "Reason")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProviderStopRequestEvent(c.Value):
+    run_ref: c.SealRef
+    attempt_id: c.IDRef
+    provider_id: str
+    authority_ref: c.SealRef
+    reason_ref: c.SealRef
+    occurred_at: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.run_ref, "Run")
+        c.expect(self.attempt_id, "AttemptID")
+        c.expect(self.authority_ref, "EmergencyAuthority")
+        c.expect(self.reason_ref, "Reason")
+
+
+@dataclass(frozen=True, kw_only=True)
+class EmergencyAuthority(c.Value):
+    subject_namespace: str
+    run_ref: c.SealRef
+    reason_ref: c.SealRef
+    valid_from: int
+    valid_until: int
+    revocation_status: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.namespace(self.subject_namespace)
+        c.expect(self.run_ref, "Run")
+        c.expect(self.reason_ref, "Reason")
+        _row12_interval(self.valid_from, self.valid_until)
+        _row12_status(self.revocation_status)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConsentAuthority(c.Value):
+    subject_namespace: str
+    dimension: str
+    scope_ref: c.SealRef
+    valid_from: int
+    valid_until: int
+    revocation_status: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.namespace(self.subject_namespace)
+        if self.dimension not in ("work", "release"):
+            raise ValueError("unknown consent dimension")
+        c.expect(self.scope_ref, "Scope")
+        _row12_interval(self.valid_from, self.valid_until)
+        _row12_status(self.revocation_status)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AuthorityGrant(c.Value):
+    grantor_namespace: str
+    grantee_namespace: str
+    role: str
+    action: str
+    scope_digest: str
+    prior_grant_ref: c.SealRef | None
+    valid_from: int
+    valid_until: int
+    revocation_status: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.namespace(self.grantor_namespace)
+        c.namespace(self.grantee_namespace)
+        if self.role not in ("registration", "qualification", "admission",
+                             "observer", "issuer", "emergency", "consent",
+                             "migration"):
+            raise ValueError("unknown grant role")
+        c.hex32(self.scope_digest)
+        if self.prior_grant_ref is not None:
+            c.expect(self.prior_grant_ref, "AuthorityGrant")
+        _row12_interval(self.valid_from, self.valid_until)
+        _row12_status(self.revocation_status)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MigrationAuthority(c.Value):
+    subject_namespace: str
+    compatibility_policy_ref: c.SealRef
+    valid_from: int
+    valid_until: int
+    revocation_status: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.namespace(self.subject_namespace)
+        c.expect(self.compatibility_policy_ref, "CompatibilityPolicy")
+        _row12_interval(self.valid_from, self.valid_until)
+        _row12_status(self.revocation_status)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CompatibilityPolicy(c.Value):
+    from_version: str
+    to_version: str
+    policy_digest: str
+    authority_ref: c.SealRef
+    effective_from: int
+    effective_until: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.from_version == self.to_version:
+            raise ValueError("migration versions must differ")
+        c.hex32(self.policy_digest)
+        c.expect(self.authority_ref, "MigrationAuthority")
+        _row12_interval(self.effective_from, self.effective_until)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ObserverAuthorization(c.Value):
+    observer_namespace: str
+    scope_terms_ref: c.SealRef
+    implementation_digest: str
+    configuration_digest: str
+    trust_rules_ref: c.SealRef
+    validity_rules_ref: c.SealRef
+    revocation_rules_ref: c.SealRef
+    valid_from: int
+    valid_until: int
+    revocation_status: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.namespace(self.observer_namespace)
+        c.expect(self.scope_terms_ref, "ObserverScopeTerms")
+        c.hex32(self.implementation_digest)
+        c.hex32(self.configuration_digest)
+        c.expect(self.trust_rules_ref, "TrustRules")
+        c.expect(self.validity_rules_ref, "ValidityRules")
+        c.expect(self.revocation_rules_ref, "RevocationRules")
+        _row12_interval(self.valid_from, self.valid_until)
+        _row12_status(self.revocation_status)
+
+
+def _rules_post_init(value):
+    c.hex32(value.rules_digest)
+    c.expect(value.authority_ref, "AuthorityGrant")
+    _row12_interval(value.effective_from, value.effective_until)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TrustRules(c.Value):
+    version: str
+    rules_digest: str
+    authority_ref: c.SealRef
+    effective_from: int
+    effective_until: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        _rules_post_init(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ValidityRules(c.Value):
+    version: str
+    rules_digest: str
+    authority_ref: c.SealRef
+    effective_from: int
+    effective_until: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        _rules_post_init(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class RevocationRules(c.Value):
+    version: str
+    rules_digest: str
+    authority_ref: c.SealRef
+    effective_from: int
+    effective_until: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        _rules_post_init(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class QualificationEvidence(c.Value):
+    qualification_id: c.IDRef
+    deployment_ref: c.SealRef
+    evidence_refs: tuple[c.SealRef, ...]
+    method_ref: c.SealRef
+    observed_at: int
+
+    def __post_init__(self):
+        super().__post_init__()
+        c.expect(self.qualification_id, "QualificationID")
+        c.expect(self.deployment_ref, "Deployment")
+        if not self.evidence_refs:
+            raise ValueError("qualification evidence required")
+        if len({(r.record_type, r.digest) for r in self.evidence_refs}) != len(
+                self.evidence_refs):
+            raise ValueError("duplicate qualification evidence")
+        if any(r.record_type == "QualificationEvidence"
+               for r in self.evidence_refs):
+            raise ValueError("evidence cannot reference itself")
+        c.expect(self.method_ref, "CaptureMethod")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RoleKeyEvent(c.Value):
+    role: str
+    role_key_id: str
+    public_key_ed25519: str
+    valid_from: int
+    valid_until: int
+    overlap_until: int
+    action: str
+    prior_role_event_ref: c.SealRef | None
+    reason_ref: c.SealRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.role not in ("registration", "qualification", "admission"):
+            raise ValueError("unknown role")
+        if self.action not in ("activate", "revoke"):
+            raise ValueError("unknown role action")
+        c.hex32(self.public_key_ed25519)
+        if not self.valid_from <= self.overlap_until <= self.valid_until \
+                or self.valid_from == self.valid_until:
+            raise ValueError("invalid role interval")
+        if self.prior_role_event_ref is not None:
+            c.expect(self.prior_role_event_ref, "RoleKeyEvent")
+        c.expect(self.reason_ref, "Reason")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Deployment(c.Value):
+    deployment_id: str
+    runtime_build_ref: c.SealRef
+    configuration_ref: c.SealRef
+    requested_model_tag: str
+    manifest_ref: c.SealRef
+    weight_blob_refs: tuple[c.BlobRef, ...]
+    complete_weights_inventory_ref: c.SealRef
+    tokenizer_ref: c.SealRef
+    template_ref: c.SealRef
+    adapters_ref: c.SealRef
+    quantization_ref: c.SealRef
+    qualification_id: c.IDRef
+    operating_envelope_ref: c.SealRef
+    invocation_identity_rules_ref: c.SealRef
+    drift_controls_ref: c.SealRef
+
+    def __post_init__(self):
+        super().__post_init__()
+        for ref, target in (
+                (self.runtime_build_ref, "RuntimeBuild"),
+                (self.configuration_ref, "ConfigurationIdentity"),
+                (self.manifest_ref, "ModelManifest"),
+                (self.complete_weights_inventory_ref, "WeightsInventory"),
+                (self.tokenizer_ref, "TokenizerIdentity"),
+                (self.template_ref, "TemplateIdentity"),
+                (self.adapters_ref, "AdaptersInventory"),
+                (self.quantization_ref, "QuantizationIdentity"),
+                (self.operating_envelope_ref, "OperatingEnvelope"),
+                (self.invocation_identity_rules_ref,
+                 "InvocationIdentityRules"),
+                (self.drift_controls_ref, "DriftControls")):
+            c.expect(ref, target)
+        if not self.weight_blob_refs:
+            raise ValueError("complete weights identity required")
+        for ref in self.weight_blob_refs:
+            c.expect(ref, "WeightBlob")
+            if ref.size_bytes < 1:
+                raise ValueError("weight blob required")
+        if len({r.digest for r in self.weight_blob_refs}) != len(
+                self.weight_blob_refs):
+            raise ValueError("duplicate weights identity")
+        c.expect(self.qualification_id, "QualificationID")
+
+
 # Reuse the closed Stage 3A types for Scope/Run; define successors here.
 TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          TransportHandoff, RawResponseExtraction, HandoffResponseProof,
@@ -1712,7 +2058,11 @@ TYPES = (c.Scope, c.Run, Stage, Binding, Connection, RequestPreparation,
          StageDecision, IntegrityDecision, Gate, RunDecision,
          ClaimReferences, StageSubset, SubmittedSubset, Disclosure,
          ConsentEvent, ConsentLedger, ReleasedRecord, DeliveryPayload,
-         RegistryEvent, LBSRegistry)
+         RegistryEvent, LBSRegistry, WorkerLease, ModelAccessBlockEvent,
+         ProviderStopRequestEvent, EmergencyAuthority, ConsentAuthority,
+         AuthorityGrant, MigrationAuthority, CompatibilityPolicy,
+         ObserverAuthorization, TrustRules, ValidityRules, RevocationRules,
+         QualificationEvidence, RoleKeyEvent, Deployment)
 TYPES_BY_NAME = {t.__name__: t for t in TYPES}
 
 # Every other named section 10.4 family: unresolved in this slice.
@@ -1720,7 +2070,8 @@ UNRESOLVED_FAMILIES = tuple(
     name for names, _disposition in FAMILY_ROWS for name in names
     if name not in IMPLEMENTED_FAMILIES
     and name not in RUNTIME_HELPER_FAMILIES
-    and name not in HISTORICAL_ENVELOPE_FAMILIES)
+    and name not in HISTORICAL_ENVELOPE_FAMILIES
+    and name not in LEDGER_EVENT_UNION)
 
 
 def _unique(pairs):
@@ -2180,6 +2531,156 @@ def encode_lbs_registry(value):
 
 def decode_lbs_registry(encoded):
     return decode_payload("LBSRegistry", encoded)
+
+
+def encode_worker_lease(value):
+    if type(value) is not WorkerLease:
+        raise TypeError("exact WorkerLease required")
+    return encode_payload(value)
+
+
+def decode_worker_lease(encoded):
+    return decode_payload("WorkerLease", encoded)
+
+
+def encode_model_access_block_event(value):
+    if type(value) is not ModelAccessBlockEvent:
+        raise TypeError("exact ModelAccessBlockEvent required")
+    return encode_payload(value)
+
+
+def decode_model_access_block_event(encoded):
+    return decode_payload("ModelAccessBlockEvent", encoded)
+
+
+def encode_provider_stop_request_event(value):
+    if type(value) is not ProviderStopRequestEvent:
+        raise TypeError("exact ProviderStopRequestEvent required")
+    return encode_payload(value)
+
+
+def decode_provider_stop_request_event(encoded):
+    return decode_payload("ProviderStopRequestEvent", encoded)
+
+
+def encode_emergency_authority(value):
+    if type(value) is not EmergencyAuthority:
+        raise TypeError("exact EmergencyAuthority required")
+    return encode_payload(value)
+
+
+def decode_emergency_authority(encoded):
+    return decode_payload("EmergencyAuthority", encoded)
+
+
+def encode_consent_authority(value):
+    if type(value) is not ConsentAuthority:
+        raise TypeError("exact ConsentAuthority required")
+    return encode_payload(value)
+
+
+def decode_consent_authority(encoded):
+    return decode_payload("ConsentAuthority", encoded)
+
+
+def encode_authority_grant(value):
+    if type(value) is not AuthorityGrant:
+        raise TypeError("exact AuthorityGrant required")
+    return encode_payload(value)
+
+
+def decode_authority_grant(encoded):
+    return decode_payload("AuthorityGrant", encoded)
+
+
+def encode_migration_authority(value):
+    if type(value) is not MigrationAuthority:
+        raise TypeError("exact MigrationAuthority required")
+    return encode_payload(value)
+
+
+def decode_migration_authority(encoded):
+    return decode_payload("MigrationAuthority", encoded)
+
+
+def encode_compatibility_policy(value):
+    if type(value) is not CompatibilityPolicy:
+        raise TypeError("exact CompatibilityPolicy required")
+    return encode_payload(value)
+
+
+def decode_compatibility_policy(encoded):
+    return decode_payload("CompatibilityPolicy", encoded)
+
+
+def encode_observer_authorization(value):
+    if type(value) is not ObserverAuthorization:
+        raise TypeError("exact ObserverAuthorization required")
+    return encode_payload(value)
+
+
+def decode_observer_authorization(encoded):
+    return decode_payload("ObserverAuthorization", encoded)
+
+
+def encode_trust_rules(value):
+    if type(value) is not TrustRules:
+        raise TypeError("exact TrustRules required")
+    return encode_payload(value)
+
+
+def decode_trust_rules(encoded):
+    return decode_payload("TrustRules", encoded)
+
+
+def encode_validity_rules(value):
+    if type(value) is not ValidityRules:
+        raise TypeError("exact ValidityRules required")
+    return encode_payload(value)
+
+
+def decode_validity_rules(encoded):
+    return decode_payload("ValidityRules", encoded)
+
+
+def encode_revocation_rules(value):
+    if type(value) is not RevocationRules:
+        raise TypeError("exact RevocationRules required")
+    return encode_payload(value)
+
+
+def decode_revocation_rules(encoded):
+    return decode_payload("RevocationRules", encoded)
+
+
+def encode_qualification_evidence(value):
+    if type(value) is not QualificationEvidence:
+        raise TypeError("exact QualificationEvidence required")
+    return encode_payload(value)
+
+
+def decode_qualification_evidence(encoded):
+    return decode_payload("QualificationEvidence", encoded)
+
+
+def encode_role_key_event(value):
+    if type(value) is not RoleKeyEvent:
+        raise TypeError("exact RoleKeyEvent required")
+    return encode_payload(value)
+
+
+def decode_role_key_event(encoded):
+    return decode_payload("RoleKeyEvent", encoded)
+
+
+def encode_deployment(value):
+    if type(value) is not Deployment:
+        raise TypeError("exact Deployment required")
+    return encode_payload(value)
+
+
+def decode_deployment(encoded):
+    return decode_payload("Deployment", encoded)
 
 
 def encode_attempt_id(value):

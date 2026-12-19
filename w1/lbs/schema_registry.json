@@ -23,7 +23,7 @@
     "u_max": 9223372036854775807
   },
   "counts": {
-    "excluded": 92,
+    "excluded": 95,
     "pure_value": 9,
     "signed_b": 8,
     "signed_e": 4
@@ -106,9 +106,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "AuthorityGrant",
-      "reason": "exact fields/codec OPEN-G2-G6 (spec 10.4); referenced as core authority_ref target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -154,9 +154,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "CompatibilityPolicy",
-      "reason": "OPEN-G5 (spec 6, 10.4); referenced as a seal target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -178,9 +178,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "ConsentAuthority",
-      "reason": "exact source rules OPEN-G2 (spec 5, 10.4); referenced as a seal target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -214,9 +214,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "Deployment",
-      "reason": "successor producer fields OPEN-G4 (spec 2.4, 10.4); only the legacy lbs-schema-v1 class exists in evidence.py"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -232,9 +232,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "EmergencyAuthority",
-      "reason": "exact fields/codec OPEN-G2-G6 (spec 10.4); referenced as a seal target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -340,9 +340,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "MigrationAuthority",
-      "reason": "OPEN-G5 (spec 10.4); referenced as a seal target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -352,9 +352,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "ModelAccessBlockEvent",
-      "reason": "exact fields/codec OPEN-G3/G6 (spec 10.4); referenced as a seal target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -385,6 +385,12 @@
       "module": null,
       "name": "ObserverAuthority",
       "reason": "successor schema OPEN-G4/G5/G6 (spec 10.4); only the legacy lbs-schema-v1 class exists in evidence.py"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ObserverAuthorization",
+      "reason": "G6 successor payload codec carries typed references only; observer approval remains OPEN-G4/G5/G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -436,9 +442,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "ProviderStopRequestEvent",
-      "reason": "exact fields/codec OPEN-G3/G6 (spec 10.4); referenced as a seal target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -454,9 +460,9 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "QualificationEvidence",
-      "reason": "evidence inventory/methods OPEN-G4 (spec 2.4, 10.4); referenced as a seal target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -526,15 +532,15 @@
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "RevocationRules",
-      "reason": "OPEN-G4/G6 (spec 2.4, 10.4); referenced as a seal target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
-      "module": "w1.lbs.rolekeys",
+      "module": "w1.lbs.g6_schemas",
       "name": "RoleKeyEvent",
-      "reason": "spec 9 field set is exact, but its genesis authority-reference exception is tied to root trust provisioning, which remains OPEN-G5; excluded from this slice, no root-custody claim made"
+      "reason": "G6 successor payload codec carries exact spec 9 fields; genesis/root verification and custody remain OPEN-G5; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -617,14 +623,26 @@
     {
       "disposition": "excluded",
       "module": "w1.lbs.g6_schemas",
+      "name": "TrustRules",
+      "reason": "G6 successor payload codec carries digest/interval only; rules adoption remains OPEN-G4/G5/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
+      "name": "ValidityRules",
+      "reason": "G6 successor payload codec carries digest/interval only; rules adoption remains OPEN-G4/G5/G6; excluded from G5 closed registry"
+    },
+    {
+      "disposition": "excluded",
+      "module": "w1.lbs.g6_schemas",
       "name": "Verification",
       "reason": "G6 successor payload codec exists, but evaluator authority, evidence readback and acceptance semantics remain OPEN-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
-      "module": null,
+      "module": "w1.lbs.g6_schemas",
       "name": "WorkerLease",
-      "reason": "exact fields/codec OPEN-G3/G6 (spec 10.4); referenced as a seal target only"
+      "reason": "G6 successor payload codec exists; authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     }
   ],
   "generated_by": "scripts/generate_lbs_schema_registry.py",
