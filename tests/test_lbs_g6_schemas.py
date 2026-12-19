@@ -207,6 +207,17 @@ def make_submission(stage, successful=True):
         result_ref=seal("Result", "8") if successful else None)
 
 
+def make_attempt(stage):
+    return g.Attempt(
+        binding=make_binding(stage),
+        submission_ref=seal("Submission", "1"),
+        history_refs=(seal("HistoryEvent", "2"), seal("HistoryEvent", "3")),
+        disclosure_ref=seal("Disclosure", "4"),
+        prework_election_ref=seal("PreworkElection", "5"),
+        selection_reason_ref=seal("Reason", "6"),
+        retained_attempt_refs=(seal("Attempt", "7"),))
+
+
 class G6FirstSetTests(unittest.TestCase):
     def setUp(self):
         self.scope = make_scope()
@@ -231,7 +242,8 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "HandoffResponseProof",
                                                 "Result",
                                                 "RoundTripProof",
-                                                "Submission"))
+                                                "Submission",
+                                                "Attempt"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -239,6 +251,7 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertNotIn("RawResponseExtraction", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("HandoffResponseProof", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("Submission", g.UNRESOLVED_FAMILIES)
+        self.assertNotIn("Attempt", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("ByteMapping", tuple(t.__name__ for t in g.TYPES))
         rows = g.FAMILY_ROWS
         # Full section 10.4 order pinned (rows 1-12 of the spec table).
@@ -251,7 +264,7 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertNotIn("HandoffResponseProof", rows[-1][0])
         all_names = [n for names, _ in rows for n in names]
         self.assertEqual(len(all_names), len(set(all_names)))
-        for later in ("Attempt", "HistoryEvent",
+        for later in ("HistoryEvent",
                       "Qualification",
                       "QualificationRecord", "Admission", "ObserverAuthority",
                       "Deployment", "StageSubset", "Disclosure",
@@ -995,6 +1008,51 @@ class G6FirstSetTests(unittest.TestCase):
         for bad in (encoded + b" ", b"\n" + encoded):
             with self.subTest(noncanonical=bad[:20]), self.assertRaises(ValueError):
                 g.decode_submission(bad)
+
+    def test_attempt_roundtrip_generic_membership_and_empty_retained_refs(self):
+        value = make_attempt(self.stage)
+        encoded = g.encode_attempt(value)
+        self.assertEqual(g.decode_attempt(encoded), value)
+        self.assertEqual(g.decode_payload("Attempt", encoded), value)
+        self.assertEqual(g.encode_payload(value), encoded)
+        self.assertIn("Attempt", g.IMPLEMENTED_FAMILIES)
+        self.assertEqual(tuple(t.__name__ for t in g.TYPES),
+                         g.IMPLEMENTED_FAMILIES)
+        self.assertNotIn("Attempt", g.UNRESOLVED_FAMILIES)
+        empty = replace(value, retained_attempt_refs=())
+        self.assertEqual(g.decode_attempt(g.encode_attempt(empty)), empty)
+
+    def test_attempt_rejects_wrong_reference_targets_and_history_constraints(self):
+        value = make_attempt(self.stage)
+        bad_values = (
+            {"submission_ref": seal("Result", "1")},
+            {"history_refs": (seal("Result", "2"), seal("HistoryEvent", "3"))},
+            {"disclosure_ref": seal("Reason", "4")},
+            {"prework_election_ref": seal("Reason", "5")},
+            {"selection_reason_ref": seal("Disclosure", "6")},
+            {"retained_attempt_refs": (seal("Submission", "7"),)},
+            {"history_refs": ()},
+            {"history_refs": (seal("HistoryEvent", "2"),
+                              seal("HistoryEvent", "2"))},
+            {"retained_attempt_refs": (seal("Attempt", "7"),
+                                       seal("Attempt", "7"))},
+        )
+        for changes in bad_values:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(value, **changes)
+
+    def test_attempt_strict_payload(self):
+        encoded = g.encode_attempt(make_attempt(self.stage))
+        parsed = json.loads(encoded)
+        with self.assertRaises(ValueError):
+            g.decode_attempt(c.canonical_json(dict(parsed, extra=1)))
+        missing = dict(parsed)
+        del missing["submission_ref"]
+        with self.assertRaises(ValueError):
+            g.decode_attempt(c.canonical_json(missing))
+        for bad in (encoded + b" ", b"\n" + encoded):
+            with self.subTest(noncanonical=bad[:20]), self.assertRaises(ValueError):
+                g.decode_attempt(bad)
 
 
 if __name__ == "__main__":
