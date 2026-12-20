@@ -332,7 +332,7 @@ class TestG7MechanicalScanCoverage(unittest.TestCase):
 
 
 class TestG7DirectProviderCallScan(unittest.TestCase):
-    """New direct provider calls under w1/ must not slip past the inventory."""
+    """New direct provider calls under w1/ or agents/ must be classified."""
 
     def test_repo_direct_calls_all_classified(self):
         from w1.lbs.g7_route_inventory import scan_direct_provider_calls
@@ -343,8 +343,28 @@ class TestG7DirectProviderCallScan(unittest.TestCase):
         self.assertEqual(
             {(d.path, d.qualname, d.called) for d in calls},
             {("w1/api.py", "ExecutionContext._call", "_call_groq"),
-             ("w1/api.py", "ExecutionContext._call", "call_model")},
+             ("w1/api.py", "ExecutionContext._call", "call_model"),
+             ("agents/llm_client.py", "call_model", "_call_ollama"),
+             ("agents/llm_client.py", "call_model_with_fallback", "call_model"),
+             ("agents/llm_client.py", "call_model_parallel", "call_model"),
+             ("agents/llm_client.py", "run_parallel", "call_model"),
+             ("agents/pattern_learner.py", "learn_from_audit",
+              "call_model_with_fallback"),
+             ("agents/pipeline.py", "_run_chunk", "call_model_with_fallback"),
+             ("agents/pipeline.py", "analyze_code",
+              "call_model_with_fallback"),
+             ("agents/pipeline.py", "analyze_code", "_call_ollama"),
+             ("agents/pipeline.py", "analyze_code", "_call_groq"),
+             ("agents/validation.py", "validate_report",
+              "call_model_with_fallback"),
+             ("agents/validation.py", "self_critique",
+              "call_model_with_fallback")},
         )
+        # Pinning is not closing: every agents/ site stays a legacy bypass
+        # or provider-implementation dispatch with no LBS boundaries.
+        for d in calls:
+            if d.path.startswith("agents/"):
+                self.assertIn("OPEN-G7", d.classification)
 
     def test_inventory_fails_on_unclassified_bypass(self):
         import tempfile
@@ -360,11 +380,18 @@ class TestG7DirectProviderCallScan(unittest.TestCase):
                 "class C:\n"
                 "    def go(self, prompt):\n"
                 "        return call_model_with_fallback(prompt)\n")
+            (root / "agents").mkdir()
+            (root / "agents" / "sneaky.py").write_text(
+                "def go(pool, prompt):\n"
+                "    pool.submit(call_model, 'm', prompt)\n"
+                "    return _call_groq(prompt)\n")
             calls = scan_direct_provider_calls(root)
         self.assertEqual(
             {(d.path, d.qualname, d.called, d.classification) for d in calls},
             {("w1/sneaky.py", "go", "call_model", None),
-             ("w1/sneaky.py", "C.go", "call_model_with_fallback", None)},
+             ("w1/sneaky.py", "C.go", "call_model_with_fallback", None),
+             ("agents/sneaky.py", "go", "call_model", None),
+             ("agents/sneaky.py", "go", "_call_groq", None)},
         )
 
     def test_build_inventory_reports_no_bypass_failures(self):
