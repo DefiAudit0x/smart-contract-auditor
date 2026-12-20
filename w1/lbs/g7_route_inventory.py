@@ -1191,6 +1191,109 @@ def scan_filesystem_writes(
         visit(tree, ())
     return found
 
+# ---------------------------------------------------------------------------
+# Environment-access scan (G7 secret/config pinning).
+#
+# Reading process environment (API keys, tokens, endpoints) or loading a
+# .env file is a config/secret route outside the six-boundary chain: a new
+# env read can silently redirect a provider call or expose a credential to
+# legacy code.  Every production env-access site is pinned below with a
+# classification, so a NEW env route cannot appear unclassified.  Pinning
+# is not closing: legacy reads stay outside the LBS chain and secret
+# custody / live delivery remains OPEN-G7.  Only os.environ / os.getenv /
+# os.putenv / os.unsetenv attribute forms, a bare getenv() (from-import),
+# and load_dotenv() are flagged; a plain string mentioning a variable name
+# is not access.  Dynamic dispatch is covered by the scans above.
+# ---------------------------------------------------------------------------
+
+OS_ENV_ATTRS = frozenset({"environ", "getenv", "putenv", "unsetenv"})
+
+_LEGACY_ENV = "legacy non-LBS environment access; outside six-boundary chain (OPEN-G7)"
+_W1_ENV = "w1 non-LBS environment access; outside six-boundary chain (OPEN-G7)"
+_LBS_ENV = "LBS-internal environment access (OPEN-G7: no live delivery route)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_ENV_ACCESS = {
+    ('_shared.py', 'os.environ'): _LEGACY_ENV,
+    ('agents/cache.py', 'os.environ'): _LEGACY_ENV,
+    ('agents/pattern_learner.py', 'os.getenv'): _LEGACY_ENV,
+    ('analyzers/plugin_system.py', 'os.environ'): _LEGACY_ENV,
+    ('api_mode.py', 'os.environ'): _LEGACY_ENV,
+    ('auth.py', 'os.environ'): _LEGACY_ENV,
+    ('bytecode_analyzer.py', 'os.environ'): _LEGACY_ENV,
+    ('chain_loader.py', 'os.getenv'): _LEGACY_ENV,
+    ('config.py', 'load_dotenv'): _LEGACY_ENV,
+    ('config.py', 'os.getenv'): _LEGACY_ENV,
+    ('dashboard.py', 'os.environ'): _LEGACY_ENV,
+    ('gas_analysis.py', 'os.environ'): _LEGACY_ENV,
+    ('github_loader.py', 'os.getenv'): _LEGACY_ENV,
+    ('move_audit.py', 'os.environ'): _LEGACY_ENV,
+    ('proof_generator.py', 'os.environ'): _LEGACY_ENV,
+    ('run_bot.py', 'os.environ'): _LEGACY_ENV,
+    ('telegram_bot.py', 'os.environ'): _LEGACY_ENV,
+    ('usage_stats.py', 'os.environ'): _LEGACY_ENV,
+    ('w1/k13_evidence.py', 'os.environ'): _W1_ENV,
+    ('w1/lbs/instance.py', 'os.environ'): _LBS_ENV,
+    ('webhook_notifier.py', 'os.environ'): _LEGACY_ENV,
+}
+
+
+@dataclass
+class EnvAccessSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified env access
+
+
+def scan_env_access(root: Path | None = None) -> List[EnvAccessSite]:
+    """Flag production environment / .env access sites under ``root``."""
+    base = root if root is not None else REPO_ROOT
+    found: List[EnvAccessSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(EnvAccessSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_ENV_ACCESS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mechanism = None
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name) \
+                    and node.value.id == "os" \
+                    and node.attr in OS_ENV_ATTRS:
+                mechanism = "os." + node.attr
+            elif isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Name) \
+                    and node.func.id in ("getenv", "load_dotenv"):
+                mechanism = node.func.id
+            if mechanism:
+                record(qual, mechanism, node.lineno)
+                # Do not descend into a matched attribute's children in a
+                # way that double-counts; children hold no env access.
+                return
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
 
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
@@ -1203,6 +1306,7 @@ def build_inventory() -> Dict[str, object]:
     dynamic_sites = scan_dynamic_loads()
     computed_attr_sites = scan_computed_attribute_access()
     filesystem_write_sites = scan_filesystem_writes()
+    env_access_sites = scan_env_access()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -1266,6 +1370,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified filesystem write {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_FILESYSTEM_WRITES pin")
 
+    for s in env_access_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified environment access {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_ENV_ACCESS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -1282,6 +1392,7 @@ def build_inventory() -> Dict[str, object]:
         "dynamic_sites": dynamic_sites,
         "computed_attr_sites": computed_attr_sites,
         "filesystem_write_sites": filesystem_write_sites,
+        "env_access_sites": env_access_sites,
     }
 
 
