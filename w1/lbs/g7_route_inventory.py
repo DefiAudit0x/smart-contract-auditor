@@ -838,6 +838,98 @@ def scan_process_spawns(root: Path | None = None) -> List[SpawnSite]:
 
 
 
+# ---------------------------------------------------------------------------
+# Dynamic dispatch scan (G7): computed imports / dynamic code loading.
+#
+# Loading code by a computed name is another route by which source or
+# findings can reach an unclassified handler outside the six-boundary
+# chain (a plugin loader, a computed import of a provider client).
+# Every production dynamic-load call is pinned below with a
+# classification, so a NEW dynamic route cannot appear unclassified.
+# Pinning is not closing: legacy loaders stay outside the LBS chain and
+# live delivery/output propagation remains OPEN-G7.  getattr() on a
+# fixed attribute name is not a load route and stays out of scope.
+# ---------------------------------------------------------------------------
+
+# Attribute or bare-name calls that load code dynamically.
+DYNAMIC_LOAD_CALLS = frozenset({
+    "import_module", "__import__",
+    "spec_from_file_location", "module_from_spec",
+    "run_module", "run_path",
+})
+
+# Builtin dynamic execution, matched only as bare names so that e.g.
+# ``pattern.exec(...)`` or ``model.eval()`` are not false positives.
+DYNAMIC_EXEC_CALLS = frozenset({"eval", "exec"})
+
+_LEGACY_DYNAMIC = "legacy non-LBS dynamic load; outside six-boundary chain (OPEN-G7)"
+_LBS_DYNAMIC = "LBS-internal dynamic load (OPEN-G7: no live delivery route)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_DYNAMIC = {
+    ("analyzers/plugin_system.py", "spec_from_file_location"): _LEGACY_DYNAMIC,
+    ("analyzers/plugin_system.py", "module_from_spec"): _LEGACY_DYNAMIC,
+    ("env_check.py", "import_module"): _LEGACY_DYNAMIC,
+    ("hierarchical_audit.py", "__import__"): _LEGACY_DYNAMIC,
+    ("mini_review.py", "spec_from_file_location"): _LEGACY_DYNAMIC,
+    ("mini_review.py", "module_from_spec"): _LEGACY_DYNAMIC,
+    ("telegram_bot.py", "__import__"): _LEGACY_DYNAMIC,
+    ("w1/lbs/sealing.py", "import_module"): _LBS_DYNAMIC,
+    ("w1/lbs/service.py", "import_module"): _LBS_DYNAMIC,
+}
+
+
+@dataclass
+class DynamicSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified dynamic load
+
+
+def scan_dynamic_loads(root: Path | None = None) -> List[DynamicSite]:
+    """Flag production dynamic-load / dynamic-exec calls."""
+    base = root if root is not None else REPO_ROOT
+    found: List[DynamicSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(DynamicSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_DYNAMIC.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and (
+                        func.id in DYNAMIC_LOAD_CALLS
+                        or func.id in DYNAMIC_EXEC_CALLS):
+                    record(qual, func.id, node.lineno)
+                elif isinstance(func, ast.Attribute) \
+                        and func.attr in DYNAMIC_LOAD_CALLS:
+                    record(qual, func.attr, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -846,6 +938,7 @@ def build_inventory() -> Dict[str, object]:
     output_callers = scan_output_callers()
     egress_sites = scan_network_egress()
     spawn_sites = scan_process_spawns()
+    dynamic_sites = scan_dynamic_loads()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -890,6 +983,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified process spawn {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_SPAWNS pin")
 
+    for s in dynamic_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified dynamic load {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_DYNAMIC pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -903,6 +1002,7 @@ def build_inventory() -> Dict[str, object]:
         "output_callers": output_callers,
         "egress_sites": egress_sites,
         "spawn_sites": spawn_sites,
+        "dynamic_sites": dynamic_sites,
     }
 
 
