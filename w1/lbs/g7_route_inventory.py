@@ -1023,6 +1023,175 @@ def scan_computed_attribute_access(
     return found
 
 
+# ---------------------------------------------------------------------------
+# Filesystem-write scan (G7 output-propagation pinning).
+#
+# Writing source, findings, or reports to disk is an output route outside
+# the six-boundary chain.  Every production filesystem-mutation site is
+# pinned below with a classification, so a NEW write route cannot appear
+# unclassified.  Pinning is not closing: legacy writes stay outside the
+# LBS chain and live delivery/output propagation remains OPEN-G7.
+# Read-only constant open modes are out of scope; a computed open mode is
+# flagged because it could be a write.  Arbitrary-receiver .replace /
+# .rename are not flagged (str.replace false positives); only os.* and
+# shutil.* forms are.  Dynamic dispatch is covered by the scans above.
+# ---------------------------------------------------------------------------
+
+FSWRITE_ATTR_CALLS = frozenset({
+    "write_text", "write_bytes", "unlink", "touch", "mkdir", "rmdir",
+})
+OS_FSWRITE_ATTRS = frozenset({
+    "replace", "rename", "remove", "unlink", "mkdir", "makedirs",
+    "rmdir", "removedirs", "symlink", "link", "truncate",
+})
+SHUTIL_FSWRITE_ATTRS = frozenset({
+    "copy", "copy2", "copyfile", "copytree", "move", "rmtree",
+})
+
+_LEGACY_FSWRITE = "legacy non-LBS filesystem write; outside six-boundary chain (OPEN-G7)"
+_W1_FSWRITE = "w1 non-LBS filesystem write; outside six-boundary chain (OPEN-G7)"
+_LBS_FSWRITE = "LBS-internal filesystem write (OPEN-G7: no live delivery route)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_FILESYSTEM_WRITES = {
+    ('_shared.py', 'open-write'): _LEGACY_FSWRITE,
+    ('_shared.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('_shared.py', 'shutil.rmtree'): _LEGACY_FSWRITE,
+    ('agents/pattern_learner.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('agents/pattern_learner.py', 'os.replace'): _LEGACY_FSWRITE,
+    ('agents/pattern_learner.py', 'unlink'): _LEGACY_FSWRITE,
+    ('api_mode.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('api_mode.py', 'os.remove'): _LEGACY_FSWRITE,
+    ('api_routes.py', 'unlink'): _LEGACY_FSWRITE,
+    ('audit_service.py', 'open-write'): _LEGACY_FSWRITE,
+    ('audit_service.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('auth.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('auto_poc.py', 'unlink'): _LEGACY_FSWRITE,
+    ('batch_audit.py', 'open-write'): _LEGACY_FSWRITE,
+    ('batch_audit.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('bytecode_analyzer.py', 'unlink'): _LEGACY_FSWRITE,
+    ('chain_monitor.py', 'os.replace'): _LEGACY_FSWRITE,
+    ('chain_monitor.py', 'unlink'): _LEGACY_FSWRITE,
+    ('config.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('config.py', 'write_text'): _LEGACY_FSWRITE,
+    ('custom_rules.py', 'open-write'): _LEGACY_FSWRITE,
+    ('custom_rules.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('external_analyzers.py', 'open-write'): _LEGACY_FSWRITE,
+    ('external_analyzers.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('gas_profiler.py', 'open-write'): _LEGACY_FSWRITE,
+    ('gas_profiler.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('hierarchical_base.py', 'open-write'): _LEGACY_FSWRITE,
+    ('hierarchical_base.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('hierarchical_base.py', 'os.replace'): _LEGACY_FSWRITE,
+    ('hierarchical_base.py', 'unlink'): _LEGACY_FSWRITE,
+    ('invariant_generator.py', 'unlink'): _LEGACY_FSWRITE,
+    ('main.py', 'open-write'): _LEGACY_FSWRITE,
+    ('main.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('mini_review.py', 'unlink'): _LEGACY_FSWRITE,
+    ('move_audit.py', 'open-write'): _LEGACY_FSWRITE,
+    ('platform_report.py', 'open-write'): _LEGACY_FSWRITE,
+    ('proof_generator.py', 'mkdir'): _LEGACY_FSWRITE,
+    ('proof_generator.py', 'open-write'): _LEGACY_FSWRITE,
+    ('proof_generator.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('proof_generator.py', 'shutil.copytree'): _LEGACY_FSWRITE,
+    ('proof_generator.py', 'shutil.rmtree'): _LEGACY_FSWRITE,
+    ('proof_generator.py', 'write_text'): _LEGACY_FSWRITE,
+    ('sarif_export.py', 'open-write'): _LEGACY_FSWRITE,
+    ('sarif_export.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('security_utils.py', 'mkdir'): _LEGACY_FSWRITE,
+    ('telegram_bot.py', 'open-write'): _LEGACY_FSWRITE,
+    ('telegram_bot.py', 'unlink'): _LEGACY_FSWRITE,
+    ('unified_audit.py', 'open-write'): _LEGACY_FSWRITE,
+    ('usage_stats.py', 'os.makedirs'): _LEGACY_FSWRITE,
+    ('verify_findings.py', 'open-write'): _LEGACY_FSWRITE,
+    ('w1/autopoc.py', 'mkdir'): _W1_FSWRITE,
+    ('w1/autopoc.py', 'write_bytes'): _W1_FSWRITE,
+    ('w1/lbs/anchor_process.py', 'mkdir'): _LBS_FSWRITE,
+    ('w1/lbs/provision_instance.py', 'mkdir'): _LBS_FSWRITE,
+    ('w1/lbs/store.py', 'mkdir'): _LBS_FSWRITE,
+    ('w1/lbs/store.py', 'open-write'): _LBS_FSWRITE,
+    ('w1/lbs/store.py', 'os.replace'): _LBS_FSWRITE,
+    ('w1/store.py', 'mkdir'): _W1_FSWRITE,
+    ('w1/store.py', 'os.replace'): _W1_FSWRITE,
+    ('w1/store.py', 'unlink'): _W1_FSWRITE,
+}
+
+
+@dataclass
+class FilesystemWriteSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified filesystem write
+
+
+def _open_mode_mechanism(node: ast.Call) -> str | None:
+    mode_node = node.args[1] if len(node.args) >= 2 else next(
+        (k.value for k in node.keywords if k.arg == "mode"), None)
+    if mode_node is None:
+        return None
+    if isinstance(mode_node, ast.Constant) \
+            and isinstance(mode_node.value, str):
+        if any(c in mode_node.value for c in "wax+"):
+            return "open-write"
+        return None
+    return "open-computed-mode"
+
+
+def scan_filesystem_writes(
+        root: Path | None = None) -> List[FilesystemWriteSite]:
+    """Flag production filesystem-mutation / write sites under ``root``."""
+    base = root if root is not None else REPO_ROOT
+    found: List[FilesystemWriteSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(FilesystemWriteSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_FILESYSTEM_WRITES.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                func = node.func
+                mechanism = None
+                if isinstance(func, ast.Name) and func.id == "open":
+                    mechanism = _open_mode_mechanism(node)
+                elif isinstance(func, ast.Attribute):
+                    recv = func.value.id \
+                        if isinstance(func.value, ast.Name) else None
+                    if recv == "io" and func.attr == "open":
+                        mechanism = _open_mode_mechanism(node)
+                    elif func.attr in FSWRITE_ATTR_CALLS:
+                        mechanism = func.attr
+                    elif recv == "os" and func.attr in OS_FSWRITE_ATTRS:
+                        mechanism = "os." + func.attr
+                    elif recv == "shutil" \
+                            and func.attr in SHUTIL_FSWRITE_ATTRS:
+                        mechanism = "shutil." + func.attr
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -1033,6 +1202,7 @@ def build_inventory() -> Dict[str, object]:
     spawn_sites = scan_process_spawns()
     dynamic_sites = scan_dynamic_loads()
     computed_attr_sites = scan_computed_attribute_access()
+    filesystem_write_sites = scan_filesystem_writes()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -1090,6 +1260,12 @@ def build_inventory() -> Dict[str, object]:
                 f"{s.path}:{s.line} via {s.mechanism} "
                 f"outside KNOWN_COMPUTED_ATTR pin")
 
+    for s in filesystem_write_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified filesystem write {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_FILESYSTEM_WRITES pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -1105,6 +1281,7 @@ def build_inventory() -> Dict[str, object]:
         "spawn_sites": spawn_sites,
         "dynamic_sites": dynamic_sites,
         "computed_attr_sites": computed_attr_sites,
+        "filesystem_write_sites": filesystem_write_sites,
     }
 
 
