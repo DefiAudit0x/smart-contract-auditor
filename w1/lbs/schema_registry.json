@@ -78,7 +78,7 @@
       "disposition": "excluded",
       "module": "w1.lbs.admission",
       "name": "Admission",
-      "reason": "spec 3.5 embeds complete envelopes of OPEN Deployment/ObserverAuthority records (spec 10.1, 10.4); admission.py does not decode those schemas here"
+      "reason": "G6 successor payload codec carries typed SealRefs to spec 3.5 embedded records; admission authority/producers/envelope remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -450,7 +450,7 @@
       "disposition": "excluded",
       "module": "w1.lbs.admission",
       "name": "Qualification",
-      "reason": "spec 3.2 field set is exact, but seal targets Deployment/ObserverAuthority are OPEN-G4/G6 (spec 2.4, 10.4); recursive closure is not closed"
+      "reason": "G6 successor payload codec reuses exact spec 3.2 type; qualification authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",
@@ -468,7 +468,7 @@
       "disposition": "excluded",
       "module": "w1.lbs.admission",
       "name": "QualificationRecord",
-      "reason": "spec 3.2 field set is exact, but seal targets Deployment/ObserverAuthority/ConfigurationIdentity/OperatingEnvelope/RevocationRules/QualificationEvidence are OPEN-G4/G6 (spec 2.4, 10.4)"
+      "reason": "G6 successor payload codec reuses exact spec 3.2 type; issuer authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry"
     },
     {
       "disposition": "excluded",

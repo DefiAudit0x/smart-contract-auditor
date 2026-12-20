@@ -138,10 +138,10 @@ FIXED_VALUES = {
 # finds a Value subclass classified neither here nor as included.
 EXCLUDED_VALUE_TYPES = {
     "SigningContext": "runtime signing context, not a B/E payload; its authority_ref targets the OPEN AuthorityGrant type (spec 10.4)",
-    "Qualification": "spec 3.2 field set is exact, but seal targets Deployment/ObserverAuthority are OPEN-G4/G6 (spec 2.4, 10.4); recursive closure is not closed",
-    "QualificationRecord": "spec 3.2 field set is exact, but seal targets Deployment/ObserverAuthority/ConfigurationIdentity/OperatingEnvelope/RevocationRules/QualificationEvidence are OPEN-G4/G6 (spec 2.4, 10.4)",
+    "Qualification": "G6 successor payload codec reuses exact spec 3.2 type; qualification authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry",
+    "QualificationRecord": "G6 successor payload codec reuses exact spec 3.2 type; issuer authority/producers/root remain OPEN-G2-G6; excluded from G5 closed registry",
     "QualificationDecisionEvent": "spec 3.2 field set is exact, but seal targets Deployment/QualificationEvidence are OPEN-G4/G6 (spec 10.4)",
-    "Admission": "spec 3.5 embeds complete envelopes of OPEN Deployment/ObserverAuthority records (spec 10.1, 10.4); admission.py does not decode those schemas here",
+    "Admission": "G6 successor payload codec carries typed SealRefs to spec 3.5 embedded records; admission authority/producers/envelope remain OPEN-G2-G6; excluded from G5 closed registry",
     "AdmissionEvent": "spec 3.5 field set is exact, but it binds ConsentDecision/BindingObservation whose authority/producer schemas are OPEN-G2/G4/G6",
     "PreparationIdentity": "spec 3.4 field set is exact, but configuration_ref targets OPEN ConfigurationIdentity (spec 2.4, OPEN-G4)",
     "EndpointIdentity": "spec 3.4 field set is exact, but listener/process/namespace/isolation refs target OPEN evidence types (spec 2.4, OPEN-G4)",

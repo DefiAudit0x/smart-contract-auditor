@@ -619,6 +619,49 @@ def make_row12_values():
     )
 
 
+def make_remaining_values():
+    qid = idref("QualificationID", 1)
+    ticket = idref("DecisionTicket", 1)
+    return (
+        g.Qualification(
+            qualification_id=qid, qualification_ref=qid,
+            owner_approval_ref=ticket, issuer_id="fixture",
+            qualification_record_ref=seal("QualificationRecord", "1"),
+            decision_event_ref=seal("QualificationDecisionEvent", "2"),
+            variant="single-sol", run_ref=seal("Run", "3"),
+            deployment_ref=seal("Deployment", "4"),
+            observer_ref=seal("ObserverAuthority", "5"),
+            scope_ref=seal("Scope", "6"),
+            effective_from=10, expires_at=100),
+        g.Admission(
+            evaluator_version="lbs-consolidated-evaluator-design-v1",
+            approval_ref=idref("AdmissionEventID", 1),
+            run_ref=seal("Run", "3"),
+            qualification_ref=seal("Qualification", "7"),
+            observer_ref=seal("ObserverAuthority", "5"),
+            deployment_ref=seal("Deployment", "4"),
+            scope_ref=seal("Scope", "6"),
+            qualification_record_ref=seal("QualificationRecord", "1"),
+            qualification_decision_ref=seal(
+                "QualificationDecisionEvent", "2"),
+            registration_ref=seal("Registration", "8")),
+        g.QualificationRecord(
+            qualification_id=qid, qualification_ref=qid,
+            issuer_id="fixture", issuer_decision_ref=ticket,
+            supporting_evidence_refs=(seal("QualificationEvidence", "9"),),
+            deployment_ref=seal("Deployment", "4"),
+            observer_ref=seal("ObserverAuthority", "5"),
+            preparation_ref=seal("PreparationIdentity", "a"),
+            configuration_digest=seal("ConfigurationIdentity", "b"),
+            service_scope_ref=seal("Scope", "6"),
+            operating_envelope_ref=seal("OperatingEnvelope", "c"),
+            endpoint_ref=seal("EndpointIdentity", "d"),
+            run_ref=seal("Run", "3"), variant="single-sol",
+            effective_from=10, expires_at=100,
+            revocation_rules_ref=seal("RevocationRules", "e")),
+    )
+
+
 class G6FirstSetTests(unittest.TestCase):
     def setUp(self):
         self.scope = make_scope()
@@ -677,7 +720,9 @@ class G6FirstSetTests(unittest.TestCase):
                                                 "TrustRules", "ValidityRules",
                                                 "RevocationRules",
                                                 "QualificationEvidence",
-                                                "RoleKeyEvent", "Deployment"))
+                                                "RoleKeyEvent", "Deployment",
+                                                "Qualification", "Admission",
+                                                "QualificationRecord"))
         self.assertEqual(tuple(t.__name__ for t in g.TYPES), g.IMPLEMENTED_FAMILIES)
         self.assertNotIn("Connection", g.UNRESOLVED_FAMILIES)
         self.assertNotIn("RequestPreparation", g.UNRESOLVED_FAMILIES)
@@ -706,7 +751,7 @@ class G6FirstSetTests(unittest.TestCase):
         for later in ("Qualification",
                       "QualificationRecord", "Admission"):
             self.assertIn(later, all_names)
-            self.assertIn(later, g.UNRESOLVED_FAMILIES)
+            self.assertNotIn(later, g.UNRESOLVED_FAMILIES)
             self.assertNotIn(later, g.FIRST_FAMILY_SET)
         self.assertTrue(set(g.IMPLEMENTED_FAMILIES).isdisjoint(
             g.UNRESOLVED_FAMILIES))
@@ -1339,7 +1384,7 @@ class G6FirstSetTests(unittest.TestCase):
             with self.subTest(bad=type(bad).__name__):
                 with self.assertRaises(ValueError):
                     g.decode_run(bad)
-        for name in ("Admission", "Qualification", "QualificationRecord",
+        for name in ("Record", "Snapshot", "Artifact",
                      "Attempt", "stage", "", None, 7):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
@@ -2022,8 +2067,7 @@ class G6FirstSetTests(unittest.TestCase):
         self.assertTrue(set(names).isdisjoint(
             tuple(value.__name__ for value in g.TYPES)))
         self.assertTrue(set(names).isdisjoint(g.UNRESOLVED_FAMILIES))
-        for later in ("Record", "Qualification", "Admission"):
-            self.assertIn(later, g.UNRESOLVED_FAMILIES)
+        self.assertEqual(g.UNRESOLVED_FAMILIES, ())
 
     def test_row10_runtime_helpers_have_no_payload_codec(self):
         self.assertFalse(hasattr(g, "CurrentState"))
@@ -2048,8 +2092,7 @@ class G6FirstSetTests(unittest.TestCase):
             tuple(value.__name__ for value in g.TYPES)))
         self.assertTrue(set(names).isdisjoint(g.UNRESOLVED_FAMILIES))
         self.assertTrue(set(names).isdisjoint(g.RUNTIME_HELPER_FAMILIES))
-        for later in ("Record", "Qualification", "Admission"):
-            self.assertIn(later, g.UNRESOLVED_FAMILIES)
+        self.assertEqual(g.UNRESOLVED_FAMILIES, ())
 
     def test_row11_historical_envelopes_have_no_successor_codec(self):
         for name in g.HISTORICAL_ENVELOPE_FAMILIES:
@@ -2074,9 +2117,7 @@ class G6FirstSetTests(unittest.TestCase):
             self.assertIn(name, g.IMPLEMENTED_FAMILIES)
             self.assertIn(name, g.TYPES_BY_NAME)
         self.assertTrue(set(names).isdisjoint(g.UNRESOLVED_FAMILIES))
-        self.assertEqual(g.UNRESOLVED_FAMILIES,
-                         ("Record", "Snapshot", "Artifact", "Qualification",
-                          "Admission", "QualificationRecord"))
+        self.assertEqual(g.UNRESOLVED_FAMILIES, ())
 
     def test_row12_round_trip(self):
         values = make_row12_values()
@@ -2105,6 +2146,54 @@ class G6FirstSetTests(unittest.TestCase):
             replace(values["QualificationEvidence"], evidence_refs=())
         with self.assertRaises(ValueError):
             g.decode_worker_lease(g.encode_payload(values["Deployment"]))
+
+
+    def test_remaining_disposition(self):
+        self.assertEqual(g.FAMILY_ROWS[0][0],
+                         ("Record", "Snapshot", "Artifact"))
+        self.assertEqual(g.HISTORICAL_RECORD_FAMILIES, g.FAMILY_ROWS[0][0])
+        self.assertTrue(set(g.HISTORICAL_RECORD_FAMILIES).isdisjoint(
+            g.IMPLEMENTED_FAMILIES))
+        self.assertTrue(set(g.HISTORICAL_RECORD_FAMILIES).isdisjoint(
+            tuple(t.__name__ for t in g.TYPES)))
+        self.assertEqual(g.UNRESOLVED_FAMILIES, ())
+        for name in ("Qualification", "Admission", "QualificationRecord"):
+            self.assertIn(name, g.IMPLEMENTED_FAMILIES)
+            self.assertIn(name, g.TYPES_BY_NAME)
+
+    def test_remaining_historical_no_codec(self):
+        for name in g.HISTORICAL_RECORD_FAMILIES:
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(g, name))
+                with self.assertRaises(ValueError):
+                    g.decode_payload(name, b"{}")
+
+    def test_remaining_round_trip(self):
+        helpers = ((g.encode_qualification, g.decode_qualification),
+                   (g.encode_admission, g.decode_admission),
+                   (g.encode_qualification_record,
+                    g.decode_qualification_record))
+        for value, (encoder, decoder) in zip(
+                make_remaining_values(), helpers):
+            with self.subTest(name=type(value).__name__):
+                encoded = encoder(value)
+                self.assertEqual(decoder(encoded), value)
+                self.assertEqual(
+                    g.decode_payload(type(value).__name__, encoded), value)
+
+    def test_remaining_negative(self):
+        qualification, admission, record = make_remaining_values()
+        with self.assertRaises(ValueError):
+            replace(admission, run_ref=seal("Scope", "1"))
+        with self.assertRaises(ValueError):
+            replace(admission, evaluator_version="other")
+        with self.assertRaises(ValueError):
+            replace(qualification,
+                    qualification_ref=idref("QualificationID", 2))
+        with self.assertRaises(ValueError):
+            replace(record, expires_at=10)
+        with self.assertRaises(ValueError):
+            g.decode_admission(g.encode_qualification(qualification))
 
 
 if __name__ == "__main__":
