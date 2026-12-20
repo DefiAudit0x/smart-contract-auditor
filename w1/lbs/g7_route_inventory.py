@@ -1294,6 +1294,102 @@ def scan_env_access(root: Path | None = None) -> List[EnvAccessSite]:
         visit(tree, ())
     return found
 
+# ---------------------------------------------------------------------------
+# Operator-input scan (G7 input-route pinning).
+#
+# Reading operator input (sys.argv, sys.stdin, input(), argparse) is an
+# input route outside the six-boundary chain: a new CLI/stdin entry can
+# feed unadmitted source or parameters straight into legacy or LBS code
+# without upload/dispatch/preparation boundaries.  Every production
+# operator-input site is pinned below with a classification, so a NEW
+# input route cannot appear unclassified.  Pinning is not closing: legacy
+# CLIs stay outside the LBS chain and live delivery remains OPEN-G7.
+# Only sys.argv / sys.stdin attribute forms, a bare input() call, and
+# argparse.ArgumentParser() construction are flagged; a plain string
+# mentioning argv is not access.  Dynamic dispatch is covered above.
+# ---------------------------------------------------------------------------
+
+SYS_INPUT_ATTRS = frozenset({"argv", "stdin"})
+
+_LEGACY_INPUT = "legacy non-LBS operator input; outside six-boundary chain (OPEN-G7)"
+_LBS_INPUT = "LBS-internal operator input (OPEN-G7: no live delivery route)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_OPERATOR_INPUT = {
+    ('main.py', 'argparse.ArgumentParser'): _LEGACY_INPUT,
+    ('main.py', 'sys.argv'): _LEGACY_INPUT,
+    ('mini_review.py', 'argparse.ArgumentParser'): _LEGACY_INPUT,
+    ('platform_report.py', 'argparse.ArgumentParser'): _LEGACY_INPUT,
+    ('platform_report.py', 'input'): _LEGACY_INPUT,
+    ('unified_audit.py', 'argparse.ArgumentParser'): _LEGACY_INPUT,
+    ('verify_findings.py', 'argparse.ArgumentParser'): _LEGACY_INPUT,
+    ('w1/lbs/anchor_process.py', 'sys.stdin'): _LBS_INPUT,
+    ('w1/lbs/provision_instance.py', 'argparse.ArgumentParser'): _LBS_INPUT,
+    ('w1/lbs/sealing_worker.py', 'sys.argv'): _LBS_INPUT,
+    ('w1/lbs/service.py', 'argparse.ArgumentParser'): _LBS_INPUT,
+}
+
+
+@dataclass
+class OperatorInputSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified operator input
+
+
+def scan_operator_input(root: Path | None = None) -> List[OperatorInputSite]:
+    """Flag production operator-input sites under ``root``."""
+    base = root if root is not None else REPO_ROOT
+    found: List[OperatorInputSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(OperatorInputSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_OPERATOR_INPUT.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mechanism = None
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name) \
+                    and node.value.id == "sys" \
+                    and node.attr in SYS_INPUT_ATTRS:
+                mechanism = "sys." + node.attr
+            elif isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Name) \
+                    and node.func.id == "input":
+                mechanism = "input"
+            elif isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id == "argparse" \
+                    and node.func.attr == "ArgumentParser":
+                mechanism = "argparse.ArgumentParser"
+            if mechanism:
+                record(qual, mechanism, node.lineno)
+                return
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
 
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
@@ -1307,6 +1403,7 @@ def build_inventory() -> Dict[str, object]:
     computed_attr_sites = scan_computed_attribute_access()
     filesystem_write_sites = scan_filesystem_writes()
     env_access_sites = scan_env_access()
+    operator_input_sites = scan_operator_input()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -1376,6 +1473,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified environment access {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_ENV_ACCESS pin")
 
+    for s in operator_input_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified operator input {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_OPERATOR_INPUT pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -1393,6 +1496,7 @@ def build_inventory() -> Dict[str, object]:
         "computed_attr_sites": computed_attr_sites,
         "filesystem_write_sites": filesystem_write_sites,
         "env_access_sites": env_access_sites,
+        "operator_input_sites": operator_input_sites,
     }
 
 
