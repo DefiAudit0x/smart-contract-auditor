@@ -746,5 +746,57 @@ class TestG7EnvAccessScan(unittest.TestCase):
              if "environment access" in f], [])
 
 
+
+class TestG7OperatorInputScan(unittest.TestCase):
+    """New operator input must be pinned in KNOWN_OPERATOR_INPUT."""
+
+    def test_repo_operator_input_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_OPERATOR_INPUT, scan_operator_input)
+        sites = scan_operator_input()
+        self.assertTrue(sites, "scan found no operator input; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_OPERATOR_INPUT))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("platform_report.py", "input"), pinned)
+        self.assertIn(("w1/lbs/anchor_process.py", "sys.stdin"), pinned)
+
+    def test_unpinned_operator_input_detected_string_mention_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_operator_input
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import argparse, sys\n"
+                "def go():\n"
+                "    p = argparse.ArgumentParser()\n"
+                "    a = sys.argv[1:]\n"
+                "    b = sys.stdin.read()\n"
+                "    c = input('path? ')\n"
+                "    return p, a, b, c, 'sys.argv mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import sys\ndef t():\n    return sys.argv\n")
+            sites = scan_operator_input(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "argparse.ArgumentParser", None),
+             ("sneaky.py", "go", "sys.argv", None),
+             ("sneaky.py", "go", "sys.stdin", None),
+             ("sneaky.py", "go", "input", None)})
+
+    def test_inventory_reports_no_operator_input_failures(self):
+        inv = build_inventory()
+        self.assertIn("operator_input_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "operator input" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
