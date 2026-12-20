@@ -735,6 +735,109 @@ def scan_network_egress(root: Path | None = None) -> List[EgressSite]:
     return found
 
 
+# ---------------------------------------------------------------------------
+# Process-spawn scan (G7 bypass pinning).
+#
+# Spawning a child process is another route by which source or findings
+# can leave outside the six-boundary chain (curl, a shell, an external
+# tool).  Every production import of a process-spawning module, and every
+# os.* spawn/exec/system call, is pinned below with a classification, so
+# a NEW spawn route cannot appear unclassified.  Pinning is not closing:
+# legacy spawns stay outside the LBS chain and live delivery/output
+# propagation remains OPEN-G7.  Dynamic import / getattr dispatch is out
+# of scope, same limit as the scans above.
+# ---------------------------------------------------------------------------
+
+SPAWN_MODULES = frozenset({"subprocess", "multiprocessing", "pty"})
+
+# os attributes that spawn or replace the process image.
+OS_SPAWN_ATTRS = frozenset({
+    "system", "popen", "posix_spawn", "posix_spawnp",
+    "execl", "execle", "execlp", "execlpe",
+    "execv", "execve", "execvp", "execvpe",
+    "spawnl", "spawnle", "spawnlp", "spawnlpe",
+    "spawnv", "spawnve", "spawnvp", "spawnvpe",
+})
+
+_LEGACY_SPAWN = "legacy non-LBS process spawn; outside six-boundary chain (OPEN-G7)"
+_LBS_SPAWN = "LBS-internal process spawn (OPEN-G7: no live delivery route)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_SPAWNS = {
+    ("agents/pattern_learner.py", "multiprocessing"): _LEGACY_SPAWN,
+    ("bytecode_analyzer.py", "subprocess"): _LEGACY_SPAWN,
+    ("env_check.py", "subprocess"): _LEGACY_SPAWN,
+    ("external_analyzers.py", "subprocess"): _LEGACY_SPAWN,
+    ("gas_profiler.py", "subprocess"): _LEGACY_SPAWN,
+    ("invariant_generator.py", "subprocess"): _LEGACY_SPAWN,
+    ("mcp_integration.py", "subprocess"): _LEGACY_SPAWN,
+    ("proof_generator.py", "subprocess"): _LEGACY_SPAWN,
+    ("w1/k13_evidence.py", "subprocess"): _LEGACY_SPAWN,
+    ("w1/lbs/anchor_process.py", "subprocess"): _LBS_SPAWN,
+    ("w1/lbs/sealing.py", "subprocess"): _LBS_SPAWN,
+}
+
+
+@dataclass
+class SpawnSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified spawn
+
+
+def scan_process_spawns(root: Path | None = None) -> List[SpawnSite]:
+    """Flag production process-spawn imports and os.* spawn calls."""
+    base = root if root is not None else REPO_ROOT
+    found: List[SpawnSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(SpawnSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_SPAWNS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mods = []
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module:
+                mods = [node.module]
+            for mod in mods:
+                hit = next((m for m in SPAWN_MODULES
+                            if mod == m or mod.startswith(m + ".")), None)
+                if hit:
+                    record(qual, hit, node.lineno)
+                    break
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id == "os" \
+                    and node.func.attr in OS_SPAWN_ATTRS:
+                record(qual, "os." + node.func.attr, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -742,6 +845,7 @@ def build_inventory() -> Dict[str, object]:
     direct_calls = scan_direct_provider_calls()
     output_callers = scan_output_callers()
     egress_sites = scan_network_egress()
+    spawn_sites = scan_process_spawns()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -780,6 +884,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified network egress {s.path}:{s.line} "
                 f"imports {s.module} outside KNOWN_EGRESS pin")
 
+    for s in spawn_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified process spawn {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_SPAWNS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -792,6 +902,7 @@ def build_inventory() -> Dict[str, object]:
         "direct_provider_calls": direct_calls,
         "output_callers": output_callers,
         "egress_sites": egress_sites,
+        "spawn_sites": spawn_sites,
     }
 
 
