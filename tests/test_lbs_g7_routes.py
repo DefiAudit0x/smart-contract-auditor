@@ -330,5 +330,49 @@ class TestG7MechanicalScanCoverage(unittest.TestCase):
                 )
 
 
+
+class TestG7DirectProviderCallScan(unittest.TestCase):
+    """New direct provider calls under w1/ must not slip past the inventory."""
+
+    def test_repo_direct_calls_all_classified(self):
+        from w1.lbs.g7_route_inventory import scan_direct_provider_calls
+        calls = scan_direct_provider_calls()
+        self.assertTrue(calls, "scan found no direct calls; scan is broken")
+        unclassified = [d for d in calls if d.classification is None]
+        self.assertEqual(unclassified, [])
+        self.assertEqual(
+            {(d.path, d.qualname, d.called) for d in calls},
+            {("w1/api.py", "ExecutionContext._call", "_call_groq"),
+             ("w1/api.py", "ExecutionContext._call", "call_model")},
+        )
+
+    def test_inventory_fails_on_unclassified_bypass(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_direct_provider_calls
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "w1").mkdir()
+            (root / "w1" / "sneaky.py").write_text(
+                "from agents import llm_client\n"
+                "def go(prompt):\n"
+                "    return llm_client.call_model('m', prompt)\n"
+                "class C:\n"
+                "    def go(self, prompt):\n"
+                "        return call_model_with_fallback(prompt)\n")
+            calls = scan_direct_provider_calls(root)
+        self.assertEqual(
+            {(d.path, d.qualname, d.called, d.classification) for d in calls},
+            {("w1/sneaky.py", "go", "call_model", None),
+             ("w1/sneaky.py", "C.go", "call_model_with_fallback", None)},
+        )
+
+    def test_build_inventory_reports_no_bypass_failures(self):
+        inv = build_inventory()
+        self.assertIn("direct_provider_calls", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"] if "unclassified" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
