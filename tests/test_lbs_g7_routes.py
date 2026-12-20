@@ -453,5 +453,52 @@ class TestG7OutputCallerScan(unittest.TestCase):
              if "output caller" in f], [])
 
 
+class TestG7NetworkEgressScan(unittest.TestCase):
+    """New production network egress must be pinned in KNOWN_EGRESS."""
+
+    def test_repo_egress_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_EGRESS, scan_network_egress
+        sites = scan_network_egress()
+        self.assertTrue(sites, "scan found no egress; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.module) for s in sites},
+                         set(KNOWN_EGRESS))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.module) for s in sites}
+        self.assertIn(("agents/llm_client.py", "requests"), pinned)
+        self.assertIn(("w1/lbs/wiring.py", "http.client"), pinned)
+        self.assertIn(("w1/lbs/b2_binding.py", "urllib.request"), pinned)
+
+    def test_unpinned_egress_detected(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_network_egress
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import requests\n"
+                "from urllib import request\n"
+                "import urllib.parse\n"
+                "def go():\n"
+                "    import socket\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("import requests\n")
+            sites = scan_network_egress(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.module, s.classification)
+             for s in sites},
+            {("sneaky.py", "", "requests", None),
+             ("sneaky.py", "", "urllib.request", None),
+             ("sneaky.py", "go", "socket", None)})
+
+    def test_inventory_reports_no_egress_failures(self):
+        inv = build_inventory()
+        self.assertIn("egress_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "network egress" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
