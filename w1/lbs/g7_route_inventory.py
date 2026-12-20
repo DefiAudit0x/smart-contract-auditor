@@ -637,12 +637,111 @@ def scan_output_callers(root: Path | None = None) -> List[OutputCaller]:
 
 
 
+# ---------------------------------------------------------------------------
+# Network-egress scan (G7 bypass pinning).
+#
+# Every production import of a network-egress module is pinned below with
+# a classification, so a NEW egress route (the classic way source or
+# findings leave outside the six-boundary chain) cannot appear
+# unclassified.  Pinning is not closing: legacy egress stays outside the
+# LBS chain and live delivery/output propagation remains OPEN-G7.
+# urllib.parse/urllib.error alone are not egress and are not scanned.
+# Dynamic import is out of scope, same limit as the scans above.
+# ---------------------------------------------------------------------------
+
+EGRESS_MODULES = frozenset({
+    "requests", "urllib.request", "http.client", "socket", "httpx",
+    "aiohttp", "websocket", "websockets", "ftplib", "smtplib",
+    "telnetlib",
+})
+
+_LEGACY_EGRESS = "legacy non-LBS egress; outside six-boundary chain (OPEN-G7)"
+_LBS_EGRESS = "LBS-internal egress (OPEN-G7: no live delivery route)"
+
+# (relative path, module) -> classification.  Exact pin of today's tree.
+KNOWN_EGRESS = {
+    ("agents/llm_client.py", "requests"): _LEGACY_EGRESS,
+    ("agents/llm_client.py", "aiohttp"): _LEGACY_EGRESS,
+    ("agents/llm_client.py", "httpx"): _LEGACY_EGRESS,
+    ("bytecode_analyzer.py", "requests"): _LEGACY_EGRESS,
+    ("chain_loader.py", "requests"): _LEGACY_EGRESS,
+    ("chain_monitor.py", "requests"): _LEGACY_EGRESS,
+    ("dashboard.py", "requests"): _LEGACY_EGRESS,
+    ("env_check.py", "requests"): _LEGACY_EGRESS,
+    ("gas_analysis.py", "requests"): _LEGACY_EGRESS,
+    ("github_loader.py", "requests"): _LEGACY_EGRESS,
+    ("sbom.py", "requests"): _LEGACY_EGRESS,
+    ("telegram_bot.py", "requests"): _LEGACY_EGRESS,
+    ("w1/k13_evidence.py", "socket"): _LEGACY_EGRESS,
+    ("w1/k13_evidence.py", "requests"): _LEGACY_EGRESS,
+    ("w1/lbs/b2_binding.py", "urllib.request"): _LBS_EGRESS,
+    ("w1/lbs/probes.py", "socket"): _LBS_EGRESS,
+    ("w1/lbs/wiring.py", "http.client"): _LBS_EGRESS,
+    ("w1_ui.py", "requests"): _LEGACY_EGRESS,
+    ("webhook_notifier.py", "socket"): _LEGACY_EGRESS,
+    ("webhook_notifier.py", "requests"): _LEGACY_EGRESS,
+}
+
+
+@dataclass
+class EgressSite:
+    path: str
+    qualname: str
+    module: str
+    line: int
+    classification: str | None  # None = unclassified egress
+
+
+def scan_network_egress(root: Path | None = None) -> List[EgressSite]:
+    """Flag production network-egress imports under ``root``."""
+    base = root if root is not None else REPO_ROOT
+    found: List[EgressSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mods = []
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module:
+                mods = [node.module] + [
+                    f"{node.module}.{a.name}" for a in node.names]
+            for mod in mods:
+                hit = next((e for e in EGRESS_MODULES
+                            if mod == e or mod.startswith(e + ".")), None)
+                if hit:
+                    found.append(EgressSite(
+                        rel, ".".join(qual), hit, node.lineno,
+                        KNOWN_EGRESS.get((rel, hit))))
+                    break
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
     model_entries = scan_model_provider_calls()
     direct_calls = scan_direct_provider_calls()
     output_callers = scan_output_callers()
+    egress_sites = scan_network_egress()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -675,6 +774,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified LBS output caller {o.path}:{o.line} "
                 f"{o.qualname} -> {o.entry_point} outside w1/lbs")
 
+    for s in egress_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified network egress {s.path}:{s.line} "
+                f"imports {s.module} outside KNOWN_EGRESS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -686,6 +791,7 @@ def build_inventory() -> Dict[str, object]:
         "model_entries": model_entries,
         "direct_provider_calls": direct_calls,
         "output_callers": output_callers,
+        "egress_sites": egress_sites,
     }
 
 
