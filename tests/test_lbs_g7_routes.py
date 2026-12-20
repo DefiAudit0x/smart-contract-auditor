@@ -500,5 +500,50 @@ class TestG7NetworkEgressScan(unittest.TestCase):
              if "network egress" in f], [])
 
 
+class TestG7ProcessSpawnScan(unittest.TestCase):
+    """New production process spawn must be pinned in KNOWN_SPAWNS."""
+
+    def test_repo_spawns_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_SPAWNS, scan_process_spawns
+        sites = scan_process_spawns()
+        self.assertTrue(sites, "scan found no spawns; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_SPAWNS))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("w1/lbs/sealing.py", "subprocess"), pinned)
+        self.assertIn(("agents/pattern_learner.py", "multiprocessing"), pinned)
+
+    def test_unpinned_spawn_detected(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_process_spawns
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os\n"
+                "from subprocess import run\n"
+                "def go():\n"
+                "    os.system('curl x')\n"
+                "    return os.path.join('a', 'b')\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("import subprocess\n")
+            sites = scan_process_spawns(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "", "subprocess", None),
+             ("sneaky.py", "go", "os.system", None)})
+
+    def test_inventory_reports_no_spawn_failures(self):
+        inv = build_inventory()
+        self.assertIn("spawn_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "process spawn" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
