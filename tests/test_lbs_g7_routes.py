@@ -638,5 +638,58 @@ class TestG7ComputedAttrScan(unittest.TestCase):
              if "computed-attribute" in f], [])
 
 
+class TestG7FilesystemWriteScan(unittest.TestCase):
+    """New filesystem writes must be pinned in KNOWN_FILESYSTEM_WRITES."""
+
+    def test_repo_fswrites_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_FILESYSTEM_WRITES, scan_filesystem_writes)
+        sites = scan_filesystem_writes()
+        self.assertTrue(sites, "scan found no writes; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_FILESYSTEM_WRITES))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("w1/lbs/store.py", "open-write"), pinned)
+        self.assertIn(("proof_generator.py", "write_text"), pinned)
+
+    def test_unpinned_fswrite_detected_readonly_and_str_replace_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_filesystem_writes
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os\n"
+                "def go(path, text, mode):\n"
+                "    path.write_text(text)\n"
+                "    open('out.txt', 'w').write(text)\n"
+                "    open('maybe.txt', mode).write(text)\n"
+                "    os.replace('a', 'b')\n"
+                "    data = open('in.txt').read()\n"
+                "    data = open('in2.txt', 'rb').read()\n"
+                "    return text.replace('a', 'b') + data\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t(p):\n    p.write_text('x')\n")
+            sites = scan_filesystem_writes(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "write_text", None),
+             ("sneaky.py", "go", "open-write", None),
+             ("sneaky.py", "go", "open-computed-mode", None),
+             ("sneaky.py", "go", "os.replace", None)})
+
+    def test_inventory_reports_no_fswrite_failures(self):
+        inv = build_inventory()
+        self.assertIn("filesystem_write_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "filesystem write" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
