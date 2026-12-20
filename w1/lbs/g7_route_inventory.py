@@ -1390,6 +1390,96 @@ def scan_operator_input(root: Path | None = None) -> List[OperatorInputSite]:
         visit(tree, ())
     return found
 
+# ---------------------------------------------------------------------------
+# Server-bind scan (G7 entry-route pinning).
+#
+# Starting an HTTP server (HTTPServer/ThreadingHTTPServer/Flask app.run,
+# serve_forever) opens a network entry route.  Outside the LBS service it
+# can accept requests that never pass the six-boundary chain; inside it,
+# the bind is still only pinned, not proof of a live delivery route.
+# Every production server-bind site is pinned below so a NEW server entry
+# cannot appear unclassified.  Pinning is not closing: legacy servers stay
+# outside the LBS chain and live delivery remains OPEN-G7.  Only bare
+# HTTPServer/ThreadingHTTPServer/Flask construction, any serve_forever()
+# call, and app.run() on a receiver literally named app are flagged, so
+# subprocess.run() and similar are not false positives.
+# ---------------------------------------------------------------------------
+
+SERVER_CONSTRUCTORS = frozenset({"HTTPServer", "ThreadingHTTPServer", "Flask"})
+
+_LEGACY_SERVER = "legacy non-LBS server entry; outside six-boundary chain (OPEN-G7)"
+_LBS_SERVER = "LBS-internal server entry (OPEN-G7: no live delivery route)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_SERVER_BINDS = {
+    ('api_mode.py', 'Flask'): _LEGACY_SERVER,
+    ('api_mode.py', 'app.run'): _LEGACY_SERVER,
+    ('run_bot.py', 'HTTPServer'): _LEGACY_SERVER,
+    ('run_bot.py', 'serve_forever'): _LEGACY_SERVER,
+    ('w1/lbs/service.py', 'HTTPServer'): _LBS_SERVER,
+    ('w1/lbs/service.py', 'serve_forever'): _LBS_SERVER,
+}
+
+
+@dataclass
+class ServerBindSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified server bind
+
+
+def scan_server_binds(root: Path | None = None) -> List[ServerBindSite]:
+    """Flag production server-bind/entry sites under ``root``."""
+    base = root if root is not None else REPO_ROOT
+    found: List[ServerBindSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(ServerBindSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_SERVER_BINDS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mechanism = None
+            if isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Name) \
+                    and node.func.id in SERVER_CONSTRUCTORS:
+                mechanism = node.func.id
+            elif isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr == "serve_forever":
+                mechanism = "serve_forever"
+            elif isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr == "run" \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id == "app":
+                mechanism = "app.run"
+            if mechanism:
+                record(qual, mechanism, node.lineno)
+                return
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
 
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
@@ -1404,6 +1494,7 @@ def build_inventory() -> Dict[str, object]:
     filesystem_write_sites = scan_filesystem_writes()
     env_access_sites = scan_env_access()
     operator_input_sites = scan_operator_input()
+    server_bind_sites = scan_server_binds()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -1479,6 +1570,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified operator input {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_OPERATOR_INPUT pin")
 
+    for s in server_bind_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified server bind {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_SERVER_BINDS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -1497,6 +1594,7 @@ def build_inventory() -> Dict[str, object]:
         "filesystem_write_sites": filesystem_write_sites,
         "env_access_sites": env_access_sites,
         "operator_input_sites": operator_input_sites,
+        "server_bind_sites": server_bind_sites,
     }
 
 
