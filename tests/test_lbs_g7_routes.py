@@ -691,5 +691,60 @@ class TestG7FilesystemWriteScan(unittest.TestCase):
              if "filesystem write" in f], [])
 
 
+class TestG7EnvAccessScan(unittest.TestCase):
+    """New env access must be pinned in KNOWN_ENV_ACCESS."""
+
+    def test_repo_env_access_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_ENV_ACCESS, scan_env_access)
+        sites = scan_env_access()
+        self.assertTrue(sites, "scan found no env access; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_ENV_ACCESS))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("config.py", "load_dotenv"), pinned)
+        self.assertIn(("w1/lbs/instance.py", "os.environ"), pinned)
+
+    def test_unpinned_env_access_detected_string_mention_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_env_access
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os\n"
+                "from os import getenv\n"
+                "from dotenv import load_dotenv\n"
+                "def go():\n"
+                "    load_dotenv()\n"
+                "    a = os.environ.get('API_KEY')\n"
+                "    b = os.getenv('TOKEN')\n"
+                "    c = getenv('SECRET')\n"
+                "    os.putenv('X', 'y')\n"
+                "    return a, b, c, 'os.environ mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import os\ndef t():\n    return os.environ['X']\n")
+            sites = scan_env_access(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "load_dotenv", None),
+             ("sneaky.py", "go", "os.environ", None),
+             ("sneaky.py", "go", "os.getenv", None),
+             ("sneaky.py", "go", "getenv", None),
+             ("sneaky.py", "go", "os.putenv", None)})
+
+    def test_inventory_reports_no_env_access_failures(self):
+        inv = build_inventory()
+        self.assertIn("env_access_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "environment access" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
