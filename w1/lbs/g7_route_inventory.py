@@ -930,6 +930,99 @@ def scan_dynamic_loads(root: Path | None = None) -> List[DynamicSite]:
     return found
 
 
+# Computed-attribute dispatch scan (G7): getattr/setattr/hasattr/delattr
+# with a non-constant attribute name.
+#
+# A computed attribute name is dynamic dispatch: the resolved attribute
+# (potentially a provider client method or an output handler) is chosen
+# at runtime, so name-based route scans cannot see where data goes.
+# Every production computed-attribute site is pinned below with a
+# classification, so a NEW computed dispatch cannot appear unclassified.
+# Fixed string attribute names are not dispatch routes and stay out of
+# scope.  Pinning is not closing: live delivery/output propagation
+# remains OPEN-G7.
+# ---------------------------------------------------------------------------
+
+COMPUTED_ATTR_CALLS = frozenset({"getattr", "setattr", "hasattr", "delattr"})
+
+_W1_COMPUTED = "w1 non-LBS computed-attribute reflection; outside six-boundary chain (OPEN-G7)"
+_LBS_COMPUTED = "LBS-internal computed-attribute reflection (OPEN-G7: no live delivery route)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_COMPUTED_ATTR = {
+    ("w1/acceptance.py", "getattr"): _W1_COMPUTED,
+    ("w1/admission.py", "getattr"): _W1_COMPUTED,
+    ("w1/k13_evidence.py", "hasattr"): _W1_COMPUTED,
+    ("w1/lbs/admission.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/canonical.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/consent.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/evidence.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/ingest.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/provenance.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/registry.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/revocation.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/service.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/store.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/verifier.py", "getattr"): _LBS_COMPUTED,
+    ("w1/lbs/wiring.py", "getattr"): _LBS_COMPUTED,
+    ("w1/models.py", "getattr"): _W1_COMPUTED,
+    ("w1/reconcile.py", "getattr"): _W1_COMPUTED,
+    ("w1/snapshot.py", "getattr"): _W1_COMPUTED,
+    ("w1/store.py", "getattr"): _W1_COMPUTED,
+}
+
+
+@dataclass
+class ComputedAttrSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified computed dispatch
+
+
+def scan_computed_attribute_access(
+        root: Path | None = None) -> List[ComputedAttrSite]:
+    """Flag production getattr/setattr/hasattr/delattr with computed names."""
+    base = root if root is not None else REPO_ROOT
+    found: List[ComputedAttrSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(ComputedAttrSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_COMPUTED_ATTR.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Name) \
+                    and node.func.id in COMPUTED_ATTR_CALLS \
+                    and len(node.args) >= 2:
+                name_arg = node.args[1]
+                if not (isinstance(name_arg, ast.Constant)
+                        and isinstance(name_arg.value, str)):
+                    record(qual, node.func.id, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -939,6 +1032,7 @@ def build_inventory() -> Dict[str, object]:
     egress_sites = scan_network_egress()
     spawn_sites = scan_process_spawns()
     dynamic_sites = scan_dynamic_loads()
+    computed_attr_sites = scan_computed_attribute_access()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -989,6 +1083,13 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified dynamic load {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_DYNAMIC pin")
 
+    for s in computed_attr_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified computed-attribute dispatch "
+                f"{s.path}:{s.line} via {s.mechanism} "
+                f"outside KNOWN_COMPUTED_ATTR pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -1003,6 +1104,7 @@ def build_inventory() -> Dict[str, object]:
         "egress_sites": egress_sites,
         "spawn_sites": spawn_sites,
         "dynamic_sites": dynamic_sites,
+        "computed_attr_sites": computed_attr_sites,
     }
 
 
