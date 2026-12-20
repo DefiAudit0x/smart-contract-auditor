@@ -545,5 +545,52 @@ class TestG7ProcessSpawnScan(unittest.TestCase):
              if "process spawn" in f], [])
 
 
+class TestG7DynamicLoadScan(unittest.TestCase):
+    """New production dynamic load must be pinned in KNOWN_DYNAMIC."""
+
+    def test_repo_dynamic_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_DYNAMIC, scan_dynamic_loads
+        sites = scan_dynamic_loads()
+        self.assertTrue(sites, "scan found no dynamic loads; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_DYNAMIC))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("analyzers/plugin_system.py",
+                       "spec_from_file_location"), pinned)
+        self.assertIn(("w1/lbs/service.py", "import_module"), pinned)
+
+    def test_unpinned_dynamic_detected(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_dynamic_loads
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import importlib\n"
+                "def go(name, code, model):\n"
+                "    importlib.import_module(name)\n"
+                "    eval(code)\n"
+                "    return model.eval()\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import importlib\nimportlib.import_module('x')\n")
+            sites = scan_dynamic_loads(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "import_module", None),
+             ("sneaky.py", "go", "eval", None)})
+
+    def test_inventory_reports_no_dynamic_failures(self):
+        inv = build_inventory()
+        self.assertIn("dynamic_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "dynamic load" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
