@@ -430,10 +430,86 @@ def scan_model_provider_calls() -> List[RouteEntry]:
     return entries
 
 
+# ---------------------------------------------------------------------------
+# Direct provider-call scan (G7 bypass pinning).
+#
+# The name-based scan above only sees functions it already knows about, so a
+# NEW direct provider call added anywhere under w1/ would be invisible.
+# This scan instead walks every Call node under w1/ and flags calls to
+# known provider entry points.  Each flagged site must appear verbatim in
+# KNOWN_DIRECT_PROVIDER_CALLS with its classification; anything else is an
+# unclassified bypass and fails the inventory.  G7 remains OPEN: pinning a
+# bypass is not closing it, and no site here gains LBS boundaries.
+# ---------------------------------------------------------------------------
+
+PROVIDER_CALL_NAMES = frozenset({
+    "call_model", "call_model_with_fallback", "call_model_parallel",
+    "async_call_model", "_call_groq", "_call_ollama",
+})
+
+# (relative path, enclosing qualname, called name) -> classification.
+KNOWN_DIRECT_PROVIDER_CALLS = {
+    ("w1/api.py", "ExecutionContext._call", "_call_groq"):
+        "legacy non-LBS path; unreachable when _lbs_mode (checked above)",
+    ("w1/api.py", "ExecutionContext._call", "call_model"):
+        "legacy non-LBS path; unreachable when _lbs_mode (checked above)",
+}
+
+
+@dataclass
+class DirectProviderCall:
+    path: str
+    qualname: str
+    called: str
+    line: int
+    classification: str | None  # None = unclassified bypass
+
+
+def _call_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    return None
+
+
+def scan_direct_provider_calls(root: Path | None = None) -> List[DirectProviderCall]:
+    """Flag every direct provider call under ``root/w1`` (default repo)."""
+    base = root if root is not None else REPO_ROOT
+    found: List[DirectProviderCall] = []
+    for fp in sorted((base / "w1").rglob("*.py")):
+        if any(sp in str(fp) for sp in SKIP_PATTERNS):
+            continue
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        rel = fp.relative_to(base).as_posix()
+
+        def visit(node: ast.AST, qual: tuple) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                name = _call_name(node.func)
+                if name in PROVIDER_CALL_NAMES:
+                    q = ".".join(qual)
+                    found.append(DirectProviderCall(
+                        path=rel, qualname=q, called=name, line=node.lineno,
+                        classification=KNOWN_DIRECT_PROVIDER_CALLS.get((rel, q, name)),
+                    ))
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
     model_entries = scan_model_provider_calls()
+    direct_calls = scan_direct_provider_calls()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -454,6 +530,12 @@ def build_inventory() -> Dict[str, object]:
         if not r.model_bound and r.boundaries:
             failures.append(f"  {r.route}: model_bound=False but boundaries={r.boundaries} set")
 
+    for d in direct_calls:
+        if d.classification is None:
+            failures.append(
+                f"  unclassified direct provider call {d.path}:{d.line} "
+                f"{d.qualname} -> {d.called}() bypasses LBS six-boundary chain")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -463,6 +545,7 @@ def build_inventory() -> Dict[str, object]:
         "boundary_order_failures": failures,
         "route_entries": route_entries,
         "model_entries": model_entries,
+        "direct_provider_calls": direct_calls,
     }
 
 
