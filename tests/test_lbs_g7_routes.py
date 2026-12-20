@@ -851,5 +851,55 @@ class TestG7ServerBindScan(unittest.TestCase):
              if "server bind" in f], [])
 
 
+
+class TestG7DatabaseAccessScan(unittest.TestCase):
+    """New database store must be pinned in KNOWN_DATABASE_ACCESS."""
+
+    def test_repo_database_access_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_DATABASE_ACCESS, scan_database_access)
+        sites = scan_database_access()
+        self.assertTrue(sites, "scan found no database access; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_DATABASE_ACCESS))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("auth.py", "sqlite3.connect"), pinned)
+        self.assertIn(("w1/lbs/provenance.py", "sqlite3.connect"), pinned)
+
+    def test_unpinned_database_access_detected_other_connect_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_database_access
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import sqlite3\n"
+                "from redis import Redis\n"
+                "def go(sock):\n"
+                "    a = sqlite3.connect('x.db')\n"
+                "    sock.connect(('127.0.0.1', 1))\n"
+                "    return a, 'sqlite3.connect mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import sqlite3\ndef t():\n    return sqlite3.connect(':memory:')\n")
+            sites = scan_database_access(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "", "import sqlite3", None),
+             ("sneaky.py", "", "import redis", None),
+             ("sneaky.py", "go", "sqlite3.connect", None)})
+
+    def test_inventory_reports_no_database_access_failures(self):
+        inv = build_inventory()
+        self.assertIn("database_access_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "database access" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
