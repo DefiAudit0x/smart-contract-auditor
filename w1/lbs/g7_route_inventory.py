@@ -35,9 +35,11 @@ from typing import List, Dict, Tuple, Set
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent  # /home/ubuntu/near/lbs-g7-routes
 
-# Scan scope: only LBS-relevant directories.  web_ui.py, agents/, benchmarks/,
+# Route-scan scope: only LBS-relevant directories.  web_ui.py, benchmarks/,
 # and other non-LBS modules are excluded to avoid false positives (e.g. OpenAPI
 # specs in web_ui.py that contain many /api/ paths that are NOT model-bound).
+# The direct provider-call scan below additionally covers agents/, whose
+# legacy pipeline calls providers outside the LBS chain (pinned, OPEN-G7).
 SKIP_PATTERNS = ('.git', '__pycache__', 'web_ui.py', 'benchmarks', 'examples',
                  'static', 'templates', 'plugins', 'scripts', 'knowledge_base',
                  'deploy', 'verification', '.dockerignore', '.env.example',
@@ -434,12 +436,14 @@ def scan_model_provider_calls() -> List[RouteEntry]:
 # Direct provider-call scan (G7 bypass pinning).
 #
 # The name-based scan above only sees functions it already knows about, so a
-# NEW direct provider call added anywhere under w1/ would be invisible.
-# This scan instead walks every Call node under w1/ and flags calls to
-# known provider entry points.  Each flagged site must appear verbatim in
-# KNOWN_DIRECT_PROVIDER_CALLS with its classification; anything else is an
-# unclassified bypass and fails the inventory.  G7 remains OPEN: pinning a
-# bypass is not closing it, and no site here gains LBS boundaries.
+# NEW direct provider call added anywhere under w1/ or agents/ would be
+# invisible.  This scan instead walks every Call node under w1/ and agents/
+# and flags calls to known provider entry points, including the
+# ``executor.submit(call_model, ...)`` callable-reference form.  Each flagged
+# site must appear verbatim in KNOWN_DIRECT_PROVIDER_CALLS with its
+# classification; anything else is an unclassified bypass and fails the
+# inventory.  G7 remains OPEN: pinning a bypass is not closing it, and no
+# site here gains LBS boundaries.
 # ---------------------------------------------------------------------------
 
 PROVIDER_CALL_NAMES = frozenset({
@@ -448,11 +452,34 @@ PROVIDER_CALL_NAMES = frozenset({
 })
 
 # (relative path, enclosing qualname, called name) -> classification.
+_LEGACY_BYPASS = "legacy non-LBS path; bypasses LBS six-boundary chain (OPEN-G7)"
+_PROVIDER_IMPL = "provider implementation internal dispatch; no LBS boundaries (OPEN-G7)"
 KNOWN_DIRECT_PROVIDER_CALLS = {
     ("w1/api.py", "ExecutionContext._call", "_call_groq"):
         "legacy non-LBS path; unreachable when _lbs_mode (checked above)",
     ("w1/api.py", "ExecutionContext._call", "call_model"):
         "legacy non-LBS path; unreachable when _lbs_mode (checked above)",
+    # agents/llm_client.py is the provider implementation itself; its
+    # internal dispatch is pinned so new entry points cannot hide there.
+    ("agents/llm_client.py", "call_model", "_call_ollama"): _PROVIDER_IMPL,
+    ("agents/llm_client.py", "call_model_with_fallback", "call_model"):
+        _PROVIDER_IMPL,
+    ("agents/llm_client.py", "call_model_parallel", "call_model"):
+        _PROVIDER_IMPL,
+    ("agents/llm_client.py", "run_parallel", "call_model"): _PROVIDER_IMPL,
+    # Legacy agents pipeline: direct provider calls, no LBS permit chain.
+    ("agents/pattern_learner.py", "learn_from_audit",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
+    ("agents/pipeline.py", "_run_chunk", "call_model_with_fallback"):
+        _LEGACY_BYPASS,
+    ("agents/pipeline.py", "analyze_code", "call_model_with_fallback"):
+        _LEGACY_BYPASS,
+    ("agents/pipeline.py", "analyze_code", "_call_ollama"): _LEGACY_BYPASS,
+    ("agents/pipeline.py", "analyze_code", "_call_groq"): _LEGACY_BYPASS,
+    ("agents/validation.py", "validate_report", "call_model_with_fallback"):
+        _LEGACY_BYPASS,
+    ("agents/validation.py", "self_critique", "call_model_with_fallback"):
+        _LEGACY_BYPASS,
 }
 
 
@@ -474,10 +501,12 @@ def _call_name(func: ast.expr) -> str | None:
 
 
 def scan_direct_provider_calls(root: Path | None = None) -> List[DirectProviderCall]:
-    """Flag every direct provider call under ``root/w1`` (default repo)."""
+    """Flag every direct provider call under ``root/w1`` and ``root/agents``."""
     base = root if root is not None else REPO_ROOT
     found: List[DirectProviderCall] = []
-    for fp in sorted((base / "w1").rglob("*.py")):
+    files = [fp for sub in ("w1", "agents") if (base / sub).is_dir()
+             for fp in sorted((base / sub).rglob("*.py"))]
+    for fp in files:
         if any(sp in str(fp) for sp in SKIP_PATTERNS):
             continue
         try:
@@ -491,6 +520,10 @@ def scan_direct_provider_calls(root: Path | None = None) -> List[DirectProviderC
                 qual = qual + (node.name,)
             if isinstance(node, ast.Call):
                 name = _call_name(node.func)
+                if name == "submit" and node.args:
+                    # executor.submit(call_model, ...) passes the provider
+                    # callable by reference; flag it like a direct call.
+                    name = _call_name(node.args[0])
                 if name in PROVIDER_CALL_NAMES:
                     q = ".".join(qual)
                     found.append(DirectProviderCall(
