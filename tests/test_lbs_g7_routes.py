@@ -401,5 +401,57 @@ class TestG7DirectProviderCallScan(unittest.TestCase):
             [f for f in inv["boundary_order_failures"] if "unclassified" in f], [])
 
 
+class TestG7OutputCallerScan(unittest.TestCase):
+    """New external callers of deliver/export_claim must be classified."""
+
+    def test_repo_output_callers_internal_only(self):
+        from w1.lbs.g7_route_inventory import scan_output_callers
+        callers = scan_output_callers()
+        self.assertTrue(callers, "scan found no output sites; scan is broken")
+        self.assertEqual([o for o in callers if o.classification is None], [])
+        self.assertTrue(all(o.path.startswith("w1/lbs/") for o in callers))
+        self.assertIn(("w1/lbs/export.py", "DeliveryPayload"),
+                      {(o.path, o.entry_point) for o in callers})
+        self.assertIn(("w1/lbs/delivery.py", "release"),
+                      {(o.path, o.entry_point) for o in callers})
+
+    def test_external_caller_detected_unclassified(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_output_callers
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "app.py").write_text(
+                "from w1.lbs.export import export_claim\n"
+                "from w1.lbs import delivery as dl\n"
+                "def go(payload):\n"
+                "    dl.deliver(store=None)\n"
+                "    return export_claim(payload)\n")
+            (root / "w1" / "lbs").mkdir(parents=True)
+            (root / "w1" / "lbs" / "ok.py").write_text(
+                "from .delivery import DeliveryPayload\n"
+                "from . import consent as c\n"
+                "def go():\n"
+                "    return c.release()\n")
+            # w1.delivery (legacy) is not the LBS output chain.
+            (root / "legacy.py").write_text(
+                "from w1.delivery import deliver\n")
+            callers = scan_output_callers(root)
+        self.assertEqual(
+            {(o.path, o.entry_point, o.classification is None)
+             for o in callers},
+            {("app.py", "export_claim", True),
+             ("app.py", "deliver", True),
+             ("w1/lbs/ok.py", "DeliveryPayload", False),
+             ("w1/lbs/ok.py", "release", False)})
+
+    def test_inventory_reports_no_output_failures(self):
+        inv = build_inventory()
+        self.assertIn("output_callers", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "output caller" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()

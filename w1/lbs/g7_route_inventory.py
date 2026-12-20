@@ -537,12 +537,112 @@ def scan_direct_provider_calls(root: Path | None = None) -> List[DirectProviderC
     return found
 
 
+# ---------------------------------------------------------------------------
+# Output-route scan (G7 release/export pinning).
+#
+# deliver()/export_claim() are the only LBS output entry points, and today
+# nothing outside w1/lbs/ calls them: there is no live delivery route.
+# This scan flags every production import/use of those entry points (and
+# the payload types they return) so a NEW external caller cannot appear
+# unclassified.  Internal w1/lbs sites are the output chain itself; any
+# other site must be pinned in KNOWN_OUTPUT_CALLERS with a reason.
+# Pinning is not closing: live delivery/output propagation remains
+# OPEN-G7, and no site here gains a release boundary by being listed.
+# Dynamic import (importlib/__import__ with computed names) is out of
+# scope for this AST scan, same limit as the route scan above.
+# ---------------------------------------------------------------------------
+
+OUTPUT_ENTRY_POINTS = {
+    "w1.lbs.delivery": frozenset({"deliver", "DeliveryPayload"}),
+    "w1.lbs.export": frozenset({"export_claim"}),
+    "w1.lbs.consent": frozenset({"release", "ReleasedRecord"}),
+}
+
+# (relative path, qualified name, entry point) -> classification.
+# Empty: no production caller outside w1/lbs/ exists today.
+KNOWN_OUTPUT_CALLERS = {}
+
+_INTERNAL_OUTPUT = "internal LBS output chain (OPEN-G7: no live delivery route)"
+
+
+@dataclass
+class OutputCaller:
+    path: str
+    qualname: str
+    entry_point: str
+    line: int
+    classification: str | None  # None = unclassified external caller
+
+
+def _resolve_module(rel: str, level: int, module: str | None) -> str:
+    if level == 0:
+        return module or ""
+    package = rel.split("/")[:-1]  # directory parts = containing package
+    base = package[:len(package) - (level - 1)] if level - 1 <= len(package) else []
+    parts = base + (module.split(".") if module else [])
+    return ".".join(parts)
+
+
+def scan_output_callers(root: Path | None = None) -> List[OutputCaller]:
+    """Flag production uses of LBS output entry points under ``root``."""
+    base = root if root is not None else REPO_ROOT
+    found: List[OutputCaller] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        aliases = {}  # local module alias -> lbs module
+
+        def record(qual, entry, line):
+            if rel.startswith("w1/lbs/"):
+                cls = _INTERNAL_OUTPUT
+            else:
+                cls = KNOWN_OUTPUT_CALLERS.get((rel, qual, entry))
+            found.append(OutputCaller(rel, qual, entry, line, cls))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            q = ".".join(qual)
+            if isinstance(node, ast.ImportFrom):
+                mod = _resolve_module(rel, node.level, node.module)
+                for a in node.names:
+                    full = f"{mod}.{a.name}" if mod else a.name
+                    if full in OUTPUT_ENTRY_POINTS:
+                        aliases[a.asname or a.name] = full
+                    elif a.name in OUTPUT_ENTRY_POINTS.get(mod, ()):
+                        record(q, a.name, node.lineno)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name in OUTPUT_ENTRY_POINTS and a.asname:
+                        aliases[a.asname] = a.name
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                mod = aliases.get(node.value.id)
+                if mod and node.attr in OUTPUT_ENTRY_POINTS[mod]:
+                    record(q, node.attr, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
     model_entries = scan_model_provider_calls()
     direct_calls = scan_direct_provider_calls()
+    output_callers = scan_output_callers()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -569,6 +669,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified direct provider call {d.path}:{d.line} "
                 f"{d.qualname} -> {d.called}() bypasses LBS six-boundary chain")
 
+    for o in output_callers:
+        if o.classification is None:
+            failures.append(
+                f"  unclassified LBS output caller {o.path}:{o.line} "
+                f"{o.qualname} -> {o.entry_point} outside w1/lbs")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -579,6 +685,7 @@ def build_inventory() -> Dict[str, object]:
         "route_entries": route_entries,
         "model_entries": model_entries,
         "direct_provider_calls": direct_calls,
+        "output_callers": output_callers,
     }
 
 
