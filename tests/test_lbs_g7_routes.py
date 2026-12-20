@@ -798,5 +798,58 @@ class TestG7OperatorInputScan(unittest.TestCase):
              if "operator input" in f], [])
 
 
+
+class TestG7ServerBindScan(unittest.TestCase):
+    """New server entry must be pinned in KNOWN_SERVER_BINDS."""
+
+    def test_repo_server_binds_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_SERVER_BINDS, scan_server_binds)
+        sites = scan_server_binds()
+        self.assertTrue(sites, "scan found no server binds; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_SERVER_BINDS))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("api_mode.py", "app.run"), pinned)
+        self.assertIn(("w1/lbs/service.py", "serve_forever"), pinned)
+
+    def test_unpinned_server_bind_detected_run_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_server_binds
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import subprocess\n"
+                "def go(app, server):\n"
+                "    a = Flask(__name__)\n"
+                "    app.run(port=1)\n"
+                "    b = HTTPServer(('127.0.0.1', 2), object)\n"
+                "    server.serve_forever()\n"
+                "    subprocess.run(['x'])\n"
+                "    return a, b, 'app.run mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t(app):\n    app.run()\n")
+            sites = scan_server_binds(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "Flask", None),
+             ("sneaky.py", "go", "app.run", None),
+             ("sneaky.py", "go", "HTTPServer", None),
+             ("sneaky.py", "go", "serve_forever", None)})
+
+    def test_inventory_reports_no_server_bind_failures(self):
+        inv = build_inventory()
+        self.assertIn("server_bind_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "server bind" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
