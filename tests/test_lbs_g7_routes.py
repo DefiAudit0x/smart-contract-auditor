@@ -592,5 +592,51 @@ class TestG7DynamicLoadScan(unittest.TestCase):
              if "dynamic load" in f], [])
 
 
+class TestG7ComputedAttrScan(unittest.TestCase):
+    """New computed-attribute dispatch must be pinned in KNOWN_COMPUTED_ATTR."""
+
+    def test_repo_computed_attr_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_COMPUTED_ATTR, scan_computed_attribute_access)
+        sites = scan_computed_attribute_access()
+        self.assertTrue(sites, "scan found no computed attrs; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_COMPUTED_ATTR))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("w1/lbs/service.py", "getattr"), pinned)
+        self.assertIn(("w1/k13_evidence.py", "hasattr"), pinned)
+
+    def test_unpinned_computed_attr_detected_fixed_name_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_computed_attribute_access
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "def go(client, name, value):\n"
+                "    getattr(client, name)()\n"
+                "    setattr(client, name, value)\n"
+                "    return getattr(client, 'fixed_name', None)\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t(o, n):\n    return getattr(o, n)\n")
+            sites = scan_computed_attribute_access(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "getattr", None),
+             ("sneaky.py", "go", "setattr", None)})
+
+    def test_inventory_reports_no_computed_attr_failures(self):
+        inv = build_inventory()
+        self.assertIn("computed_attr_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "computed-attribute" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
