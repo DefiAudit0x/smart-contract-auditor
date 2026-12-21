@@ -1234,5 +1234,59 @@ class TestG7DeserializationScan(unittest.TestCase):
              if "deserialization" in f], [])
 
 
+
+class TestG7ImportPathScan(unittest.TestCase):
+    """New import-path mutation must be pinned in KNOWN_IMPORT_PATH."""
+
+    def test_repo_import_path_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_IMPORT_PATH, scan_import_path)
+        sites = scan_import_path()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_IMPORT_PATH))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_import_path_detected_readonly_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_import_path
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import sys, site\n"
+                "from sys import path as spath\n"
+                "from site import addsitedir\n"
+                "def go():\n"
+                "    sys.path.insert(0, '/tmp/evil')\n"
+                "    spath.append('/tmp/evil2')\n"
+                "    site.addsitedir('/tmp/evil3')\n"
+                "    addsitedir('/tmp/evil4')\n"
+                "    sys.path[0] = '/tmp/evil5'\n"
+                "    ok = '/usr/lib' in sys.path\n"
+                "    first = sys.path[0]\n"
+                "    return 'sys.path.insert mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import sys\n"
+                "def t():\n    sys.path.insert(0, '/tmp/fixture')\n")
+            sites = scan_import_path(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "sys.path.insert", None),
+             ("sneaky.py", "go", "sys.path.append", None),
+             ("sneaky.py", "go", "site.addsitedir", None),
+             ("sneaky.py", "go", "sys.path-item-assign", None)})
+
+    def test_inventory_reports_no_import_path_failures(self):
+        inv = build_inventory()
+        self.assertIn("import_path_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "import-path" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
