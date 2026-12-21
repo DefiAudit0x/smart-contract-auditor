@@ -2229,6 +2229,141 @@ def scan_filesystem_reads(
     return found
 
 
+# ---------------------------------------------------------------------------
+# Deserialization scan (G7 untrusted-object ingress pinning).
+#
+# Unsafe deserialization reconstructs arbitrary objects from bytes outside
+# the six-boundary chain: a pickle/marshal/yaml-unsafe load can execute
+# code or inject unsealed state without an upload boundary, consent
+# check, or seal binding.  Every production unsafe-deserialization site
+# is pinned below with a classification, so a NEW route cannot appear
+# unclassified.  Pinning is not closing: any pinned site stays outside
+# the LBS chain and live delivery/output propagation remains OPEN-G7.
+# Safe parsers are out of scope: yaml.safe_load, yaml.load with an
+# explicit SafeLoader/CSafeLoader, json.loads, and numpy load without a
+# literal allow_pickle=True are not flagged.  Arbitrary .load()/.decode()
+# calls without a recognised module binding are not flagged.  Dynamic
+# dispatch is covered by the scans above.
+# ---------------------------------------------------------------------------
+
+_DESER_MODULE_CALLS = {
+    "pickle": {"load", "loads"},
+    "marshal": {"load", "loads"},
+    "dill": {"load", "loads"},
+    "shelve": {"open"},
+    "torch": {"load"},
+    "jsonpickle": {"decode"},
+}
+_DESER_SAFE_YAML_LOADERS = {"SafeLoader", "CSafeLoader"}
+
+_LEGACY_DESER = "legacy non-LBS deserialization; outside six-boundary chain (OPEN-G7)"
+_W1_DESER = "w1 non-LBS deserialization; outside six-boundary chain (OPEN-G7)"
+_LBS_DESER = "LBS-internal deserialization (OPEN-G7: not proven sealed handling)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree:
+# no production unsafe-deserialization sites exist yet, so the pin is
+# empty and any new site fails the inventory until classified.
+KNOWN_DESERIALIZATION = {}
+
+
+@dataclass
+class DeserializationSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified deserialization
+
+
+def _yaml_load_is_safe(node: ast.Call) -> bool:
+    loader = next((k.value for k in node.keywords if k.arg == "Loader"),
+                  node.args[1] if len(node.args) >= 2 else None)
+    if loader is None:
+        return False
+    name = loader.id if isinstance(loader, ast.Name) else \
+        loader.attr if isinstance(loader, ast.Attribute) else None
+    return name in _DESER_SAFE_YAML_LOADERS
+
+
+def _allow_pickle_true(node: ast.Call) -> bool:
+    return any(k.arg == "allow_pickle"
+               and isinstance(k.value, ast.Constant)
+               and k.value.value is True for k in node.keywords)
+
+
+def scan_deserialization(
+        root: Path | None = None) -> List[DeserializationSite]:
+    """Flag production unsafe-deserialization sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[DeserializationSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Import/alias resolution: local name -> canonical module, and
+        # bare imported function -> (module, attr).
+        module_alias = {}
+        func_alias = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    top = a.name.split(".")[0]
+                    module_alias[a.asname or top] = top
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".")[0]
+                for a in node.names:
+                    func_alias[a.asname or a.name] = (top, a.name)
+
+        def mechanism_for(module, attr, node):
+            if module in _DESER_MODULE_CALLS \
+                    and attr in _DESER_MODULE_CALLS[module]:
+                return module + "." + attr
+            if module == "yaml" and attr == "unsafe_load":
+                return "yaml.unsafe_load"
+            if module == "yaml" and attr == "load" \
+                    and not _yaml_load_is_safe(node):
+                return "yaml.load"
+            if module in {"numpy", "np"} and attr == "load" \
+                    and _allow_pickle_true(node):
+                return "numpy.load-allow_pickle"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(DeserializationSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_DESERIALIZATION.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                func = node.func
+                mechanism = None
+                if isinstance(func, ast.Name) and func.id in func_alias:
+                    module, attr = func_alias[func.id]
+                    mechanism = mechanism_for(module, attr, node)
+                elif isinstance(func, ast.Attribute) \
+                        and isinstance(func.value, ast.Name):
+                    module = module_alias.get(func.value.id, func.value.id)
+                    mechanism = mechanism_for(module, func.attr, node)
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -2249,6 +2384,7 @@ def build_inventory() -> Dict[str, object]:
     logging_output_sites = scan_logging_output()
     http_response_sites = scan_http_responses()
     filesystem_read_sites = scan_filesystem_reads()
+    deserialization_sites = scan_deserialization()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -2366,6 +2502,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified filesystem read {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_FILESYSTEM_READS pin")
 
+    for s in deserialization_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified deserialization {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_DESERIALIZATION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -2391,6 +2533,7 @@ def build_inventory() -> Dict[str, object]:
         "logging_output_sites": logging_output_sites,
         "http_response_sites": http_response_sites,
         "filesystem_read_sites": filesystem_read_sites,
+        "deserialization_sites": deserialization_sites,
     }
 
 
