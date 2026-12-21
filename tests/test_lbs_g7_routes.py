@@ -901,5 +901,57 @@ class TestG7DatabaseAccessScan(unittest.TestCase):
              if "database access" in f], [])
 
 
+class TestG7BackgroundDispatchScan(unittest.TestCase):
+    """New off-thread dispatch must be pinned in KNOWN_BACKGROUND_DISPATCH."""
+
+    def test_repo_background_dispatch_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_BACKGROUND_DISPATCH, scan_background_dispatch)
+        sites = scan_background_dispatch()
+        self.assertTrue(sites, "scan found no background dispatch; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_BACKGROUND_DISPATCH))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("agents/llm_client.py", "submit"), pinned)
+        self.assertIn(("telegram_bot.py", "threading.Thread"), pinned)
+
+    def test_unpinned_background_dispatch_detected_service_submit_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_background_dispatch
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import asyncio, threading\n"
+                "def go(service, pool, loop):\n"
+                "    a = ThreadPoolExecutor(max_workers=2)\n"
+                "    b = threading.Thread(target=print)\n"
+                "    pool.submit(print, 'x')\n"
+                "    loop.create_task(service.run())\n"
+                "    service.submit(b'code', 'x.sol')\n"
+                "    return a, b, 'pool.submit mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t(pool):\n    pool.submit(print)\n")
+            sites = scan_background_dispatch(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "ThreadPoolExecutor", None),
+             ("sneaky.py", "go", "threading.Thread", None),
+             ("sneaky.py", "go", "submit", None),
+             ("sneaky.py", "go", "create_task", None)})
+
+    def test_inventory_reports_no_background_dispatch_failures(self):
+        inv = build_inventory()
+        self.assertIn("background_dispatch_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "background dispatch" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
