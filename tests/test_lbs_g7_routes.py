@@ -1177,5 +1177,62 @@ class TestG7FilesystemReadScan(unittest.TestCase):
              if "filesystem read" in f], [])
 
 
+class TestG7DeserializationScan(unittest.TestCase):
+    """New unsafe deserialization must be pinned in KNOWN_DESERIALIZATION."""
+
+    def test_repo_deserialization_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_DESERIALIZATION, scan_deserialization)
+        sites = scan_deserialization()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_DESERIALIZATION))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_deserialization_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_deserialization
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import pickle, yaml, json\n"
+                "import numpy as np\n"
+                "from marshal import loads as mloads\n"
+                "def go(b):\n"
+                "    a = pickle.loads(b)\n"
+                "    c = mloads(b)\n"
+                "    d = yaml.load(b)\n"
+                "    e = yaml.unsafe_load(b)\n"
+                "    f = np.load('x.npy', allow_pickle=True)\n"
+                "    g = yaml.safe_load(b)\n"
+                "    h = yaml.load(b, Loader=yaml.SafeLoader)\n"
+                "    i = json.loads(b)\n"
+                "    j = np.load('x.npy')\n"
+                "    k = np.load('x.npy', allow_pickle=False)\n"
+                "    return 'pickle.loads mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import pickle\n"
+                "def t(b):\n    return pickle.loads(b)\n")
+            sites = scan_deserialization(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "pickle.loads", None),
+             ("sneaky.py", "go", "marshal.loads", None),
+             ("sneaky.py", "go", "yaml.load", None),
+             ("sneaky.py", "go", "yaml.unsafe_load", None),
+             ("sneaky.py", "go", "numpy.load-allow_pickle", None)})
+
+    def test_inventory_reports_no_deserialization_failures(self):
+        inv = build_inventory()
+        self.assertIn("deserialization_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "deserialization" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
