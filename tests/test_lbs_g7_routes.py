@@ -953,5 +953,58 @@ class TestG7BackgroundDispatchScan(unittest.TestCase):
              if "background dispatch" in f], [])
 
 
+class TestG7ConsoleOutputScan(unittest.TestCase):
+    """New console output must be pinned in KNOWN_CONSOLE_OUTPUT."""
+
+    def test_repo_console_output_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_CONSOLE_OUTPUT, scan_console_output)
+        sites = scan_console_output()
+        self.assertTrue(sites, "scan found no console output; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_CONSOLE_OUTPUT))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("cli_display.py", "console.print"), pinned)
+        self.assertIn(("w1/lbs/sealing_worker.py", "os.write-stdout"), pinned)
+
+    def test_unpinned_console_output_detected_other_receivers_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_console_output
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import builtins, os, sys\n"
+                "def go(report, fd):\n"
+                "    print('findings')\n"
+                "    builtins.print('more')\n"
+                "    sys.stderr.write('err')\n"
+                "    os.write(2, b'raw')\n"
+                "    report.print('not console')\n"
+                "    os.write(fd, b'computed fd')\n"
+                "    return 'print mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t():\n    print('test only')\n")
+            sites = scan_console_output(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "print", None),
+             ("sneaky.py", "go", "builtins.print", None),
+             ("sneaky.py", "go", "sys.stderr.write", None),
+             ("sneaky.py", "go", "os.write-stderr", None)})
+
+    def test_inventory_reports_no_console_output_failures(self):
+        inv = build_inventory()
+        self.assertIn("console_output_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "console output" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
