@@ -1699,6 +1699,114 @@ def scan_background_dispatch(
     return found
 
 
+# ---------------------------------------------------------------------------
+# Console-output scan (G7 stdout/stderr route pinning).
+#
+# Printing to the console writes source, prompts, or findings outside the
+# six-boundary chain: no consent check, no release record, and whatever
+# captures stdout/stderr (terminal, service log, CI log) becomes an
+# unrecorded recipient.  Every production console-output site is pinned
+# below so a NEW console route cannot appear unclassified.  Pinning is
+# not closing: legacy console output stays outside the LBS chain, LBS
+# worker prints are protocol/diagnostic writes whose capture is not
+# proven, and live delivery / output propagation remains OPEN-G7.
+# Logging-module sinks are a separate route and are not covered here.
+# Only bare print(), builtins.print(), console.print() (rich-style
+# receiver), sys.stdout/sys.stderr write/writelines, and os.write() to a
+# literal fd 1/2 are flagged; other .print()/.write() receivers and
+# os.write() to a computed fd are not false positives.
+# ---------------------------------------------------------------------------
+
+_LEGACY_CONSOLE = "legacy non-LBS console output; outside six-boundary chain (OPEN-G7)"
+_LBS_CONSOLE = "LBS-internal console output (OPEN-G7: capture not proven)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_CONSOLE_OUTPUT = {
+    ('cli_display.py', 'builtins.print'): _LEGACY_CONSOLE,
+    ('cli_display.py', 'console.print'): _LEGACY_CONSOLE,
+    ('env_check.py', 'console.print'): _LEGACY_CONSOLE,
+    ('main.py', 'console.print'): _LEGACY_CONSOLE,
+    ('mini_review.py', 'print'): _LEGACY_CONSOLE,
+    ('move_audit.py', 'print'): _LEGACY_CONSOLE,
+    ('platform_report.py', 'print'): _LEGACY_CONSOLE,
+    ('run_bot.py', 'print'): _LEGACY_CONSOLE,
+    ('unified_audit.py', 'console.print'): _LEGACY_CONSOLE,
+    ('verify_findings.py', 'console.print'): _LEGACY_CONSOLE,
+    ('verify_findings.py', 'print'): _LEGACY_CONSOLE,
+    ('w1/lbs/anchor_process.py', 'print'): _LBS_CONSOLE,
+    ('w1/lbs/g7_route_inventory.py', 'print'): _LBS_CONSOLE,
+    ('w1/lbs/provision_instance.py', 'print'): _LBS_CONSOLE,
+    ('w1/lbs/sealing_worker.py', 'os.write-stdout'): _LBS_CONSOLE,
+}
+
+
+@dataclass
+class ConsoleOutputSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified console output
+
+
+def scan_console_output(
+        root: Path | None = None) -> List[ConsoleOutputSite]:
+    """Flag production console-output sites under ``root``."""
+    base = root if root is not None else REPO_ROOT
+    found: List[ConsoleOutputSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(ConsoleOutputSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_CONSOLE_OUTPUT.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mechanisms = []
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id == "print":
+                    mechanisms = ["print"]
+                elif isinstance(func, ast.Attribute):
+                    recv = func.value
+                    recv_name = recv.id if isinstance(recv, ast.Name) else \
+                        recv.attr if isinstance(recv, ast.Attribute) else None
+                    if func.attr == "print" and recv_name in {
+                            "builtins", "console", "_console"}:
+                        mechanisms = [recv_name + ".print"]
+                    elif func.attr in {"write", "writelines"} and \
+                            recv_name in {"stdout", "stderr"}:
+                        mechanisms = ["sys." + recv_name + "." + func.attr]
+                    elif func.attr == "write" and recv_name == "os" and \
+                            node.args and \
+                            isinstance(node.args[0], ast.Constant) and \
+                            node.args[0].value in (1, 2):
+                        mechanisms = ["os.write-stdout"
+                                      if node.args[0].value == 1
+                                      else "os.write-stderr"]
+            for mechanism in mechanisms:
+                record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -1715,6 +1823,7 @@ def build_inventory() -> Dict[str, object]:
     server_bind_sites = scan_server_binds()
     database_access_sites = scan_database_access()
     background_dispatch_sites = scan_background_dispatch()
+    console_output_sites = scan_console_output()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -1808,6 +1917,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified background dispatch {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_BACKGROUND_DISPATCH pin")
 
+    for s in console_output_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified console output {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_CONSOLE_OUTPUT pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -1829,6 +1944,7 @@ def build_inventory() -> Dict[str, object]:
         "server_bind_sites": server_bind_sites,
         "database_access_sites": database_access_sites,
         "background_dispatch_sites": background_dispatch_sites,
+        "console_output_sites": console_output_sites,
     }
 
 
