@@ -542,7 +542,11 @@ class ProvenanceTests(RoleFixture,unittest.TestCase):
 
     def test_freshness_future_expiry_and_required_policy_limit(self):
         self.assertEqual(self.bind(now=25),(self.prep_record.ref,self.endpoint_record.ref))
-        for now in (19,26,40):
+        # 19 is now a clock rollback below the gate high-water mark (25),
+        # rejected before freshness; 26/40 are valid samples that then
+        # fail freshness and still advance the mark.
+        with self.assertRaisesRegex(ValueError,'rollback'): self.bind(now=19)
+        for now in (26,40):
             with self.subTest(now=now):
                 with self.assertRaisesRegex(ValueError,'freshness'): self.bind(now=now)
         fresh=p.ProvenanceGate(self.ps,self.controls,freshness_limit=30,method_ref=self.method_ref,method=self.method,clock=lambda:40)
@@ -611,7 +615,9 @@ class ProvenanceTests(RoleFixture,unittest.TestCase):
         missing=replace(self.prep.code_ref,digest='0'*64)
         with self.assertRaisesRegex(ValueError,'missing captured bytes'):
             self.producer.identity(replace(self.prep,code_ref=missing),now=20)
-        with self.assertRaisesRegex(ValueError,'prior actual identity'):
+        # now=15 is below the producer high-water mark (20): rollback is
+        # rejected before the prior-evidence check runs.
+        with self.assertRaisesRegex(ValueError,'rollback'):
             self.producer.identity(self.endpoint,now=15)
 
     def test_observation_signature_and_original_bytes_survive_reopen(self):
