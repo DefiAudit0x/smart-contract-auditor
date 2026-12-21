@@ -14,9 +14,22 @@ invocation consumption refuses a stopped/ended Run, so pending work cannot
 advance, model access through the facade is blocked, and no new permits issue.
 Termination of an already in-flight external worker and lease revocation
 outside the facade remain a deployment residual, not claimed as implemented.
+
+Consent time fence (G2 slice): one in-process MonotonicClockGuard per
+StageConsent instance. decide() uses producer semantics (mark advances only
+after the decision event is durably appended); current() uses gate semantics
+(a valid nondecreasing sample advances the mark even when consent is then
+missing/denied/expired, so an expired grant cannot be revived by rolling
+``now`` back inside this process). end()/emergency_stop() are never blocked
+by the fence: recording a stop stays fail-closed regardless of clock state.
+Limits: the fence does not prove a trusted clock, does not coordinate other
+processes/instances, does not survive restart (a fresh instance starts
+empty; durable history still rejects event time reversal), and a far-future
+sample can poison the mark. Consent authority/schema/UI remain OPEN-G2.
 """
 import hashlib
 from . import canonical as c, consent
+from .provenance import MonotonicClockGuard
 from .rolekeys import require
 
 DIMENSIONS = ('source-submission-scope', 'limited-assurance-profile')
@@ -32,6 +45,7 @@ class StageConsent:
         self.t = c.decode_value(c.PreworkTerms, terms.core['payload'])
         if self.r.scope_ref != scope.ref or self.s.prework_ref != terms.ref or self.r.stage_roster != tuple(p.stage_id for p in self.s.plans):
             raise ValueError('Run/scope/terms/stage closure mismatch')
+        self._clock = MonotonicClockGuard()
 
     def history(self, action=None):
         return tuple((r, b) for r, b in self.log.events(action)
@@ -82,13 +96,15 @@ class StageConsent:
                 raise ValueError('withdrawal reference only for withdrawal')
             b.update(decision=decision, dimensions=list(dimensions), actor=actor, expires_at=expires_at,
                 disclosure=disclosure.integrity_digest, withdrawal_of=c.primitive(withdrawal_of))
-            return self.log.append('stage-consent', b, now=now, expected_head=self.log.replay()[0])
+            with self._clock.transaction(now):
+                return self.log.append('stage-consent', b, now=now, expected_head=self.log.replay()[0])
 
     def current(self, *, stage, scope, profile, phase, now):
         with self.log.serialized():
             base = self._base(stage, scope, profile, phase)
             if self.stopped():
                 raise ValueError('stopped/ended Run')
+            self._clock.sample(now)
             matches = [(r, b) for r, b in self.history('stage-consent')
                 if all(b.get(k) == v for k, v in base.items())]
             if not matches:
