@@ -155,22 +155,22 @@ class G4BindingTests(unittest.TestCase):
         self.assertFalse(g4.fresh(20, 40, 26, g4.FRESHNESS_LIMIT))  # age > limit
         self.assertFalse(g4.fresh(20, 40, 40, g4.FRESHNESS_LIMIT))  # expires_at exclusive
         record = self.produce()
-        self.assertEqual(self.bind(record, now=20), (f.qr.preparation_ref, f.qr.endpoint_ref))
-        self.assertEqual(self.bind(record, now=25), (f.qr.preparation_ref, f.qr.endpoint_ref))
-        # Isolates the expires_at edge: at now=25 age == limit still passes,
-        # so only the exclusive expires_at=25 edge can reject it.
         short = self.produce(expires_at=25)
+        # Ascending gate samples: the monotonic clock guard rejects rollback.
+        self.assertEqual(self.bind(record, now=20), (f.qr.preparation_ref, f.qr.endpoint_ref))
         self.assertEqual(self.bind(short, now=24), (f.qr.preparation_ref, f.qr.endpoint_ref))
+        self.assertEqual(self.bind(record, now=25), (f.qr.preparation_ref, f.qr.endpoint_ref))
 
     def test_freshness_stale_outside_window_and_expiry_edge(self):
         record = self.produce()
+        short = self.produce(expires_at=25)
+        # Ascending gate samples: the monotonic clock guard rejects rollback.
+        with self.assertRaisesRegex(ValueError, 'freshness'):
+            self.bind(short, now=25)
         for now in (26, 39, 40):
             with self.subTest(now=now):
                 with self.assertRaisesRegex(ValueError, 'freshness'):
                     self.bind(record, now=now)
-        short = self.produce(expires_at=25)
-        with self.assertRaisesRegex(ValueError, 'freshness'):
-            self.bind(short, now=25)
 
     def test_future_dated_observation_rejected_by_producer_and_gate(self):
         record = self.produce()
