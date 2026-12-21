@@ -1580,6 +1580,125 @@ def scan_database_access(root: Path | None = None) -> List[DatabaseAccessSite]:
     return found
 
 
+# ---------------------------------------------------------------------------
+# Background-dispatch scan (G7 off-thread route pinning).
+#
+# Handing work to a thread pool, a bare thread, or an asyncio task moves
+# execution off the caller's path: source, prompts, or findings can be
+# processed or delivered outside the six-boundary chain, and completion
+# ordering relative to consent/release checks is no longer the caller's.
+# Every production background-dispatch site is pinned below so a NEW
+# off-thread route cannot appear unclassified.  Pinning is not closing:
+# legacy pools/threads stay outside the LBS chain and live delivery /
+# output propagation remains OPEN-G7.  Only executor/thread construction,
+# asyncio task creation, and submit/map on a pool-like receiver are
+# flagged; service.submit() (the LBS submission entry) is not a false
+# positive.
+# ---------------------------------------------------------------------------
+
+_LEGACY_BG = "legacy non-LBS background dispatch; outside six-boundary chain (OPEN-G7)"
+_LBS_BG = "LBS-internal background dispatch (OPEN-G7: ordering not proven)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_BACKGROUND_DISPATCH = {
+    ('agents/llm_client.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('agents/llm_client.py', 'submit'): _LEGACY_BG,
+    ('agents/pipeline.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('agents/pipeline.py', 'submit'): _LEGACY_BG,
+    ('agents/pre_scan.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('agents/pre_scan.py', 'submit'): _LEGACY_BG,
+    ('api_routes.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('api_routes.py', 'submit'): _LEGACY_BG,
+    ('batch_audit.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('batch_audit.py', 'submit'): _LEGACY_BG,
+    ('chain_monitor.py', 'threading.Thread'): _LEGACY_BG,
+    ('custom_rules.py', 'threading.Thread'): _LEGACY_BG,
+    ('external_analyzers.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('external_analyzers.py', 'submit'): _LEGACY_BG,
+    ('hierarchical_base.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('hierarchical_base.py', 'submit'): _LEGACY_BG,
+    ('mcp_integration.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('mcp_integration.py', 'submit'): _LEGACY_BG,
+    ('run_bot.py', 'threading.Thread'): _LEGACY_BG,
+    ('sbom.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('sbom.py', 'submit'): _LEGACY_BG,
+    ('telegram_bot.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('telegram_bot.py', 'submit'): _LEGACY_BG,
+    ('telegram_bot.py', 'threading.Thread'): _LEGACY_BG,
+    ('w1/hierarchical.py', 'ThreadPoolExecutor'): _LEGACY_BG,
+    ('w1/hierarchical.py', 'map'): _LEGACY_BG,
+}
+
+_POOL_RECEIVERS = frozenset({"pool", "executor", "ex", "_pool", "_executor"})
+
+
+@dataclass
+class BackgroundDispatchSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified background dispatch
+
+
+def scan_background_dispatch(
+        root: Path | None = None) -> List[BackgroundDispatchSite]:
+    """Flag production background-dispatch sites under ``root``."""
+    base = root if root is not None else REPO_ROOT
+    found: List[BackgroundDispatchSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(BackgroundDispatchSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_BACKGROUND_DISPATCH.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mechanisms = []
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id in {
+                        "ThreadPoolExecutor", "ProcessPoolExecutor"}:
+                    mechanisms = [func.id]
+                elif isinstance(func, ast.Attribute):
+                    recv = func.value
+                    recv_name = recv.id if isinstance(recv, ast.Name) else \
+                        recv.attr if isinstance(recv, ast.Attribute) else None
+                    if func.attr == "Thread" and recv_name == "threading":
+                        mechanisms = ["threading.Thread"]
+                    elif func.attr in {"ThreadPoolExecutor",
+                                       "ProcessPoolExecutor"} and \
+                            recv_name in {"futures", "concurrent"}:
+                        mechanisms = [func.attr]
+                    elif func.attr in {"create_task", "ensure_future",
+                                       "run_in_executor"}:
+                        mechanisms = [func.attr]
+                    elif func.attr in {"submit", "map"} and \
+                            recv_name in _POOL_RECEIVERS:
+                        mechanisms = [func.attr]
+            for mechanism in mechanisms:
+                record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -1595,6 +1714,7 @@ def build_inventory() -> Dict[str, object]:
     operator_input_sites = scan_operator_input()
     server_bind_sites = scan_server_binds()
     database_access_sites = scan_database_access()
+    background_dispatch_sites = scan_background_dispatch()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -1682,6 +1802,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified database access {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_DATABASE_ACCESS pin")
 
+    for s in background_dispatch_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified background dispatch {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_BACKGROUND_DISPATCH pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -1702,6 +1828,7 @@ def build_inventory() -> Dict[str, object]:
         "operator_input_sites": operator_input_sites,
         "server_bind_sites": server_bind_sites,
         "database_access_sites": database_access_sites,
+        "background_dispatch_sites": background_dispatch_sites,
     }
 
 
