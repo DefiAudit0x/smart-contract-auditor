@@ -1481,6 +1481,105 @@ def scan_server_binds(root: Path | None = None) -> List[ServerBindSite]:
     return found
 
 
+# ---------------------------------------------------------------------------
+# Database-access scan (G7 persistence-route pinning).
+#
+# Opening a database (sqlite3.connect, or importing a DB driver such as
+# redis/psycopg/pymongo/sqlalchemy) is a persistence route: records can be
+# stored or read back outside the six-boundary chain, and a legacy store
+# could carry source or output around the release boundary.  Every
+# production database-access site is pinned below so a NEW store cannot
+# appear unclassified.  Pinning is not closing: legacy stores stay outside
+# the LBS chain and durable evidence custody remains OPEN-G7.  Only driver
+# imports and <driver>.connect() calls are flagged; a bare connect() on an
+# unrelated receiver is not a false positive.
+# ---------------------------------------------------------------------------
+
+DB_DRIVERS = frozenset({"sqlite3", "psycopg2", "psycopg", "pymongo",
+                        "redis", "sqlalchemy", "mysql", "duckdb"})
+
+_LEGACY_DB = "legacy non-LBS database access; outside six-boundary chain (OPEN-G7)"
+_LBS_DB = "LBS-internal database access (OPEN-G7: custody not proven)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_DATABASE_ACCESS = {
+    ('_shared.py', 'import redis'): _LEGACY_DB,
+    ('_shared.py', 'import sqlite3'): _LEGACY_DB,
+    ('_shared.py', 'sqlite3.connect'): _LEGACY_DB,
+    ('agents/cache.py', 'import redis'): _LEGACY_DB,
+    ('agents/cache.py', 'import sqlite3'): _LEGACY_DB,
+    ('agents/cache.py', 'sqlite3.connect'): _LEGACY_DB,
+    ('auth.py', 'import sqlite3'): _LEGACY_DB,
+    ('auth.py', 'sqlite3.connect'): _LEGACY_DB,
+    ('usage_stats.py', 'import sqlite3'): _LEGACY_DB,
+    ('usage_stats.py', 'sqlite3.connect'): _LEGACY_DB,
+    ('w1/lbs/anchor_process.py', 'import sqlite3'): _LBS_DB,
+    ('w1/lbs/anchor_process.py', 'sqlite3.connect'): _LBS_DB,
+    ('w1/lbs/provenance.py', 'import sqlite3'): _LBS_DB,
+    ('w1/lbs/provenance.py', 'sqlite3.connect'): _LBS_DB,
+    ('w1/lbs/registration.py', 'import sqlite3'): _LBS_DB,
+    ('w1/lbs/registration.py', 'sqlite3.connect'): _LBS_DB,
+}
+
+
+@dataclass
+class DatabaseAccessSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified database access
+
+
+def scan_database_access(root: Path | None = None) -> List[DatabaseAccessSite]:
+    """Flag production database-access sites under ``root``."""
+    base = root if root is not None else REPO_ROOT
+    found: List[DatabaseAccessSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(DatabaseAccessSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_DATABASE_ACCESS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mechanisms = []
+            if isinstance(node, ast.Import):
+                mechanisms = ["import " + a.name.split(".")[0]
+                              for a in node.names
+                              if a.name.split(".")[0] in DB_DRIVERS]
+            elif isinstance(node, ast.ImportFrom) and node.module \
+                    and node.module.split(".")[0] in DB_DRIVERS:
+                mechanisms = ["import " + node.module.split(".")[0]]
+            elif isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr == "connect" \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id in DB_DRIVERS:
+                mechanisms = [node.func.value.id + ".connect"]
+            for mechanism in mechanisms:
+                record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -1495,6 +1594,7 @@ def build_inventory() -> Dict[str, object]:
     env_access_sites = scan_env_access()
     operator_input_sites = scan_operator_input()
     server_bind_sites = scan_server_binds()
+    database_access_sites = scan_database_access()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -1576,6 +1676,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified server bind {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_SERVER_BINDS pin")
 
+    for s in database_access_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified database access {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_DATABASE_ACCESS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -1595,6 +1701,7 @@ def build_inventory() -> Dict[str, object]:
         "env_access_sites": env_access_sites,
         "operator_input_sites": operator_input_sites,
         "server_bind_sites": server_bind_sites,
+        "database_access_sites": database_access_sites,
     }
 
 
