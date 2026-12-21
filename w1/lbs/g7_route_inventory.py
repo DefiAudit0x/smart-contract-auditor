@@ -1968,6 +1968,106 @@ def scan_logging_output(
     return found
 
 
+# ---------------------------------------------------------------------------
+# HTTP-response scan (G7 response-emission route pinning).
+#
+# An HTTP response body is the main delivery surface for audit results:
+# jsonify()/Response()/send_file()/render_template() put findings, source
+# excerpts, and provider errors on the wire to whoever holds the request,
+# and the stdlib handler's wfile.write() does the same for the LBS
+# service.  Outside the release boundary there is no consent recheck and
+# no ReleasedRecord for that delivery.  Every production response-emission
+# site is pinned below so a NEW response route cannot appear unclassified.
+# Pinning is not closing: legacy responses stay outside the LBS chain,
+# the LBS service response below is not a proven release, and live
+# delivery / output propagation remains OPEN-G7.  Only bare Flask helper
+# names, flask.<helper>() forms, and <anything>.wfile.write() are flagged;
+# other .write() receivers (files, sockets, buffers) and string mentions
+# are not false positives.  Header-only send_response()/end_headers() are
+# not body emission and are not flagged.
+# ---------------------------------------------------------------------------
+
+_LEGACY_HTTP_RESPONSE = "legacy non-LBS HTTP response; outside six-boundary chain (OPEN-G7)"
+_LBS_HTTP_RESPONSE = "LBS-internal HTTP response (OPEN-G7: not a proven release)"
+
+_HTTP_RESPONSE_HELPERS = {"jsonify", "make_response", "send_file",
+                          "send_from_directory", "redirect",
+                          "render_template", "render_template_string",
+                          "Response"}
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_HTTP_RESPONSE = {
+    ('_shared.py', 'jsonify'): _LEGACY_HTTP_RESPONSE,
+    ('api_mode.py', 'jsonify'): _LEGACY_HTTP_RESPONSE,
+    ('api_routes.py', 'Response'): _LEGACY_HTTP_RESPONSE,
+    ('api_routes.py', 'jsonify'): _LEGACY_HTTP_RESPONSE,
+    ('auth.py', 'jsonify'): _LEGACY_HTTP_RESPONSE,
+    ('auth.py', 'redirect'): _LEGACY_HTTP_RESPONSE,
+    ('run_bot.py', 'wfile.write'): _LEGACY_HTTP_RESPONSE,
+    ('w1/lbs/service.py', 'wfile.write'): _LBS_HTTP_RESPONSE,
+}
+
+
+@dataclass
+class HttpResponseSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified HTTP response
+
+
+def scan_http_responses(
+        root: Path | None = None) -> List[HttpResponseSite]:
+    """Flag production HTTP response-emission sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[HttpResponseSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(HttpResponseSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_HTTP_RESPONSE.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mechanism = None
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and \
+                        func.id in _HTTP_RESPONSE_HELPERS:
+                    mechanism = func.id
+                elif isinstance(func, ast.Attribute):
+                    recv = func.value
+                    recv_name = recv.id if isinstance(recv, ast.Name) else \
+                        recv.attr if isinstance(recv, ast.Attribute) else None
+                    if func.attr in _HTTP_RESPONSE_HELPERS and \
+                            recv_name == "flask":
+                        mechanism = func.attr
+                    elif func.attr == "write" and recv_name == "wfile":
+                        mechanism = "wfile.write"
+            if mechanism:
+                record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -1986,6 +2086,7 @@ def build_inventory() -> Dict[str, object]:
     background_dispatch_sites = scan_background_dispatch()
     console_output_sites = scan_console_output()
     logging_output_sites = scan_logging_output()
+    http_response_sites = scan_http_responses()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -2091,6 +2192,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified logging output {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_LOGGING_OUTPUT pin")
 
+    for s in http_response_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified HTTP response {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_HTTP_RESPONSE pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -2114,6 +2221,7 @@ def build_inventory() -> Dict[str, object]:
         "background_dispatch_sites": background_dispatch_sites,
         "console_output_sites": console_output_sites,
         "logging_output_sites": logging_output_sites,
+        "http_response_sites": http_response_sites,
     }
 
 
