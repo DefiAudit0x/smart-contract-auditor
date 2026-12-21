@@ -1288,5 +1288,62 @@ class TestG7ImportPathScan(unittest.TestCase):
              if "import-path" in f], [])
 
 
+class TestG7ClockAccessScan(unittest.TestCase):
+    """New direct clock read must be pinned in KNOWN_CLOCK_ACCESS."""
+
+    def test_repo_clock_access_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_CLOCK_ACCESS, scan_clock_access)
+        sites = scan_clock_access()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_CLOCK_ACCESS))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_clock_access_detected_deterministic_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_clock_access
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import time, datetime\n"
+                "from time import monotonic as mono\n"
+                "from datetime import datetime as dt, date\n"
+                "def go(ts):\n"
+                "    a = time.time()\n"
+                "    b = mono()\n"
+                "    c = dt.now()\n"
+                "    d = date.today()\n"
+                "    e = datetime.datetime.utcnow()\n"
+                "    f = time.gmtime()\n"
+                "    g = time.gmtime(ts)\n"
+                "    h = dt.fromtimestamp(ts)\n"
+                "    time.sleep(1)\n"
+                "    return 'time.time() mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import time\n"
+                "def t():\n    return time.time()\n")
+            sites = scan_clock_access(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "time.time", None),
+             ("sneaky.py", "go", "time.monotonic", None),
+             ("sneaky.py", "go", "datetime.now", None),
+             ("sneaky.py", "go", "date.today", None),
+             ("sneaky.py", "go", "datetime.utcnow", None),
+             ("sneaky.py", "go", "time.gmtime", None)})
+
+    def test_inventory_reports_no_clock_access_failures(self):
+        inv = build_inventory()
+        self.assertIn("clock_access_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "clock access" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()

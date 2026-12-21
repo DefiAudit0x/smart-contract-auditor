@@ -2505,6 +2505,171 @@ def scan_import_path(root: Path | None = None) -> List[ImportPathSite]:
     return found
 
 
+# ---------------------------------------------------------------------------
+# G7 clock-access scan: production code that reads the wall/monotonic
+# clock directly.  Timestamps decide freshness, expiry and ordering in
+# the boundary chain, yet every direct clock read takes the host clock
+# on trust, outside the six-boundary chain and with no trusted-clock
+# evidence (the G4 capture/clock gap).  Every site must be pinned in
+# KNOWN_CLOCK_ACCESS below or the inventory fails it as unclassified.
+# Pinning is not closing: pinned legacy and LBS-internal reads still
+# trust the host clock and trusted time remains OPEN-G7.
+# Deterministic conversions of a supplied timestamp
+# (datetime.fromtimestamp, time.gmtime(ts)) and time.sleep are out of
+# scope; gmtime()/localtime() with no argument read the clock and are
+# in scope.
+# ---------------------------------------------------------------------------
+
+_TIME_CLOCK_FUNCS = {"time", "time_ns", "monotonic", "monotonic_ns",
+                     "perf_counter", "perf_counter_ns", "process_time",
+                     "process_time_ns", "thread_time", "thread_time_ns",
+                     "clock_gettime", "clock_gettime_ns"}
+_TIME_NOW_FUNCS = {"gmtime", "localtime"}
+_DATETIME_CLOCK_FUNCS = {"now", "utcnow", "today"}
+
+_LEGACY_CLOCK = ("legacy non-LBS clock read; host clock trusted "
+                 "outside six-boundary chain (OPEN-G7)")
+_W1_CLOCK = ("w1 non-LBS clock read; host clock trusted outside "
+             "six-boundary chain (OPEN-G7)")
+_LBS_CLOCK = ("LBS-internal clock read; no trusted-clock evidence "
+              "(OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's
+# tree, filled from the scan itself; see KNOWN_CLOCK_ACCESS entries.
+KNOWN_CLOCK_ACCESS = {
+    ("_shared.py", "time.time"): _LEGACY_CLOCK,
+    ("agents/cache.py", "time.time"): _LEGACY_CLOCK,
+    ("agents/llm_client.py", "time.monotonic"): _LEGACY_CLOCK,
+    ("agents/pattern_learner.py", "time.time"): _LEGACY_CLOCK,
+    ("analyzers/base.py", "time.time"): _LEGACY_CLOCK,
+    ("api_mode.py", "time.time"): _LEGACY_CLOCK,
+    ("api_routes.py", "time.time"): _LEGACY_CLOCK,
+    ("auth.py", "datetime.now"): _LEGACY_CLOCK,
+    ("auth.py", "time.time"): _LEGACY_CLOCK,
+    ("batch_audit.py", "time.time"): _LEGACY_CLOCK,
+    ("chain_monitor.py", "time.time"): _LEGACY_CLOCK,
+    ("external_analyzers.py", "time.monotonic"): _LEGACY_CLOCK,
+    ("gas_analysis.py", "time.time"): _LEGACY_CLOCK,
+    ("hackerone_report.py", "time.gmtime"): _LEGACY_CLOCK,
+    ("hierarchical_base.py", "time.time"): _LEGACY_CLOCK,
+    ("sarif_export.py", "datetime.now"): _LEGACY_CLOCK,
+    ("telegram_bot.py", "time.time"): _LEGACY_CLOCK,
+    ("usage_stats.py", "datetime.utcnow"): _LEGACY_CLOCK,
+    ("usage_stats.py", "time.monotonic"): _LEGACY_CLOCK,
+    ("verify_findings.py", "time.time"): _LEGACY_CLOCK,
+    ("w1/k13_evidence.py", "date.today"): _W1_CLOCK,
+    ("w1/k13_evidence.py", "datetime.now"): _W1_CLOCK,
+    ("w1/lbs/anchor_process.py", "time.monotonic"): _LBS_CLOCK,
+    ("w1/lbs/instance.py", "time.time"): _LBS_CLOCK,
+    ("w1/lbs/provision_instance.py", "time.time"): _LBS_CLOCK,
+    ("w1/lbs/sealing.py", "time.monotonic"): _LBS_CLOCK,
+    ("webhook_notifier.py", "datetime.now"): _LEGACY_CLOCK,
+}
+
+
+@dataclass
+class ClockAccessSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified clock access
+
+
+def scan_clock_access(root: Path | None = None) -> List[ClockAccessSite]:
+    """Flag production direct clock-read sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[ClockAccessSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Alias resolution: local names bound to the time module, to
+        # bare time functions, to the datetime module/classes.
+        time_names = {"time"}
+        bare_time = {}
+        datetime_names = {"datetime"}
+        date_names = {"date"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "time":
+                        time_names.add(a.asname or "time")
+                    elif a.name == "datetime":
+                        datetime_names.add(a.asname or "datetime")
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "time":
+                    for a in node.names:
+                        if a.name in _TIME_CLOCK_FUNCS | _TIME_NOW_FUNCS:
+                            bare_time[a.asname or a.name] = a.name
+                elif node.module == "datetime":
+                    for a in node.names:
+                        if a.name == "datetime":
+                            datetime_names.add(a.asname or "datetime")
+                        elif a.name == "date":
+                            date_names.add(a.asname or "date")
+
+        def mechanism_for(func, node):
+            if isinstance(func, ast.Name) and func.id in bare_time:
+                name = bare_time[func.id]
+                if name in _TIME_NOW_FUNCS and (node.args or node.keywords):
+                    return None
+                return "time." + name
+            if not isinstance(func, ast.Attribute):
+                return None
+            recv = func.value
+            if isinstance(recv, ast.Name) and recv.id in time_names:
+                if func.attr in _TIME_CLOCK_FUNCS:
+                    return "time." + func.attr
+                if func.attr in _TIME_NOW_FUNCS \
+                        and not node.args and not node.keywords:
+                    return "time." + func.attr
+                return None
+            if func.attr not in _DATETIME_CLOCK_FUNCS:
+                return None
+            # datetime.now / date.today, incl. datetime.datetime.now
+            if isinstance(recv, ast.Name) and recv.id in datetime_names:
+                return "datetime." + func.attr
+            if isinstance(recv, ast.Name) and recv.id in date_names \
+                    and func.attr == "today":
+                return "date.today"
+            if isinstance(recv, ast.Attribute) \
+                    and recv.attr in ("datetime", "date") \
+                    and isinstance(recv.value, ast.Name) \
+                    and recv.value.id in datetime_names:
+                if recv.attr == "date" and func.attr != "today":
+                    return None
+                return recv.attr + "." + func.attr
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(ClockAccessSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_CLOCK_ACCESS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mechanism = mechanism_for(node.func, node)
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -2527,6 +2692,7 @@ def build_inventory() -> Dict[str, object]:
     filesystem_read_sites = scan_filesystem_reads()
     deserialization_sites = scan_deserialization()
     import_path_sites = scan_import_path()
+    clock_access_sites = scan_clock_access()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -2656,6 +2822,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified import-path mutation {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_IMPORT_PATH pin")
 
+    for s in clock_access_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified clock access {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_CLOCK_ACCESS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -2683,6 +2855,7 @@ def build_inventory() -> Dict[str, object]:
         "filesystem_read_sites": filesystem_read_sites,
         "deserialization_sites": deserialization_sites,
         "import_path_sites": import_path_sites,
+        "clock_access_sites": clock_access_sites,
     }
 
 
