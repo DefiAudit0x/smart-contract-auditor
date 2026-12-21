@@ -1066,5 +1066,58 @@ class TestG7LoggingOutputScan(unittest.TestCase):
              if "logging output" in f], [])
 
 
+class TestG7HttpResponseScan(unittest.TestCase):
+    """New HTTP response emission must be pinned in KNOWN_HTTP_RESPONSE."""
+
+    def test_repo_http_responses_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_HTTP_RESPONSE, scan_http_responses)
+        sites = scan_http_responses()
+        self.assertTrue(sites, "scan found no HTTP responses; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_HTTP_RESPONSE))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("api_routes.py", "jsonify"), pinned)
+        self.assertIn(("api_routes.py", "Response"), pinned)
+        self.assertIn(("w1/lbs/service.py", "wfile.write"), pinned)
+
+    def test_unpinned_http_response_detected_other_write_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_http_responses
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import flask\n"
+                "def go(handler, fh, sock):\n"
+                "    a = flask.jsonify({'findings': []})\n"
+                "    b = send_file('report.pdf')\n"
+                "    handler.wfile.write(b'findings')\n"
+                "    fh.write('not http')\n"
+                "    sock.write(b'not http either')\n"
+                "    handler.send_response(200)\n"
+                "    return 'jsonify mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t():\n    return jsonify({})\n")
+            sites = scan_http_responses(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "jsonify", None),
+             ("sneaky.py", "go", "send_file", None),
+             ("sneaky.py", "go", "wfile.write", None)})
+
+    def test_inventory_reports_no_http_response_failures(self):
+        inv = build_inventory()
+        self.assertIn("http_response_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "HTTP response" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
