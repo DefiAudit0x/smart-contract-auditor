@@ -1119,5 +1119,63 @@ class TestG7HttpResponseScan(unittest.TestCase):
              if "HTTP response" in f], [])
 
 
+class TestG7FilesystemReadScan(unittest.TestCase):
+    """New filesystem reads must be pinned in KNOWN_FILESYSTEM_READS."""
+
+    def test_repo_filesystem_reads_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_FILESYSTEM_READS, scan_filesystem_reads)
+        sites = scan_filesystem_reads()
+        self.assertTrue(sites, "scan found no filesystem reads; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_FILESYSTEM_READS))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("main.py", "open-read"), pinned)
+        self.assertIn(("api_routes.py", "zipfile.ZipFile"), pinned)
+        self.assertIn(("w1/lbs/sealing.py", "read_bytes"), pinned)
+
+    def test_unpinned_read_detected_write_and_metadata_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_filesystem_reads
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os, zipfile\n"
+                "from pathlib import Path\n"
+                "def go(p):\n"
+                "    a = open('Contract.sol').read()\n"
+                "    b = open('data.bin', 'rb').read()\n"
+                "    c = Path('x.sol').read_text()\n"
+                "    d = list(Path('.').rglob('*.sol'))\n"
+                "    e = os.listdir('.')\n"
+                "    f = zipfile.ZipFile('src.zip')\n"
+                "    g = open('out.txt', 'w')\n"
+                "    h = os.path.exists('x.sol')\n"
+                "    return 'open read_text mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t():\n    return open('fixture.sol').read()\n")
+            sites = scan_filesystem_reads(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "open-read", None),
+             ("sneaky.py", "go", "read_text", None),
+             ("sneaky.py", "go", "rglob", None),
+             ("sneaky.py", "go", "os.listdir", None),
+             ("sneaky.py", "go", "zipfile.ZipFile", None)})
+
+    def test_inventory_reports_no_filesystem_read_failures(self):
+        inv = build_inventory()
+        self.assertIn("filesystem_read_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "filesystem read" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
