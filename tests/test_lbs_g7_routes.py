@@ -1006,5 +1006,65 @@ class TestG7ConsoleOutputScan(unittest.TestCase):
              if "console output" in f], [])
 
 
+class TestG7LoggingOutputScan(unittest.TestCase):
+    """New logging output must be pinned in KNOWN_LOGGING_OUTPUT."""
+
+    def test_repo_logging_output_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_LOGGING_OUTPUT, scan_logging_output)
+        sites = scan_logging_output()
+        self.assertTrue(sites, "scan found no logging output; scan is broken")
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_LOGGING_OUTPUT))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+        pinned = {(s.path, s.mechanism) for s in sites}
+        self.assertIn(("agents/llm_client.py", "logger-emit"), pinned)
+        self.assertIn(("main.py", "logging.basicConfig"), pinned)
+        self.assertIn(("w1/lbs/service_anchor.py", "getLogger-emit"), pinned)
+
+    def test_unpinned_logging_detected_other_receivers_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_logging_output
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import logging\n"
+                "logger = logging.getLogger(__name__)\n"
+                "def go(report, console):\n"
+                "    logger.warning('findings')\n"
+                "    logging.error('provider failed')\n"
+                "    logging.getLogger('x').info('more')\n"
+                "    logging.basicConfig(filename='audit.log')\n"
+                "    h = logging.FileHandler('audit.log')\n"
+                "    logger.addHandler(h)\n"
+                "    console.log('rich, not logging')\n"
+                "    report.error('not logging')\n"
+                "    return 'logger.warning mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import logging\n"
+                "def t():\n    logging.info('test only')\n")
+            sites = scan_logging_output(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "logger-emit", None),
+             ("sneaky.py", "go", "logging-emit", None),
+             ("sneaky.py", "go", "getLogger-emit", None),
+             ("sneaky.py", "go", "logging.basicConfig", None),
+             ("sneaky.py", "go", "logging.FileHandler", None),
+             ("sneaky.py", "go", "addHandler", None)})
+
+    def test_inventory_reports_no_logging_output_failures(self):
+        inv = build_inventory()
+        self.assertIn("logging_output_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "logging output" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()

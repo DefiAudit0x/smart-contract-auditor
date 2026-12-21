@@ -1807,6 +1807,167 @@ def scan_console_output(
     return found
 
 
+# ---------------------------------------------------------------------------
+# Logging-output scan (G7 logging sink route pinning).
+#
+# Log records carry source paths, prompts, findings, and provider errors
+# to whatever sink the logging configuration installs (stderr by default,
+# a file or network handler if configured): outside the six-boundary
+# chain, with no consent check and no release record.  Every production
+# logging emission and sink-configuration site is pinned below so a NEW
+# logging route cannot appear unclassified.  Pinning is not closing:
+# legacy logging stays outside the LBS chain, the LBS anchor warnings
+# below go to an unproven sink, and live delivery / output propagation
+# remains OPEN-G7.  Emission is collapsed to one mechanism per receiver
+# shape (level does not change the route); getLogger() acquisition alone
+# is not output and is not flagged.  Only logger-shaped receivers
+# (logger/_logger/LOGGER/log/_log or *logger), logging.<level>(),
+# getLogger(...).<level>(), logging.basicConfig/dictConfig/fileConfig,
+# logging handler constructors, and .addHandler() are flagged; other
+# receivers (console.log, report.error, ...) are not false positives.
+# ---------------------------------------------------------------------------
+
+_LEGACY_LOGGING = "legacy non-LBS logging output; outside six-boundary chain (OPEN-G7)"
+_LBS_LOGGING = "LBS-internal logging output (OPEN-G7: sink not proven)"
+
+_LOG_LEVELS = {"debug", "info", "warning", "warn", "error", "critical",
+               "exception", "log"}
+_LOG_HANDLERS = {"FileHandler", "StreamHandler", "RotatingFileHandler",
+                 "TimedRotatingFileHandler", "WatchedFileHandler",
+                 "SysLogHandler", "SMTPHandler", "HTTPHandler",
+                 "SocketHandler", "DatagramHandler", "MemoryHandler",
+                 "QueueHandler", "NTEventLogHandler"}
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_LOGGING_OUTPUT = {
+    ('_shared.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('agentic_auditor.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('agents/ast_detector.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('agents/cache.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('agents/llm_client.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('agents/pattern_learner.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('agents/pipeline.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('agents/pre_scan.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('agents/validation.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('analyzers/plugin_system.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('analyzers/solidity_analyzer.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('analyzers/solidity_ast.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('analyzers/vyper_ast.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('api_mode.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('api_mode.py', 'logging.basicConfig'): _LEGACY_LOGGING,
+    ('api_routes.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('audit_service.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('auth.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('auto_fix.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('auto_poc.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('batch_audit.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('bytecode_analyzer.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('chain_loader.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('chain_monitor.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('config.py', 'getLogger-emit'): _LEGACY_LOGGING,
+    ('config.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('custom_rules.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('diff_auditor.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('external_analyzers.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('gas_analysis.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('gas_profiler.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('gate_validator.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('github_loader.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('github_loader.py', 'logging.basicConfig'): _LEGACY_LOGGING,
+    ('hierarchical_audit.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('hierarchical_base.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('invariant_generator.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('main.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('main.py', 'logging.basicConfig'): _LEGACY_LOGGING,
+    ('mcp_integration.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('move_audit.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('move_audit.py', 'logging.basicConfig'): _LEGACY_LOGGING,
+    ('multiaudit.py', 'logging.basicConfig'): _LEGACY_LOGGING,
+    ('proof_generator.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('run_bot.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('sbom.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('telegram_bot.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('vector_kb.py', 'logger-emit'): _LEGACY_LOGGING,
+    ('w1/lbs/instance.py', 'getLogger-emit'): _LBS_LOGGING,
+    ('w1/lbs/service_anchor.py', 'getLogger-emit'): _LBS_LOGGING,
+    ('webhook_notifier.py', 'logger-emit'): _LEGACY_LOGGING,
+}
+
+
+@dataclass
+class LoggingOutputSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified logging output
+
+
+def scan_logging_output(
+        root: Path | None = None) -> List[LoggingOutputSite]:
+    """Flag production logging emission / sink-configuration sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[LoggingOutputSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(LoggingOutputSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_LOGGING_OUTPUT.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            mechanism = None
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id in _LOG_HANDLERS:
+                    mechanism = "logging." + func.id
+                elif isinstance(func, ast.Attribute):
+                    recv = func.value
+                    recv_name = recv.id if isinstance(recv, ast.Name) else \
+                        recv.attr if isinstance(recv, ast.Attribute) else None
+                    if func.attr in _LOG_LEVELS:
+                        if recv_name == "logging":
+                            mechanism = "logging-emit"
+                        elif recv_name and (recv_name in {
+                                "logger", "_logger", "LOGGER", "log",
+                                "_log"} or recv_name.endswith("logger")):
+                            mechanism = "logger-emit"
+                        elif isinstance(recv, ast.Call) and \
+                                isinstance(recv.func, ast.Attribute) and \
+                                recv.func.attr == "getLogger":
+                            mechanism = "getLogger-emit"
+                    elif func.attr in {"basicConfig", "dictConfig",
+                                       "fileConfig"} and \
+                            recv_name in {"logging", "config"}:
+                        mechanism = "logging." + func.attr
+                    elif func.attr in _LOG_HANDLERS and \
+                            recv_name in {"logging", "handlers"}:
+                        mechanism = "logging." + func.attr
+                    elif func.attr == "addHandler":
+                        mechanism = "addHandler"
+            if mechanism:
+                record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -1824,6 +1985,7 @@ def build_inventory() -> Dict[str, object]:
     database_access_sites = scan_database_access()
     background_dispatch_sites = scan_background_dispatch()
     console_output_sites = scan_console_output()
+    logging_output_sites = scan_logging_output()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -1923,6 +2085,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified console output {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_CONSOLE_OUTPUT pin")
 
+    for s in logging_output_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified logging output {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_LOGGING_OUTPUT pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -1945,6 +2113,7 @@ def build_inventory() -> Dict[str, object]:
         "database_access_sites": database_access_sites,
         "background_dispatch_sites": background_dispatch_sites,
         "console_output_sites": console_output_sites,
+        "logging_output_sites": logging_output_sites,
     }
 
 
