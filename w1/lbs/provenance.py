@@ -6,8 +6,10 @@ validate prior evidence and independently derive both identities from captured
 bytes; host/request values cannot replace bytes selected by the signed observation.
 No observer/deployment successor schema, dispatch allocator or service is added.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 import sqlite3
+import threading
 from . import canonical as c
 from . import admission as a
 from . import rolekeys as rk
@@ -186,6 +188,55 @@ class AuthorizationClosure:
     attempt_id: c.IDRef | None
 
 
+class MonotonicClockGuard:
+    """In-process high-water mark against clock rollback (G4 slice).
+
+    One scalar mark per guard instance (producer and gate keep separate
+    marks; unrelated clock domains must not share one). Equal timestamps
+    pass: ``now >= high_water``. This detects a backward clock only. It
+    does not prove the clock is trusted, does not stop replay inside the
+    freshness window, does not coordinate other processes/instances, and
+    does not survive restart (a new guard starts empty). A far-future
+    sample can poison the mark; no timestamp range policy is invented
+    here. Capture method and trusted clock remain OPEN-G4; Q6 FAIL.
+    """
+    def __init__(self):
+        self._lock=threading.Lock()
+        self._high_water=None
+
+    @property
+    def high_water(self):
+        with self._lock:
+            return self._high_water
+
+    def _check(self,now):
+        c.uint(now)
+        if self._high_water is not None and now<self._high_water:
+            raise ValueError('clock rollback below high-water mark')
+
+    def sample(self,now):
+        """Gate semantics: a valid nondecreasing sample advances the mark
+        immediately, even if the observation then fails freshness. The
+        mark tracks clock progress, not gate success. Invalid values and
+        rollback do not advance it."""
+        with self._lock:
+            self._check(now)
+            self._high_water=now
+            return now
+
+    @contextmanager
+    def transaction(self,now):
+        """Producer semantics: reject rollback, hold the lock across the
+        signing/store write, and advance the mark only after the body
+        succeeds, so validation/signing/write failures leave it unchanged.
+        Callbacks inside the body must not reenter the same producer."""
+        c.uint(now)
+        with self._lock:
+            self._check(now)
+            yield now
+            self._high_water=now
+
+
 class ProvenanceProducer:
     """method_ref and method are REQUIRED OPEN-G4 inputs, no policy default.
 
@@ -202,26 +253,29 @@ class ProvenanceProducer:
         if freshness_limit==0: raise ValueError('positive freshness policy required')
         self.limit=freshness_limit
         self.method_ref,self.method=method_ref,method
+        self.clock_guard=MonotonicClockGuard()
 
     def identity(self,payload,*,now):
         if type(payload) not in (PreparationIdentity,EndpointIdentity): raise ValueError('prior identity type required')
-        rk.require(self.method.prior(payload,self.store,now),'prior actual identity evidence')
-        record=issue(payload,self.context,self.signatures)
-        self.store.put(record,now=now)
-        return record
+        with self.clock_guard.transaction(now):
+            rk.require(self.method.prior(payload,self.store,now),'prior actual identity evidence')
+            record=issue(payload,self.context,self.signatures)
+            self.store.put(record,now=now)
+            return record
 
     def observe(self,payload,*,event,now,fence):
         if type(payload) is not BindingObservation or payload.capture_method_ref!=self.method_ref:
             raise ValueError('configured capture method required')
         if not payload.observed_at<=now<payload.expires_at or now-payload.observed_at>self.limit: raise ValueError('capture freshness policy')
-        prep=self.store.get(payload.preparation_identity_ref,now=now)[1]
-        endpoint=self.store.get(payload.endpoint_identity_ref,now=now)[1]
-        rk.require(self.method.authorized(payload.observer_ref,self.method_ref,now),'observer/capture scope')
-        blobs=tuple((ref,self.store.blob(ref)) for ref in payload.capture_evidence_refs)
-        rk.require(self.method.derive(blobs,prep,endpoint,self.store,now,payload.checked_head,fence),'capture derivation')
-        record=issue(payload,self.context,self.signatures,event=event)
-        self.store.put(record,now=now)
-        return record
+        with self.clock_guard.transaction(now):
+            prep=self.store.get(payload.preparation_identity_ref,now=now)[1]
+            endpoint=self.store.get(payload.endpoint_identity_ref,now=now)[1]
+            rk.require(self.method.authorized(payload.observer_ref,self.method_ref,now),'observer/capture scope')
+            blobs=tuple((ref,self.store.blob(ref)) for ref in payload.capture_evidence_refs)
+            rk.require(self.method.derive(blobs,prep,endpoint,self.store,now,payload.checked_head,fence),'capture derivation')
+            record=issue(payload,self.context,self.signatures,event=event)
+            self.store.put(record,now=now)
+            return record
 
 
 class ProvenanceGate:
@@ -242,12 +296,14 @@ class ProvenanceGate:
         self.store,self.controls,self.limit=store,controls,freshness_limit
         self.clock=clock
         self.method_ref,self.method=method_ref,method
+        self.clock_guard=MonotonicClockGuard()
 
     def bind(self,observation_ref,*,authorization):
-        now=self.clock()
-        c.uint(now)
         if type(observation_ref) is not c.SealRef: raise ValueError('typed observation seal required')
         c.expect(observation_ref,'BindingObservation')
+        # Sample once; a valid nondecreasing sample advances the mark even
+        # if this observation is then denied (freshness/drift/controls).
+        now=self.clock_guard.sample(self.clock())
         closure=self.controls.closure(authorization,now)
         if type(closure) is not AuthorizationClosure: raise ValueError('authenticated authorization closure required')
         c.expect(closure.head,'LedgerEvent'); c.uint(closure.fence)
