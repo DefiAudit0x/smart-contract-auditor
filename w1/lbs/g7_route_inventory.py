@@ -2068,6 +2068,167 @@ def scan_http_responses(
     return found
 
 
+# ---------------------------------------------------------------------------
+# Filesystem-read scan (G7 source-ingress pinning).
+#
+# Reading source, configuration, or prior findings from disk is an ingress
+# route outside the six-boundary chain: a file read can feed unsealed
+# source or stale results into a run without an upload boundary, consent
+# check, or seal binding.  Every production filesystem-read site is
+# pinned below with a classification, so a NEW read route cannot appear
+# unclassified.  Pinning is not closing: legacy reads stay outside the
+# LBS chain, LBS-internal reads are not proven sealed-source handling,
+# and live delivery/output propagation remains OPEN-G7.  A constant
+# write-mode open is out of scope (filesystem-write scan); a computed
+# open mode is likewise flagged there, not here.  Metadata-only probes
+# (exists/isfile/stat) are not content ingress and are not flagged.
+# Dynamic dispatch is covered by the scans above.
+# ---------------------------------------------------------------------------
+
+FSREAD_ATTR_CALLS = frozenset({
+    "read_text", "read_bytes", "glob", "rglob",
+})
+OS_FSREAD_ATTRS = frozenset({"listdir", "scandir", "walk"})
+
+_LEGACY_FSREAD = "legacy non-LBS filesystem read; outside six-boundary chain (OPEN-G7)"
+_W1_FSREAD = "w1 non-LBS filesystem read; outside six-boundary chain (OPEN-G7)"
+_LBS_FSREAD = "LBS-internal filesystem read (OPEN-G7: not proven sealed-source handling)"
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_FILESYSTEM_READS = {
+    ('_shared.py', 'os.listdir'): _LEGACY_FSREAD,
+    ('_shared.py', 'zipfile.ZipFile'): _LEGACY_FSREAD,
+    ('agentic_auditor.py', 'open-read'): _LEGACY_FSREAD,
+    ('agentic_auditor.py', 'os.walk'): _LEGACY_FSREAD,
+    ('agents/pattern_learner.py', 'open-read'): _LEGACY_FSREAD,
+    ('analyzers/base.py', 'open-read'): _LEGACY_FSREAD,
+    ('analyzers/base.py', 'os.walk'): _LEGACY_FSREAD,
+    ('analyzers/malware_scanner.py', 'open-read'): _LEGACY_FSREAD,
+    ('analyzers/plugin_system.py', 'os.listdir'): _LEGACY_FSREAD,
+    ('analyzers/solidity_ast.py', 'open-read'): _LEGACY_FSREAD,
+    ('api_mode.py', 'os.listdir'): _LEGACY_FSREAD,
+    ('api_routes.py', 'open-read'): _LEGACY_FSREAD,
+    ('api_routes.py', 'zipfile.ZipFile'): _LEGACY_FSREAD,
+    ('audit_service.py', 'open-read'): _LEGACY_FSREAD,
+    ('batch_audit.py', 'open-read'): _LEGACY_FSREAD,
+    ('batch_audit.py', 'os.walk'): _LEGACY_FSREAD,
+    ('chain_monitor.py', 'open-read'): _LEGACY_FSREAD,
+    ('config.py', 'open-read'): _LEGACY_FSREAD,
+    ('config.py', 'read_text'): _LEGACY_FSREAD,
+    ('custom_rules.py', 'open-read'): _LEGACY_FSREAD,
+    ('env_check.py', 'open-read'): _LEGACY_FSREAD,
+    ('hierarchical_base.py', 'open-read'): _LEGACY_FSREAD,
+    ('main.py', 'open-read'): _LEGACY_FSREAD,
+    ('main.py', 'os.walk'): _LEGACY_FSREAD,
+    ('mini_review.py', 'read_text'): _LEGACY_FSREAD,
+    ('move_audit.py', 'open-read'): _LEGACY_FSREAD,
+    ('platform_report.py', 'open-read'): _LEGACY_FSREAD,
+    ('proof_generator.py', 'read_text'): _LEGACY_FSREAD,
+    ('sbom.py', 'open-read'): _LEGACY_FSREAD,
+    ('security_headers.py', 'open-read'): _LEGACY_FSREAD,
+    ('security_headers.py', 'os.listdir'): _LEGACY_FSREAD,
+    ('telegram_bot.py', 'open-read'): _LEGACY_FSREAD,
+    ('telegram_bot.py', 'zipfile.ZipFile'): _LEGACY_FSREAD,
+    ('verify_findings.py', 'open-read'): _LEGACY_FSREAD,
+    ('w1/adapters/batch_service.py', 'os.walk'): _W1_FSREAD,
+    ('w1/adapters/batch_service.py', 'read_bytes'): _W1_FSREAD,
+    ('w1/adapters/batch_service.py', 'zipfile.ZipFile'): _W1_FSREAD,
+    ('w1/autopoc.py', 'read_bytes'): _W1_FSREAD,
+    ('w1/autopoc.py', 'rglob'): _W1_FSREAD,
+    ('w1/cli.py', 'read_bytes'): _W1_FSREAD,
+    ('w1/lbs/g7_route_inventory.py', 'read_text'): _LBS_FSREAD,
+    ('w1/lbs/g7_route_inventory.py', 'rglob'): _LBS_FSREAD,
+    ('w1/lbs/probes.py', 'read_bytes'): _LBS_FSREAD,
+    ('w1/lbs/probes.py', 'read_text'): _LBS_FSREAD,
+    ('w1/lbs/sealing.py', 'read_bytes'): _LBS_FSREAD,
+    ('w1/lbs/sealing_worker.py', 'os.listdir'): _LBS_FSREAD,
+    ('w1/lbs/service.py', 'read_bytes'): _LBS_FSREAD,
+    ('w1/lbs/store.py', 'read_bytes'): _LBS_FSREAD,
+    ('w1/store.py', 'glob'): _W1_FSREAD,
+    ('w1_ui.py', 'zipfile.ZipFile'): _LEGACY_FSREAD,
+}
+
+
+@dataclass
+class FilesystemReadSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified filesystem read
+
+
+def _open_read_mechanism(node: ast.Call) -> str | None:
+    mode_node = node.args[1] if len(node.args) >= 2 else next(
+        (k.value for k in node.keywords if k.arg == "mode"), None)
+    if mode_node is None:
+        return "open-read"
+    if isinstance(mode_node, ast.Constant) \
+            and isinstance(mode_node.value, str):
+        if "r" in mode_node.value and not any(
+                c in mode_node.value for c in "wax+"):
+            return "open-read"
+    return None
+
+
+def scan_filesystem_reads(
+        root: Path | None = None) -> List[FilesystemReadSite]:
+    """Flag production filesystem-read / source-ingress sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[FilesystemReadSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(FilesystemReadSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_FILESYSTEM_READS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                func = node.func
+                mechanism = None
+                if isinstance(func, ast.Name):
+                    if func.id == "open":
+                        mechanism = _open_read_mechanism(node)
+                    elif func.id in {"ZipFile", "TarFile"}:
+                        mechanism = func.id
+                elif isinstance(func, ast.Attribute):
+                    recv = func.value.id \
+                        if isinstance(func.value, ast.Name) else None
+                    if recv == "io" and func.attr == "open":
+                        mechanism = _open_read_mechanism(node)
+                    elif func.attr in FSREAD_ATTR_CALLS:
+                        mechanism = func.attr
+                    elif recv == "os" and func.attr in OS_FSREAD_ATTRS:
+                        mechanism = "os." + func.attr
+                    elif recv == "glob" and func.attr in {"glob", "iglob"}:
+                        mechanism = "glob." + func.attr
+                    elif recv in {"zipfile", "tarfile"} and func.attr in \
+                            {"ZipFile", "TarFile", "open"}:
+                        mechanism = recv + "." + func.attr
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -2087,6 +2248,7 @@ def build_inventory() -> Dict[str, object]:
     console_output_sites = scan_console_output()
     logging_output_sites = scan_logging_output()
     http_response_sites = scan_http_responses()
+    filesystem_read_sites = scan_filesystem_reads()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -2198,6 +2360,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified HTTP response {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_HTTP_RESPONSE pin")
 
+    for s in filesystem_read_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified filesystem read {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_FILESYSTEM_READS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -2222,6 +2390,7 @@ def build_inventory() -> Dict[str, object]:
         "console_output_sites": console_output_sites,
         "logging_output_sites": logging_output_sites,
         "http_response_sites": http_response_sites,
+        "filesystem_read_sites": filesystem_read_sites,
     }
 
 
