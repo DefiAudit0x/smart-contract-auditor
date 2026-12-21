@@ -131,7 +131,7 @@ class G2ExpiryTests(G2Fixture, unittest.TestCase):
         granted = self.grant()  # occurred_at=20, expires_at=60
         # Half-open [occurred_at, expires_at): future and at/after expiry deny,
         # although the recorded decision is still 'grant' (never withdrawn).
-        with self.assertRaisesRegex(ValueError, 'expired'):
+        with self.assertRaisesRegex(ValueError, 'clock rollback'):
             self.current(now=19)
         self.assertEqual(self.current(now=20), granted.ref)
         self.assertEqual(self.current(now=59), granted.ref)
@@ -140,9 +140,12 @@ class G2ExpiryTests(G2Fixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expired'):
             self.current(now=61)
         self.assertEqual(self.decision_history(), ['grant'])
+        # The G2 time fence refuses rolling back inside the interval after
+        # expiry was observed: the grant cannot revive in this process.
+        with self.assertRaisesRegex(ValueError, 'clock rollback'):
+            self.current(now=20)
         # Run-end expiry is derived even inside the wall-clock interval:
         # a previously given, unwithdrawn grant stops allowing at Run end.
-        self.assertEqual(self.current(now=20), granted.ref)
         self.consents.end(actor='TEST-owner', now=20)
         with self.assertRaisesRegex(ValueError, 'stopped/ended'):
             self.current(now=20)
