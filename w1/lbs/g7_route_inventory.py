@@ -2364,6 +2364,147 @@ def scan_deserialization(
     return found
 
 
+# ---------------------------------------------------------------------------
+# G7 import-path scan: production code that mutates the interpreter
+# import search path (sys.path) or extends it via site.addsitedir.
+# Such mutation decides which code a later import loads, entirely
+# outside the six-boundary chain: a path entry planted before an LBS
+# import could shadow a sealed module.  Every site must be pinned in
+# KNOWN_IMPORT_PATH below or the inventory fails it as unclassified.
+# Pinning is not closing: pinned legacy entrypoints still rewrite
+# sys.path at startup and module provenance remains OPEN-G7.
+# Read-only sys.path use (membership tests, iteration, indexing) is
+# out of scope, as are PYTHONPATH (covered by the env scan) and
+# dynamic loading itself (covered by the dynamic-load scan).
+# ---------------------------------------------------------------------------
+
+_IMPORT_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop",
+                         "clear", "sort", "reverse"}
+
+_LEGACY_IMPORT_PATH = ("legacy non-LBS import-path mutation; outside "
+                       "six-boundary chain (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's
+# tree: legacy entrypoints prepend their own directory so sibling
+# modules import; no w1/LBS-internal site mutates the import path.
+KNOWN_IMPORT_PATH = {
+    ("api_mode.py", "sys.path.insert"): _LEGACY_IMPORT_PATH,
+    ("api_routes.py", "sys.path.insert"): _LEGACY_IMPORT_PATH,
+    ("batch_audit.py", "sys.path.insert"): _LEGACY_IMPORT_PATH,
+    ("dashboard.py", "sys.path.insert"): _LEGACY_IMPORT_PATH,
+    ("move_audit.py", "sys.path.insert"): _LEGACY_IMPORT_PATH,
+    ("run_bot.py", "sys.path.insert"): _LEGACY_IMPORT_PATH,
+    ("telegram_bot.py", "sys.path.insert"): _LEGACY_IMPORT_PATH,
+    ("verify_findings.py", "sys.path.insert"): _LEGACY_IMPORT_PATH,
+}
+
+
+@dataclass
+class ImportPathSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified import-path mutation
+
+
+def scan_import_path(root: Path | None = None) -> List[ImportPathSite]:
+    """Flag production import-path mutation sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[ImportPathSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Alias resolution: local names bound to the sys module, to
+        # sys.path itself, to the site module, and bare addsitedir.
+        sys_names = {"sys"}
+        path_names = set()
+        site_names = {"site"}
+        addsitedir_names = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "sys":
+                        sys_names.add(a.asname or "sys")
+                    elif a.name == "site":
+                        site_names.add(a.asname or "site")
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "sys":
+                    for a in node.names:
+                        if a.name == "path":
+                            path_names.add(a.asname or "path")
+                elif node.module == "site":
+                    for a in node.names:
+                        if a.name == "addsitedir":
+                            addsitedir_names.add(a.asname or "addsitedir")
+
+        def is_sys_path(node):
+            if isinstance(node, ast.Name):
+                return node.id in path_names
+            return (isinstance(node, ast.Attribute) and node.attr == "path"
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in sys_names)
+
+        # Simple aliasing: p = sys.path binds p to the same list.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and is_sys_path(node.value):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        path_names.add(t.id)
+
+        def record(qual, mechanism, line):
+            found.append(ImportPathSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_IMPORT_PATH.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Attribute) \
+                        and func.attr in _IMPORT_PATH_MUTATORS \
+                        and is_sys_path(func.value):
+                    record(qual, "sys.path." + func.attr, node.lineno)
+                elif isinstance(func, ast.Attribute) \
+                        and func.attr == "addsitedir" \
+                        and isinstance(func.value, ast.Name) \
+                        and func.value.id in site_names:
+                    record(qual, "site.addsitedir", node.lineno)
+                elif isinstance(func, ast.Name) \
+                        and func.id in addsitedir_names:
+                    record(qual, "site.addsitedir", node.lineno)
+            elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) \
+                    else [node.target]
+                for t in targets:
+                    if is_sys_path(t):
+                        record(qual, "sys.path-assign", node.lineno)
+                    elif isinstance(t, ast.Subscript) \
+                            and is_sys_path(t.value):
+                        record(qual, "sys.path-item-assign", node.lineno)
+            elif isinstance(node, ast.Delete):
+                for t in node.targets:
+                    if isinstance(t, ast.Subscript) \
+                            and is_sys_path(t.value):
+                        record(qual, "sys.path-item-delete", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -2385,6 +2526,7 @@ def build_inventory() -> Dict[str, object]:
     http_response_sites = scan_http_responses()
     filesystem_read_sites = scan_filesystem_reads()
     deserialization_sites = scan_deserialization()
+    import_path_sites = scan_import_path()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -2508,6 +2650,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified deserialization {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_DESERIALIZATION pin")
 
+    for s in import_path_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified import-path mutation {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_IMPORT_PATH pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -2534,6 +2682,7 @@ def build_inventory() -> Dict[str, object]:
         "http_response_sites": http_response_sites,
         "filesystem_read_sites": filesystem_read_sites,
         "deserialization_sites": deserialization_sites,
+        "import_path_sites": import_path_sites,
     }
 
 
