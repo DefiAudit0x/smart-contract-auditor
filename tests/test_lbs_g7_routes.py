@@ -1401,5 +1401,66 @@ class TestG7NativeLoadScan(unittest.TestCase):
              if "native load" in f], [])
 
 
+class TestG7ProcessExitScan(unittest.TestCase):
+    """New process-exit/signal site must be pinned in KNOWN_PROCESS_EXITS."""
+
+    def test_repo_process_exits_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_PROCESS_EXITS, scan_process_exits)
+        sites = scan_process_exits()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_PROCESS_EXITS))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_process_exit_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_process_exits
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import sys as s\n"
+                "import signal\n"
+                "from os import _exit as terminate\n"
+                "from signal import signal as sig\n"
+                "def exit(code):\n"
+                "    return code\n"
+                "def go(obj):\n"
+                "    s.exit(1)\n"
+                "    terminate(2)\n"
+                "    sig(signal.SIGTERM, obj)\n"
+                "    raise SystemExit(3)\n"
+                "    exit(0)\n"
+                "    obj.exit()\n"
+                "    obj.kill(1, 9)\n"
+                "    obj.register(obj)\n"
+                "    try:\n"
+                "        pass\n"
+                "    except SystemExit:\n"
+                "        pass\n"
+                "    return 'sys.exit mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import sys\n"
+                "def t():\n    sys.exit(1)\n")
+            sites = scan_process_exits(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "sys.exit", None),
+             ("sneaky.py", "go", "os._exit", None),
+             ("sneaky.py", "go", "signal.signal", None),
+             ("sneaky.py", "go", "raise SystemExit", None)})
+
+    def test_inventory_reports_no_process_exit_failures(self):
+        inv = build_inventory()
+        self.assertIn("process_exit_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "process exit" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
