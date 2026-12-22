@@ -1604,21 +1604,23 @@ class TestG7ArchiveExtractionScan(unittest.TestCase):
             (root / "sneaky.py").write_text(
                 "import shutil as sh\n"
                 "import zipfile\n"
-                "from shutil import unpack_archive as unpack_it\n"
                 "import security_utils as su\n"
-                "def go(zf, obj):\n"
-                "    zf.extract('a', 'out')\n"
-                "    obj.extractall('out')\n"
-                "    sh.unpack_archive('a.zip', 'out')\n"
-                "    unpack_it('b.zip', 'out')\n"
-                "    su.extract_zip_safely(zf, 'out')\n"
-                "    z = zipfile.ZipFile('a.zip')\n"
-                "    data = z.read('a')\n"
-                "    infos = z.infolist()\n"
+                "from shutil import unpack_archive as ua\n"
+                "from security_utils import extract_zip_safely as ezs\n"
+                "def go(zf, dest):\n"
+                "    zf.extract('a', dest)\n"
+                "    zf.extractall(dest)\n"
+                "    sh.unpack_archive('a.zip', dest)\n"
+                "    ua('b.tar', dest)\n"
+                "    ezs(zf, dest)\n"
+                "    su.extract_zip_safely(zf, dest)\n"
+                "    opened = zipfile.ZipFile('a.zip')\n"
+                "    data = zf.read('a')\n"
+                "    infos = zf.infolist()\n"
                 "    return 'zf.extractall mentioned only'\n")
             (root / "tests").mkdir()
             (root / "tests" / "test_x.py").write_text(
-                "def t(zf):\n    zf.extractall('out')\n")
+                "def t(zf):\n    zf.extractall('x')\n")
             sites = scan_archive_extraction(root)
         self.assertEqual(
             {(s.path, s.qualname, s.mechanism, s.classification)
@@ -1635,6 +1637,61 @@ class TestG7ArchiveExtractionScan(unittest.TestCase):
             [f for f in inv["boundary_order_failures"]
              if "archive extraction" in f], [])
 
+
+
+class TestG7TempfileCreationScan(unittest.TestCase):
+    """New temp creation site must be pinned in KNOWN_TEMPFILE_CREATION."""
+
+    def test_repo_tempfile_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_TEMPFILE_CREATION, scan_tempfile_creation)
+        sites = scan_tempfile_creation()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_TEMPFILE_CREATION))
+        self.assertEqual(len(sites), 17)
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_tempfile_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_tempfile_creation
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os\n"
+                "import tempfile as tf\n"
+                "from tempfile import mkstemp as mk\n"
+                "from os import tmpfile\n"
+                "def go(other):\n"
+                "    a = tf.mkdtemp()\n"
+                "    b = mk()\n"
+                "    c = tf.NamedTemporaryFile(delete=False)\n"
+                "    d = os.tmpfile()\n"
+                "    e = tmpfile()\n"
+                "    where = tf.gettempdir()\n"
+                "    other.mkdtemp()\n"
+                "    return 'tempfile.mkstemp mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import tempfile\n"
+                "def t():\n    tempfile.mkdtemp()\n")
+            sites = scan_tempfile_creation(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "tempfile.mkdtemp", None),
+             ("sneaky.py", "go", "tempfile.mkstemp", None),
+             ("sneaky.py", "go", "tempfile.NamedTemporaryFile", None),
+             ("sneaky.py", "go", "os.tmpfile", None)})
+
+    def test_inventory_reports_no_tempfile_failures(self):
+        inv = build_inventory()
+        self.assertIn("tempfile_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "tempfile creation" in f], [])
 
 if __name__ == "__main__":
     unittest.main()
