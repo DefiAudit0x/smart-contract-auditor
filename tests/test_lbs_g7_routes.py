@@ -1462,5 +1462,66 @@ class TestG7ProcessExitScan(unittest.TestCase):
              if "process exit" in f], [])
 
 
+class TestG7EntropyGenerationScan(unittest.TestCase):
+    """New entropy-generation site must be pinned in KNOWN_ENTROPY_GENERATION."""
+
+    def test_repo_entropy_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_ENTROPY_GENERATION, scan_entropy_generation)
+        sites = scan_entropy_generation()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_ENTROPY_GENERATION))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_entropy_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_entropy_generation
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import secrets as s\n"
+                "import random\n"
+                "import numpy as np\n"
+                "from os import urandom as u\n"
+                "from uuid import uuid4 as make_id\n"
+                "from numpy.random import default_rng\n"
+                "def go(obj):\n"
+                "    a = s.token_hex(16)\n"
+                "    b = u(32)\n"
+                "    c = make_id()\n"
+                "    d = random.choice([1, 2])\n"
+                "    e = random.Random(7)\n"
+                "    f = np.random.default_rng()\n"
+                "    g = default_rng()\n"
+                "    random.seed(7)\n"
+                "    h = obj.choice([1, 2])\n"
+                "    i = obj.random()\n"
+                "    return 'secrets.token_hex mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import secrets\n"
+                "def t():\n    return secrets.token_bytes(32)\n")
+            sites = scan_entropy_generation(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "secrets.token_hex", None),
+             ("sneaky.py", "go", "os.urandom", None),
+             ("sneaky.py", "go", "uuid.uuid4", None),
+             ("sneaky.py", "go", "random.choice", None),
+             ("sneaky.py", "go", "random.Random", None),
+             ("sneaky.py", "go", "numpy.random.default_rng", None)})
+
+    def test_inventory_reports_no_entropy_failures(self):
+        inv = build_inventory()
+        self.assertIn("entropy_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "entropy generation" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
