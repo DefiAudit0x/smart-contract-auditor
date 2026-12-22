@@ -1693,5 +1693,79 @@ class TestG7TempfileCreationScan(unittest.TestCase):
             [f for f in inv["boundary_order_failures"]
              if "tempfile creation" in f], [])
 
+class TestG7IpcChannelScan(unittest.TestCase):
+    """New IPC creation site must be pinned in KNOWN_IPC_CHANNELS."""
+
+    def test_repo_ipc_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_IPC_CHANNELS, scan_ipc_channels)
+        sites = scan_ipc_channels()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_IPC_CHANNELS))
+        self.assertEqual(len(sites), 1)
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_ipc_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_ipc_channels
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os\n"
+                "import queue\n"
+                "import socket as sock\n"
+                "import multiprocessing as mp\n"
+                "import mmap as mm\n"
+                "from multiprocessing import Pipe as MkPipe, shared_memory\n"
+                "from multiprocessing.connection import Listener\n"
+                "from os import pipe2\n"
+                "def go(other):\n"
+                "    a = os.pipe()\n"
+                "    b = pipe2(0)\n"
+                "    c = sock.socketpair()\n"
+                "    d = mp.Queue()\n"
+                "    e = MkPipe()\n"
+                "    ctx = mp.get_context('fork')\n"
+                "    f = ctx.Pipe()\n"
+                "    g = mp.get_context().Queue()\n"
+                "    h = shared_memory.SharedMemory(create=True, size=8)\n"
+                "    i = Listener(('localhost', 0))\n"
+                "    j = mm.mmap(-1, 8)\n"
+                "    ctx = other\n"
+                "    k = ctx.Pipe()\n"
+                "    thread_q = queue.Queue()\n"
+                "    other.Pipe()\n"
+                "    other.Queue()\n"
+                "    return 'os.pipe mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import os\n"
+                "def t():\n    os.pipe()\n")
+            sites = scan_ipc_channels(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "os.pipe", None),
+             ("sneaky.py", "go", "os.pipe2", None),
+             ("sneaky.py", "go", "socket.socketpair", None),
+             ("sneaky.py", "go", "multiprocessing.Queue", None),
+             ("sneaky.py", "go", "multiprocessing.Pipe", None),
+             ("sneaky.py", "go",
+              "multiprocessing.shared_memory.SharedMemory", None),
+             ("sneaky.py", "go",
+              "multiprocessing.connection.Listener", None),
+             ("sneaky.py", "go", "mmap.mmap", None)})
+
+    def test_inventory_reports_no_ipc_failures(self):
+        inv = build_inventory()
+        self.assertIn("ipc_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "IPC channel" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
