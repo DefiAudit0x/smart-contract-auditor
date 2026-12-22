@@ -3238,6 +3238,108 @@ def scan_permission_mutation(root: Path | None = None) -> List[PermissionSite]:
     return found
 
 
+# Archive extraction can write attacker-controlled member paths
+# outside the six-boundary chain (traversal, symlink members,
+# expansion bombs).  Pin every production extraction site, including
+# calls to the project safe-extraction helper; pinning is not
+# authorization and does not prove the helper's validation is
+# sufficient or that runtime boundary enforcement exists.
+_LEGACY_ARCHIVE = ("legacy non-LBS archive extraction via validated "
+                   "helper; outside six-boundary chain (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's
+# tree: one safe-helper call site in scan scope, zero direct
+# extract/extractall and zero shutil.unpack_archive sites.  The
+# shared SKIP_PATTERNS scope excludes web_ui.py, whose identical
+# helper call is therefore not pinned here (OPEN-G7).
+KNOWN_ARCHIVE_EXTRACTION = {
+    ("_shared.py", "extract_zip_safely"): _LEGACY_ARCHIVE,
+}
+
+
+@dataclass
+class ArchiveSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified archive extraction
+
+
+def scan_archive_extraction(root: Path | None = None) -> List[ArchiveSite]:
+    """Flag production archive-extraction sites.
+
+    Direct ``.extract()``/``.extractall()`` is flagged on any
+    receiver: without type inference an unknown receiver cannot be
+    proven non-archive.  Archive opening/reading/validation calls
+    (constructors, ``.read()``, ``.infolist()``, validate helpers)
+    are not extraction and are ignored.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[ArchiveSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Alias resolution for shutil.unpack_archive.
+        shutil_names = {"shutil"}
+        bare = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "shutil":
+                        shutil_names.add(a.asname or a.name)
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "shutil":
+                    for a in node.names:
+                        if a.name == "unpack_archive":
+                            bare[a.asname or a.name] = "shutil.unpack_archive"
+
+        def mechanism_for(func):
+            if isinstance(func, ast.Name):
+                if func.id == "extract_zip_safely":
+                    return "extract_zip_safely"
+                return bare.get(func.id)
+            if not isinstance(func, ast.Attribute):
+                return None
+            if func.attr in ("extract", "extractall"):
+                return f"archive.{func.attr}"
+            if func.attr == "extract_zip_safely":
+                return "extract_zip_safely"
+            if func.attr == "unpack_archive" \
+                    and isinstance(func.value, ast.Name) \
+                    and func.value.id in shutil_names:
+                return "shutil.unpack_archive"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(ArchiveSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_ARCHIVE_EXTRACTION.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mechanism = mechanism_for(node.func)
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -3265,6 +3367,7 @@ def build_inventory() -> Dict[str, object]:
     process_exit_sites = scan_process_exits()
     entropy_sites = scan_entropy_generation()
     permission_sites = scan_permission_mutation()
+    archive_sites = scan_archive_extraction()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -3424,6 +3527,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified permission mutation {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_PERMISSION_MUTATION pin")
 
+    for s in archive_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified archive extraction {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_ARCHIVE_EXTRACTION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -3456,6 +3565,7 @@ def build_inventory() -> Dict[str, object]:
         "process_exit_sites": process_exit_sites,
         "entropy_sites": entropy_sites,
         "permission_sites": permission_sites,
+        "archive_sites": archive_sites,
     }
 
 
