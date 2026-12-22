@@ -370,13 +370,13 @@ class ConsentTests(GateFixture,unittest.TestCase):
             ({'disclosure':self.release},'Disclosure'),({'dimensions':('source-submission-scope',)},'scope AND profile')):
             with self.subTest(changes=changes):
                 with self.assertRaisesRegex(ValueError,reason): self.grant(**changes)
-        for now in (19,60):
-            with self.subTest(now=now):
-                with self.assertRaisesRegex(ValueError,'expired'): self.consents.before_admission(now=now)
         with self.assertRaisesRegex(ValueError,'exact prior grant'):
             self.grant(decision='withdraw',withdrawal_of=self.ref('ConsentDecision'))
         self.owner.ok=False
         with self.assertRaisesRegex(ValueError,'current owner'): self.consents.before_admission(now=20)
+        self.owner.ok=True
+        with self.assertRaisesRegex(ValueError,'expired'): self.consents.before_admission(now=60)
+        with self.assertRaisesRegex(ValueError,'clock rollback'): self.consents.before_admission(now=19)
 
     def test_stop_never_claims_cancelled_without_correlated_evidence(self):
         for outcome in ('cancelled','confirmed cancelled','confirmed completed'):
