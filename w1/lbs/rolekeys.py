@@ -6,9 +6,11 @@ confirm_history(tuple_of_role_events), allocated_event(record); grants.authorize
 ports return literal True. Grants validate original OPEN AuthorityGrant envelopes,
 party scope, exact action and revocation; namespaces alone never grant scope.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import re
+import threading
 from . import canonical as c
 from . import admission as a
 from . import ed25519 as ed
@@ -17,6 +19,54 @@ from . import ed25519 as ed
 def require(result, what):
     if result is not True:
         raise ValueError('missing/unauthenticated ' + what)
+
+
+class RoleClockGuard:
+    """In-process high-water mark against role-clock rollback (G5 slice).
+
+    One mark per RoleHistory, shared by every RealSignatures adapter using
+    that history. Equal timestamps pass. Current sign/verify samples below
+    the mark fail closed, so a rolled-back host clock cannot resurrect an
+    expired/revoked role key for current use within this history/process.
+    Archival verification neither reads nor advances the mark.
+
+    This does not prove a trusted clock, detect an initially wrong or
+    forward-jumped clock, coordinate other histories/processes, or survive
+    restart. A far-future authenticated current sample can poison the mark.
+    Root custody, grants and trusted time remain OPEN-G5; Q6 FAIL.
+    """
+    def __init__(self):
+        self._lock=threading.Lock()
+        self._high_water=None
+
+    @property
+    def high_water(self):
+        with self._lock:
+            return self._high_water
+
+    def _check(self,now):
+        c.uint(now)
+        if self._high_water is not None and now<self._high_water:
+            raise ValueError('role clock rollback below high-water mark')
+
+    def check(self,now):
+        with self._lock:
+            self._check(now)
+
+    def commit(self,now):
+        """Advance after authentication; recheck under lock for concurrency."""
+        with self._lock:
+            self._check(now)
+            self._high_water=now
+
+    @contextmanager
+    def transaction(self,now):
+        """Hold the lock across signing; advance only if the body succeeds."""
+        c.uint(now)
+        with self._lock:
+            self._check(now)
+            yield now
+            self._high_water=now
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -122,6 +172,7 @@ class RoleHistory:
         c.hex32(policy_digest)
         self.root,self.pin,self.policy,self.anchors=root_public_key,pinned_fingerprint,policy_digest,anchors
         self.records=()
+        self.clock_guard=RoleClockGuard()
 
     def replay(self, records):
         records=tuple(records)
@@ -173,7 +224,7 @@ class RoleHistory:
         require(self.anchors.persist(record),'role event persistence')
         return self.replay(self.records+(record,))
 
-    def authorized_key(self, namespace, role, key_id, created_at, now, *, archival=False):
+    def _authorized_interval(self, namespace, role, key_id):
         parsed=self.replay(self.records)
         matching=[(r,p) for r,p in parsed if r.core['issuer_namespace']==namespace and p.role==role]
         activations=[(r,p) for r,p in matching if p.role_key_id==key_id and p.action=='activate']
@@ -184,9 +235,13 @@ class RoleHistory:
             if r.core['sequence']<=record.core['sequence']: continue
             if q.action=='activate': end=min(end,q.overlap_until)
             if q.action=='revoke' and q.role_key_id==key_id: end=min(end,r.core['occurred_at'])
+        return bytes.fromhex(p.public_key_ed25519),start,end
+
+    def authorized_key(self, namespace, role, key_id, created_at, now, *, archival=False):
+        public,start,end=self._authorized_interval(namespace,role,key_id)
         if not start<=created_at<end or (not archival and not start<=now<end):
             raise ValueError('revoked/expired/outside authorized issuance interval')
-        return bytes.fromhex(p.public_key_ed25519)
+        return public
 
 
 class RealSignatures:
@@ -199,7 +254,7 @@ class RealSignatures:
         self.history,self.secrets,self.grants,self.clock=history,dict(secrets),grants,clock
         self.archival=archival
 
-    def _key(self,ctx,message):
+    def _authorize(self,ctx,message):
         prefix=c.PREFIX+b'signature/'
         if not message.startswith(prefix): raise ValueError('signature domain')
         kind,raw=message[len(prefix):].split(b'\0',1)
@@ -217,20 +272,35 @@ class RealSignatures:
         created=core.get('occurred_at')
         if created is None: created=self.grants.creation_time(core)
         c.uint(created); now=self.clock(); c.uint(now)
+        if not self.archival: self.history.clock_guard.check(now)
         if created>now: raise ValueError('future signature creation')
         require(self.grants.authorize(ctx,core,created,now,self.archival),'exact role/action/grant scope')
-        return self.history.authorized_key(ctx.issuer_namespace,role,ctx.role_key_id,created,now,archival=self.archival)
+        public,start,end=self.history._authorized_interval(ctx.issuer_namespace,role,ctx.role_key_id)
+        if not start<=created<end:
+            raise ValueError('revoked/expired/outside authorized issuance interval')
+        return public,created,now,start,end
 
     def sign(self,ctx,message):
         if self.archival: raise ValueError('archival verifier cannot sign')
-        public=self._key(ctx,message)
+        public,created,now,start,end=self._authorize(ctx,message)
+        if not start<=now<end:
+            raise ValueError('revoked/expired/outside authorized issuance interval')
         seed=self.secrets.get(ctx.role_key_id)
         if seed is None or ed.public_key(seed)!=public: raise ValueError('missing/mismatched role secret')
         if public==self.history.root: raise ValueError('root cannot sign lifecycle')
-        return ed.sign(seed,message)
+        with self.history.clock_guard.transaction(now):
+            return ed.sign(seed,message)
 
     def verify(self,ctx,message,signature):
-        ed.verify(self._key(ctx,message),message,signature)
+        public,created,now,start,end=self._authorize(ctx,message)
+        ed.verify(public,message,signature)
+        if self.archival: return
+        # Authenticated current sample: advance even when the key has since
+        # expired/been revoked, so rollback cannot resurrect it later.
+        # Grant, creation-interval and bad-signature failures above do not.
+        self.history.clock_guard.commit(now)
+        if not start<=now<end:
+            raise ValueError('revoked/expired/outside authorized issuance interval')
 
     def verify_historical(self,ctx,message,signature):
         """Read old ledger evidence without granting permission for current use."""
