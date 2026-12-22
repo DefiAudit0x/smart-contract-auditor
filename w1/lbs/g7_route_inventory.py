@@ -3126,6 +3126,118 @@ def scan_entropy_generation(root: Path | None = None) -> List[EntropySite]:
     return found
 
 
+# Permission / ownership / timestamp / link-identity mutation can
+# widen access to sealed material or redirect a path outside the
+# six-boundary chain.  Pin every production site; pinning is not
+# authorization and does not prove runtime boundary enforcement.
+_PERMISSION_MODULE_ATTRS = {
+    "os": {"chmod", "fchmod", "chown", "fchown", "lchown", "utime",
+           "truncate", "link", "symlink", "mknod", "mkfifo"},
+    "shutil": {"copymode", "copystat"},
+}
+
+_LEGACY_PERMISSION = ("legacy non-LBS permission mutation; outside "
+                      "six-boundary chain (OPEN-G7)")
+_LBS_PERMISSION = ("LBS-internal permission mutation; custody and "
+                   "race-freedom unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's
+# tree: six sites, three legacy, one w1, two LBS-internal.
+KNOWN_PERMISSION_MUTATION = {
+    ("api_mode.py", "os.chmod"): _LEGACY_PERMISSION,
+    ("chain_monitor.py", "os.fchmod"): _LEGACY_PERMISSION,
+    ("config.py", "os.chmod"): _LEGACY_PERMISSION,
+    ("w1/lbs/instance.py", "os.chmod"): _LBS_PERMISSION,
+    ("w1/lbs/provision_instance.py", "os.chmod"): _LBS_PERMISSION,
+    ("w1/store.py", "os.fchmod"): (
+        "w1 non-LBS permission mutation; outside six-boundary "
+        "chain (OPEN-G7)"),
+}
+
+
+@dataclass
+class PermissionSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified permission mutation
+
+
+def scan_permission_mutation(root: Path | None = None) -> List[PermissionSite]:
+    """Flag production permission/ownership/link mutation sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[PermissionSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Alias resolution: module names and bare from-imports.
+        module_names = {m: {m} for m in _PERMISSION_MODULE_ATTRS}
+        bare = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name in module_names:
+                        module_names[a.name].add(a.asname or a.name)
+            elif isinstance(node, ast.ImportFrom):
+                if node.module in _PERMISSION_MODULE_ATTRS:
+                    for a in node.names:
+                        if a.name in _PERMISSION_MODULE_ATTRS[node.module]:
+                            bare[a.asname or a.name] = (
+                                f"{node.module}.{a.name}")
+
+        def mechanism_for(func):
+            if isinstance(func, ast.Name):
+                return bare.get(func.id)
+            if not isinstance(func, ast.Attribute):
+                return None
+            recv = func.value
+            # Distinctive pathlib link methods on any receiver.
+            if func.attr in ("symlink_to", "hardlink_to"):
+                return f"pathlib.{func.attr}"
+            if isinstance(recv, ast.Name):
+                for mod, attrs in _PERMISSION_MODULE_ATTRS.items():
+                    if func.attr in attrs \
+                            and recv.id in module_names[mod]:
+                        return f"{mod}.{func.attr}"
+                return None
+            # Path(...).chmod(...) with a literal Path constructor.
+            if func.attr == "chmod" and isinstance(recv, ast.Call) \
+                    and isinstance(recv.func, ast.Name) \
+                    and recv.func.id in ("Path", "PosixPath",
+                                         "WindowsPath"):
+                return "pathlib.chmod"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(PermissionSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_PERMISSION_MUTATION.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mechanism = mechanism_for(node.func)
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -3152,6 +3264,7 @@ def build_inventory() -> Dict[str, object]:
     native_load_sites = scan_native_loads()
     process_exit_sites = scan_process_exits()
     entropy_sites = scan_entropy_generation()
+    permission_sites = scan_permission_mutation()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -3305,6 +3418,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified entropy generation {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_ENTROPY_GENERATION pin")
 
+    for s in permission_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified permission mutation {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_PERMISSION_MUTATION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -3336,6 +3455,7 @@ def build_inventory() -> Dict[str, object]:
         "native_load_sites": native_load_sites,
         "process_exit_sites": process_exit_sites,
         "entropy_sites": entropy_sites,
+        "permission_sites": permission_sites,
     }
 
 
