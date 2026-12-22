@@ -1581,5 +1581,60 @@ class TestG7PermissionMutationScan(unittest.TestCase):
              if "permission mutation" in f], [])
 
 
+class TestG7ArchiveExtractionScan(unittest.TestCase):
+    """New extraction site must be pinned in KNOWN_ARCHIVE_EXTRACTION."""
+
+    def test_repo_archive_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_ARCHIVE_EXTRACTION, scan_archive_extraction)
+        sites = scan_archive_extraction()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_ARCHIVE_EXTRACTION))
+        self.assertEqual(len(sites), 1)
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_archive_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_archive_extraction
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import shutil as sh\n"
+                "import zipfile\n"
+                "from shutil import unpack_archive as unpack_it\n"
+                "import security_utils as su\n"
+                "def go(zf, obj):\n"
+                "    zf.extract('a', 'out')\n"
+                "    obj.extractall('out')\n"
+                "    sh.unpack_archive('a.zip', 'out')\n"
+                "    unpack_it('b.zip', 'out')\n"
+                "    su.extract_zip_safely(zf, 'out')\n"
+                "    z = zipfile.ZipFile('a.zip')\n"
+                "    data = z.read('a')\n"
+                "    infos = z.infolist()\n"
+                "    return 'zf.extractall mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t(zf):\n    zf.extractall('out')\n")
+            sites = scan_archive_extraction(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "archive.extract", None),
+             ("sneaky.py", "go", "archive.extractall", None),
+             ("sneaky.py", "go", "shutil.unpack_archive", None),
+             ("sneaky.py", "go", "extract_zip_safely", None)})
+
+    def test_inventory_reports_no_archive_failures(self):
+        inv = build_inventory()
+        self.assertIn("archive_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "archive extraction" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
