@@ -1109,8 +1109,8 @@ KNOWN_FILESYSTEM_WRITES = {
     ('w1/lbs/anchor_process.py', 'mkdir'): _LBS_FSWRITE,
     ('w1/lbs/provision_instance.py', 'mkdir'): _LBS_FSWRITE,
     ('w1/lbs/store.py', 'mkdir'): _LBS_FSWRITE,
-    ('w1/lbs/store.py', 'open-write'): _LBS_FSWRITE,
     ('w1/lbs/store.py', 'os.replace'): _LBS_FSWRITE,
+    ('w1/lbs/store.py', 'unlink'): _LBS_FSWRITE,
     ('w1/store.py', 'mkdir'): _W1_FSWRITE,
     ('w1/store.py', 'os.replace'): _W1_FSWRITE,
     ('w1/store.py', 'unlink'): _W1_FSWRITE,
@@ -2143,7 +2143,6 @@ KNOWN_FILESYSTEM_READS = {
     ('w1/lbs/sealing.py', 'read_bytes'): _LBS_FSREAD,
     ('w1/lbs/sealing_worker.py', 'os.listdir'): _LBS_FSREAD,
     ('w1/lbs/service.py', 'read_bytes'): _LBS_FSREAD,
-    ('w1/lbs/store.py', 'read_bytes'): _LBS_FSREAD,
     ('w1/store.py', 'glob'): _W1_FSREAD,
     ('w1_ui.py', 'zipfile.ZipFile'): _LEGACY_FSREAD,
 }
