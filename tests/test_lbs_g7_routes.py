@@ -652,7 +652,7 @@ class TestG7FilesystemWriteScan(unittest.TestCase):
         for s in sites:
             self.assertIn("OPEN-G7", s.classification)
         pinned = {(s.path, s.mechanism) for s in sites}
-        self.assertIn(("w1/lbs/store.py", "open-write"), pinned)
+        self.assertIn(("w1/lbs/store.py", "unlink"), pinned)
         self.assertIn(("proof_generator.py", "write_text"), pinned)
 
     def test_unpinned_fswrite_detected_readonly_and_str_replace_ignored(self):

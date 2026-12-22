@@ -3,6 +3,13 @@
 All participating writers and deliveries use transaction(). Crash between journal
 and anchor commits fails closed; neither file is silently repaired. Anchors must
 be protected independently by the host; hashes cannot defeat rollback of BOTH.
+
+G3 store-write hardening: operations are relative to a pinned directory fd
+opened O_NOFOLLOW; journal/anchor/lock must be owner-held regular files with
+one link and no group/world write; writes use a random O_EXCL|O_NOFOLLOW
+0600 temp, fsync, replace, then directory fsync. This does not prove
+independent anchor custody, power-loss behaviour beyond that fsync order,
+multi-writer safety beyond flock, or close G3/Q6 (still FAIL).
 """
 from contextlib import contextmanager
 from dataclasses import fields
@@ -89,7 +96,9 @@ def decode_record(payload, *, identity):
 class FileStore:
     def __init__(self, directory, *, store_id):
         namespaced(store_id)
-        self.directory = Path(directory).resolve()
+        # Do not resolve(): a final-component symlink must fail closed in
+        # _open_directory instead of silently redirecting the store.
+        self.directory = Path(directory).absolute()
         self.store_id = store_id
         with _LOCKS_GUARD:
             self._lock = _LOCKS.setdefault(str(self.directory), threading.RLock())
@@ -98,36 +107,118 @@ class FileStore:
     def genesis(self):
         return e.digest(_dump({'store_id': self.store_id, 'codec': 'lbs-store-v1'}))
 
-    def _write(self, name, data):
-        temp = self.directory / (name + '.pending')
-        with open(temp, 'wb') as out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temp, self.directory / name)
-        fd = os.open(self.directory, os.O_RDONLY)
+    @staticmethod
+    def _validate(info, *, directory=False):
+        if directory:
+            if not (info.st_mode & 0o170000) == 0o040000:
+                raise ValueError('store path is not a directory')
+        elif not (info.st_mode & 0o170000) == 0o100000 or info.st_nlink != 1:
+            raise ValueError('store entry is not a single-link regular file')
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError('store entry owner/permissions are unsafe')
+
+    def _open_directory(self):
+        fd = os.open(self.directory,
+                     os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            os.fsync(fd)
+            self._validate(os.fstat(fd), directory=True)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def _read(self, name, dir_fd):
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                     dir_fd=dir_fd)
+        try:
+            self._validate(os.fstat(fd))
+            chunks = []
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    return b''.join(chunks)
+                chunks.append(chunk)
         finally:
             os.close(fd)
 
+    def _write(self, name, data, dir_fd):
+        try:
+            self._validate(os.stat(name, dir_fd=dir_fd, follow_symlinks=False))
+        except FileNotFoundError:
+            pass
+        temp = fd = None
+        identity = None
+        replaced = False
+        try:
+            for _ in range(16):
+                temp = '.%s.%s.pending' % (name, os.urandom(16).hex())
+                try:
+                    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                                 os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                                 dir_fd=dir_fd)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise ValueError('could not allocate store temp file')
+            info = os.fstat(fd)
+            self._validate(info)
+            identity = (info.st_dev, info.st_ino)
+            offset = 0
+            while offset < len(data):
+                written = os.write(fd, data[offset:])
+                if written <= 0:
+                    raise OSError('incomplete store write')
+                offset += written
+            os.fsync(fd)
+            os.close(fd)
+            fd = None
+            os.replace(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            replaced = True
+            os.fsync(dir_fd)
+        except BaseException:
+            if fd is not None:
+                os.close(fd)
+            if temp is not None and not replaced and identity is not None:
+                try:
+                    info = os.stat(temp, dir_fd=dir_fd, follow_symlinks=False)
+                    if (info.st_dev, info.st_ino) == identity:
+                        os.unlink(temp, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    pass
+            raise
+
     def initialize(self):
         """Explicit empty-store creation only; missing anchors are never recreated."""
-        self.directory.mkdir(parents=True, exist_ok=True)
+        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         with self.transaction() as tx:
-            if any((self.directory / n).exists() for n in ('journal.json', 'anchor.json')):
+            for name in ('journal.json', 'anchor.json'):
+                try:
+                    os.stat(name, dir_fd=tx.dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
                 raise ValueError('store already exists or is incomplete')
             tx._commit([], self.genesis)
 
     @contextmanager
     def transaction(self):
         with self._lock:
-            with open(self.directory / 'lock', 'a+b') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+            dir_fd = self._open_directory()
+            try:
+                lock_fd = os.open('lock', os.O_RDWR | os.O_CREAT |
+                                  os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                                  dir_fd=dir_fd)
                 try:
-                    yield _Transaction(self)
+                    self._validate(os.fstat(lock_fd))
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                    try:
+                        yield _Transaction(self, dir_fd)
+                    finally:
+                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
                 finally:
-                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    os.close(lock_fd)
+            finally:
+                os.close(dir_fd)
 
     def load(self):
         with self.transaction() as tx:
@@ -139,13 +230,14 @@ class FileStore:
 
 
 class _Transaction:
-    def __init__(self, store):
+    def __init__(self, store, dir_fd):
         self.store = store
+        self.dir_fd = dir_fd
 
     def load(self):
         s = self.store
-        journal = e.decode_json((s.directory / 'journal.json').read_bytes())
-        anchor = e.decode_json((s.directory / 'anchor.json').read_bytes())
+        journal = e.decode_json(s._read('journal.json', self.dir_fd))
+        anchor = e.decode_json(s._read('anchor.json', self.dir_fd))
         if (type(journal) is not dict or set(journal) != {'store_id', 'entries'} or
                 journal['store_id'] != s.store_id or type(journal['entries']) is not list or
                 type(anchor) is not dict or set(anchor) != {'store_id', 'head'} or
@@ -172,8 +264,8 @@ class _Transaction:
 
     def _commit(self, entries, head):
         s = self.store
-        s._write('journal.json', _dump(dict(store_id=s.store_id, entries=entries)))
-        s._write('anchor.json', _dump(dict(store_id=s.store_id, head=head)))
+        s._write('journal.json', _dump(dict(store_id=s.store_id, entries=entries)), self.dir_fd)
+        s._write('anchor.json', _dump(dict(store_id=s.store_id, head=head)), self.dir_fd)
 
     def append(self, record, *, identity, expected_head):
         records, head = self.load()
@@ -184,7 +276,7 @@ class _Transaction:
                     old.qualification_ref == record.qualification_ref) for _, old in records):
             raise ValueError('qualification identity already preserved')
         payload = encode_record(record, identity=identity).decode('ascii')
-        entries = e.decode_json((self.store.directory / 'journal.json').read_bytes())['entries']
+        entries = e.decode_json(self.store._read('journal.json', self.dir_fd))['entries']
         body = dict(sequence=len(entries), previous_ref=head, payload=payload)
         new_head = e.digest(_dump(body))
         self._commit([*entries, dict(body, head=new_head)], new_head)
