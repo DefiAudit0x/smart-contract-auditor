@@ -3469,6 +3469,195 @@ def scan_tempfile_creation(root: Path | None = None) -> List[TempfileSite]:
     return found
 
 
+# IPC channel creation opens a data path to another process outside
+# the six-boundary chain: pipes, socketpairs, multiprocessing
+# queues/pipes/managers/shared memory, mmap, and connection
+# listeners/clients can all move unmediated bytes (and, for
+# multiprocessing, pickled objects) across a process boundary.
+# Pin every production creation site; pinning is not authorization
+# and does not prove what crosses the channel.  Thread queues
+# (queue.Queue) stay in-process and are not pinned here, and
+# send/recv on an existing channel creates nothing.
+_LEGACY_IPC = ("legacy non-LBS IPC channel creation; outside "
+               "six-boundary chain (OPEN-G7)")
+_LBS_IPC = ("LBS-internal IPC channel creation; outside "
+            "six-boundary chain (OPEN-G7)")
+
+_MP_CREATORS = ("Pipe", "Queue", "SimpleQueue", "JoinableQueue",
+                "Manager", "RawArray", "RawValue", "Array", "Value")
+_CONNECTION_CREATORS = ("Listener", "Client")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's
+# tree: 1 site in scan scope.  Known blind spots of the shared
+# scope: web_ui.py and static_analysis/ are excluded by
+# SKIP_PATTERNS and verification/ by skip_dirs, so IPC creation
+# there is unpinned (existing OPEN-G7 blind spot).
+KNOWN_IPC_CHANNELS = {
+    ("agents/pattern_learner.py", "multiprocessing.Pipe"): _LEGACY_IPC,
+}
+
+
+@dataclass
+class IpcSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified IPC creation
+
+
+def scan_ipc_channels(root: Path | None = None) -> List[IpcSite]:
+    """Flag production IPC channel creation sites.
+
+    Only alias-resolved ``os``/``socket``/``multiprocessing``/
+    ``mmap`` creators, bare from-imports of them, and creator calls
+    on a name bound to ``multiprocessing.get_context()`` count; an
+    unrelated ``.Pipe()``/``.Queue()`` on an unknown receiver is
+    not flagged.  Rebinding a context name to anything else
+    invalidates it.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[IpcSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Alias resolution for the creator modules and bare imports.
+        os_names = {"os"}
+        socket_names = {"socket"}
+        mp_names = {"multiprocessing"}
+        mmap_names = {"mmap"}
+        shared_memory_names = set()
+        connection_names = set()
+        bare = {}
+        bare_get_context = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "os":
+                        os_names.add(a.asname or a.name)
+                    elif a.name == "socket":
+                        socket_names.add(a.asname or a.name)
+                    elif a.name == "multiprocessing":
+                        mp_names.add(a.asname or a.name)
+                    elif a.name == "mmap":
+                        mmap_names.add(a.asname or a.name)
+                    elif a.name == "multiprocessing.shared_memory" \
+                            and a.asname:
+                        shared_memory_names.add(a.asname)
+                    elif a.name == "multiprocessing.connection" \
+                            and a.asname:
+                        connection_names.add(a.asname)
+            elif isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    local = a.asname or a.name
+                    if node.module == "os" and a.name in ("pipe", "pipe2"):
+                        bare[local] = f"os.{a.name}"
+                    elif node.module == "socket" \
+                            and a.name == "socketpair":
+                        bare[local] = "socket.socketpair"
+                    elif node.module == "multiprocessing" \
+                            and a.name in _MP_CREATORS:
+                        bare[local] = f"multiprocessing.{a.name}"
+                    elif node.module == "multiprocessing" \
+                            and a.name == "get_context":
+                        bare_get_context.add(local)
+                    elif node.module == "multiprocessing" \
+                            and a.name == "shared_memory":
+                        shared_memory_names.add(local)
+                    elif node.module == "multiprocessing" \
+                            and a.name == "connection":
+                        connection_names.add(local)
+                    elif node.module == "multiprocessing.shared_memory" \
+                            and a.name == "SharedMemory":
+                        bare[local] = \
+                            "multiprocessing.shared_memory.SharedMemory"
+                    elif node.module == "multiprocessing.connection" \
+                            and a.name in _CONNECTION_CREATORS:
+                        bare[local] = \
+                            f"multiprocessing.connection.{a.name}"
+                    elif node.module == "mmap" and a.name == "mmap":
+                        bare[local] = "mmap.mmap"
+
+        def is_get_context_call(node):
+            if not isinstance(node, ast.Call):
+                return False
+            func = node.func
+            if isinstance(func, ast.Name):
+                return func.id in bare_get_context
+            return isinstance(func, ast.Attribute) \
+                and func.attr == "get_context" \
+                and isinstance(func.value, ast.Name) \
+                and func.value.id in mp_names
+
+        def mechanism_for(func, ctx_names):
+            if isinstance(func, ast.Name):
+                return bare.get(func.id)
+            if not isinstance(func, ast.Attribute):
+                return None
+            # multiprocessing.get_context(...).Pipe() chained form.
+            if func.attr in _MP_CREATORS \
+                    and is_get_context_call(func.value):
+                return f"multiprocessing.{func.attr}"
+            if not isinstance(func.value, ast.Name):
+                return None
+            recv = func.value.id
+            if func.attr in ("pipe", "pipe2") and recv in os_names:
+                return f"os.{func.attr}"
+            if func.attr == "socketpair" and recv in socket_names:
+                return "socket.socketpair"
+            if func.attr in _MP_CREATORS and recv in mp_names:
+                return f"multiprocessing.{func.attr}"
+            if func.attr in _MP_CREATORS and recv in ctx_names:
+                return f"multiprocessing.{func.attr}"
+            if func.attr == "SharedMemory" \
+                    and recv in shared_memory_names:
+                return "multiprocessing.shared_memory.SharedMemory"
+            if func.attr in _CONNECTION_CREATORS \
+                    and recv in connection_names:
+                return f"multiprocessing.connection.{func.attr}"
+            if func.attr == "mmap" and recv in mmap_names:
+                return "mmap.mmap"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(IpcSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_IPC_CHANNELS.get((rel, mechanism))))
+
+        def visit(node, qual, ctx_names):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+                ctx_names = set(ctx_names)
+            if isinstance(node, ast.Assign):
+                # Track names bound to a multiprocessing context;
+                # rebinding to anything else invalidates the name.
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        if is_get_context_call(node.value):
+                            ctx_names.add(target.id)
+                        else:
+                            ctx_names.discard(target.id)
+            if isinstance(node, ast.Call):
+                mechanism = mechanism_for(node.func, ctx_names)
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual, ctx_names)
+
+        visit(tree, (), set())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -3498,6 +3687,7 @@ def build_inventory() -> Dict[str, object]:
     permission_sites = scan_permission_mutation()
     archive_sites = scan_archive_extraction()
     tempfile_sites = scan_tempfile_creation()
+    ipc_sites = scan_ipc_channels()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -3669,6 +3859,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified tempfile creation {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_TEMPFILE_CREATION pin")
 
+    for s in ipc_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified IPC channel creation {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_IPC_CHANNELS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -3703,6 +3899,7 @@ def build_inventory() -> Dict[str, object]:
         "permission_sites": permission_sites,
         "archive_sites": archive_sites,
         "tempfile_sites": tempfile_sites,
+        "ipc_sites": ipc_sites,
     }
 
 
