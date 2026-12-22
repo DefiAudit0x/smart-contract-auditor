@@ -1345,5 +1345,61 @@ class TestG7ClockAccessScan(unittest.TestCase):
              if "clock access" in f], [])
 
 
+class TestG7NativeLoadScan(unittest.TestCase):
+    """New native/FFI load must be pinned in KNOWN_NATIVE_LOADS."""
+
+    def test_repo_native_loads_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_NATIVE_LOADS, scan_native_loads)
+        sites = scan_native_loads()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_NATIVE_LOADS))
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_native_load_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_native_loads
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import ctypes as ct\n"
+                "from ctypes import PyDLL as Load\n"
+                "from ctypes.util import find_library\n"
+                "from cffi import FFI as Factory\n"
+                "def go(obj):\n"
+                "    a = ct.CDLL('liba.so')\n"
+                "    b = Load('libb.so')\n"
+                "    ffi = Factory()\n"
+                "    c = ffi.dlopen('libc.so')\n"
+                "    d = Factory().dlopen('libd.so')\n"
+                "    name = find_library('seccomp')\n"
+                "    n = ct.c_uint(3)\n"
+                "    e = obj.dlopen('libe.so')\n"
+                "    ffi = obj\n"
+                "    f = ffi.dlopen('libf.so')\n"
+                "    return 'ctypes.CDLL mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import ctypes\n"
+                "def t():\n    return ctypes.CDLL('libfixture.so')\n")
+            sites = scan_native_loads(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "ctypes.CDLL", None),
+             ("sneaky.py", "go", "ctypes.PyDLL", None),
+             ("sneaky.py", "go", "cffi.FFI.dlopen", None)})
+
+    def test_inventory_reports_no_native_load_failures(self):
+        inv = build_inventory()
+        self.assertIn("native_load_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "native load" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()

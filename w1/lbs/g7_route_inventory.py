@@ -2668,6 +2668,141 @@ def scan_clock_access(root: Path | None = None) -> List[ClockAccessSite]:
     return found
 
 
+# ---------------------------------------------------------------------------
+# G7 native-load scan: production code that loads native code via FFI
+# (ctypes CDLL/PyDLL/WinDLL/OleDLL, cffi FFI().dlopen).  Native code
+# runs with full process authority entirely outside the six-boundary
+# chain: it can read sealed state, call the network, or write output
+# without any upload/consent/seal binding.  Every site must be pinned
+# in KNOWN_NATIVE_LOADS below or the inventory fails it as
+# unclassified.  Pinning is not closing: the one pinned LBS-internal
+# site loads libseccomp for the sealing worker and native-code
+# provenance remains OPEN-G7.  Out of scope: ctypes.util.find_library
+# (locates a name, loads nothing), ctypes type constructors and
+# Structure subclassing, arbitrary .dlopen() on an unknown receiver,
+# and importlib extension loading (dynamic-load scan).
+# ---------------------------------------------------------------------------
+
+_CTYPES_LOADERS = {"CDLL", "PyDLL", "WinDLL", "OleDLL"}
+
+_LEGACY_NATIVE = ("legacy non-LBS native load; outside six-boundary "
+                  "chain (OPEN-G7)")
+_W1_NATIVE = ("w1 non-LBS native load; outside six-boundary chain "
+              "(OPEN-G7)")
+_LBS_NATIVE = ("LBS-internal native load; native-code provenance "
+               "unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's
+# tree: only the sealing worker loads a native library (libseccomp).
+KNOWN_NATIVE_LOADS = {
+    ("w1/lbs/sealing_worker.py", "ctypes.CDLL"): _LBS_NATIVE,
+}
+
+
+@dataclass
+class NativeLoadSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified native load
+
+
+def scan_native_loads(root: Path | None = None) -> List[NativeLoadSite]:
+    """Flag production native-code / FFI load sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[NativeLoadSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Alias resolution: ctypes module names, bare ctypes loaders,
+        # cffi module names, bare FFI factories, and simple names
+        # assigned an FFI() instance (invalidated on reassignment).
+        ctypes_names = {"ctypes"}
+        bare_loaders = {}
+        cffi_names = {"cffi"}
+        ffi_factories = set()
+        ffi_instances = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "ctypes":
+                        ctypes_names.add(a.asname or "ctypes")
+                    elif a.name == "cffi":
+                        cffi_names.add(a.asname or "cffi")
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "ctypes":
+                    for a in node.names:
+                        if a.name in _CTYPES_LOADERS:
+                            bare_loaders[a.asname or a.name] = a.name
+                elif node.module == "cffi":
+                    for a in node.names:
+                        if a.name == "FFI":
+                            ffi_factories.add(a.asname or "FFI")
+
+        def is_ffi_call(node):
+            if not isinstance(node, ast.Call):
+                return False
+            func = node.func
+            if isinstance(func, ast.Name):
+                return func.id in ffi_factories
+            return isinstance(func, ast.Attribute) and func.attr == "FFI" \
+                and isinstance(func.value, ast.Name) \
+                and func.value.id in cffi_names
+
+        def mechanism_for(func):
+            if isinstance(func, ast.Name) and func.id in bare_loaders:
+                return "ctypes." + bare_loaders[func.id]
+            if not isinstance(func, ast.Attribute):
+                return None
+            recv = func.value
+            if func.attr in _CTYPES_LOADERS \
+                    and isinstance(recv, ast.Name) \
+                    and recv.id in ctypes_names:
+                return "ctypes." + func.attr
+            if func.attr == "dlopen":
+                if isinstance(recv, ast.Name) and recv.id in ffi_instances:
+                    return "cffi.FFI.dlopen"
+                if is_ffi_call(recv):
+                    return "cffi.FFI.dlopen"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(NativeLoadSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_NATIVE_LOADS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                    and isinstance(node.targets[0], ast.Name):
+                name = node.targets[0].id
+                if is_ffi_call(node.value):
+                    ffi_instances.add(name)
+                else:
+                    ffi_instances.discard(name)
+            if isinstance(node, ast.Call):
+                mechanism = mechanism_for(node.func)
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -2691,6 +2826,7 @@ def build_inventory() -> Dict[str, object]:
     deserialization_sites = scan_deserialization()
     import_path_sites = scan_import_path()
     clock_access_sites = scan_clock_access()
+    native_load_sites = scan_native_loads()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -2826,6 +2962,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified clock access {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_CLOCK_ACCESS pin")
 
+    for s in native_load_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified native load {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_NATIVE_LOADS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -2854,6 +2996,7 @@ def build_inventory() -> Dict[str, object]:
         "deserialization_sites": deserialization_sites,
         "import_path_sites": import_path_sites,
         "clock_access_sites": clock_access_sites,
+        "native_load_sites": native_load_sites,
     }
 
 
