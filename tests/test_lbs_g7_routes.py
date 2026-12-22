@@ -1523,5 +1523,63 @@ class TestG7EntropyGenerationScan(unittest.TestCase):
              if "entropy generation" in f], [])
 
 
+class TestG7PermissionMutationScan(unittest.TestCase):
+    """New permission site must be pinned in KNOWN_PERMISSION_MUTATION."""
+
+    def test_repo_permission_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_PERMISSION_MUTATION, scan_permission_mutation)
+        sites = scan_permission_mutation()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_PERMISSION_MUTATION))
+        self.assertEqual(len(sites), 6)
+        for s in sites:
+            self.assertIn("OPEN-G7", s.classification)
+
+    def test_unpinned_permission_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_permission_mutation
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os as o\n"
+                "import shutil\n"
+                "from os import symlink as link_it\n"
+                "from pathlib import Path\n"
+                "def go(obj, p):\n"
+                "    o.chmod('x', 0o777)\n"
+                "    o.utime('x')\n"
+                "    link_it('a', 'b')\n"
+                "    shutil.copystat('a', 'b')\n"
+                "    p.symlink_to('a')\n"
+                "    Path('x').chmod(0o777)\n"
+                "    obj.chmod(0o777)\n"
+                "    o.stat('x')\n"
+                "    return 'os.chmod mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import os\n"
+                "def t():\n    os.chmod('x', 0o777)\n")
+            sites = scan_permission_mutation(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "os.chmod", None),
+             ("sneaky.py", "go", "os.utime", None),
+             ("sneaky.py", "go", "os.symlink", None),
+             ("sneaky.py", "go", "shutil.copystat", None),
+             ("sneaky.py", "go", "pathlib.symlink_to", None),
+             ("sneaky.py", "go", "pathlib.chmod", None)})
+
+    def test_inventory_reports_no_permission_failures(self):
+        inv = build_inventory()
+        self.assertIn("permission_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "permission mutation" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
