@@ -3238,20 +3238,20 @@ def scan_permission_mutation(root: Path | None = None) -> List[PermissionSite]:
     return found
 
 
-# Archive extraction can write attacker-controlled member paths
-# outside the six-boundary chain (traversal, symlink members,
-# expansion bombs).  Pin every production extraction site, including
-# calls to the project safe-extraction helper; pinning is not
+# Archive extraction writes attacker-controlled member paths outside
+# the six-boundary chain (zip-slip / tar-slip, symlink members,
+# decompression bombs).  Pin every production extraction site,
+# including calls to the validated helper; pinning is not
 # authorization and does not prove the helper's validation is
-# sufficient or that runtime boundary enforcement exists.
+# complete or that runtime boundary enforcement holds.
 _LEGACY_ARCHIVE = ("legacy non-LBS archive extraction via validated "
                    "helper; outside six-boundary chain (OPEN-G7)")
 
 # (relative path, mechanism) -> classification.  Exact pin of today's
-# tree: one safe-helper call site in scan scope, zero direct
-# extract/extractall and zero shutil.unpack_archive sites.  The
-# shared SKIP_PATTERNS scope excludes web_ui.py, whose identical
-# helper call is therefore not pinned here (OPEN-G7).
+# tree: one helper call site in scan scope (web_ui.py has a second
+# call but is excluded by the shared SKIP_PATTERNS scope, an existing
+# OPEN-G7 blind spot), no direct extract/extractall and no
+# shutil.unpack_archive anywhere in production.
 KNOWN_ARCHIVE_EXTRACTION = {
     ("_shared.py", "extract_zip_safely"): _LEGACY_ARCHIVE,
 }
@@ -3269,11 +3269,12 @@ class ArchiveSite:
 def scan_archive_extraction(root: Path | None = None) -> List[ArchiveSite]:
     """Flag production archive-extraction sites.
 
-    Direct ``.extract()``/``.extractall()`` is flagged on any
-    receiver: without type inference an unknown receiver cannot be
-    proven non-archive.  Archive opening/reading/validation calls
-    (constructors, ``.read()``, ``.infolist()``, validate helpers)
-    are not extraction and are ignored.
+    Direct ``.extract()``/``.extractall()`` are flagged on any
+    receiver: without type inference an archive receiver cannot be
+    distinguished from an unrelated one, and a false pin is cheaper
+    than a missed zip-slip.  Archive opening/reading/validation
+    (``ZipFile()``, ``.read()``, ``.infolist()``) is not extraction
+    and is left to the filesystem-read scan.
     """
     base = root if root is not None else REPO_ROOT
     found: List[ArchiveSite] = []
@@ -3289,7 +3290,8 @@ def scan_archive_extraction(root: Path | None = None) -> List[ArchiveSite]:
             tree = ast.parse(fp.read_text(errors="ignore"))
         except Exception:
             continue
-        # Alias resolution for shutil.unpack_archive.
+        # Alias resolution: shutil module names and bare from-imports
+        # of unpack_archive / extract_zip_safely.
         shutil_names = {"shutil"}
         bare = {}
         for node in ast.walk(tree):
@@ -3298,16 +3300,20 @@ def scan_archive_extraction(root: Path | None = None) -> List[ArchiveSite]:
                     if a.name == "shutil":
                         shutil_names.add(a.asname or a.name)
             elif isinstance(node, ast.ImportFrom):
-                if node.module == "shutil":
-                    for a in node.names:
-                        if a.name == "unpack_archive":
-                            bare[a.asname or a.name] = "shutil.unpack_archive"
+                for a in node.names:
+                    if node.module == "shutil" \
+                            and a.name == "unpack_archive":
+                        bare[a.asname or a.name] = "shutil.unpack_archive"
+                    elif a.name == "extract_zip_safely":
+                        bare[a.asname or a.name] = "extract_zip_safely"
 
         def mechanism_for(func):
             if isinstance(func, ast.Name):
+                if func.id in bare:
+                    return bare[func.id]
                 if func.id == "extract_zip_safely":
                     return "extract_zip_safely"
-                return bare.get(func.id)
+                return None
             if not isinstance(func, ast.Attribute):
                 return None
             if func.attr in ("extract", "extractall"):
@@ -3324,6 +3330,129 @@ def scan_archive_extraction(root: Path | None = None) -> List[ArchiveSite]:
             found.append(ArchiveSite(
                 rel, ".".join(qual), mechanism, line,
                 KNOWN_ARCHIVE_EXTRACTION.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mechanism = mechanism_for(node.func)
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+# Temporary file/directory creation writes (or stages) data outside
+# the six-boundary chain, often in a world-visible shared directory
+# with predictable cleanup.  Pin every production creation site;
+# pinning is not authorization and does not prove the contents,
+# permissions, or cleanup are safe.  Querying the temp location
+# (tempfile.gettempdir/gettempprefix) creates nothing and is not
+# pinned here.
+_LEGACY_TEMPFILE = ("legacy non-LBS temporary creation; outside "
+                    "six-boundary chain (OPEN-G7)")
+_LBS_TEMPFILE = ("LBS-internal temporary creation; outside "
+                 "six-boundary chain (OPEN-G7)")
+
+_TEMPFILE_CREATORS = ("mkstemp", "mkdtemp", "NamedTemporaryFile",
+                      "TemporaryFile", "TemporaryDirectory",
+                      "SpooledTemporaryFile")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's
+# tree: 17 sites in scan scope.  Known blind spots of the shared
+# scope: web_ui.py and static_analysis/ are excluded by
+# SKIP_PATTERNS and verification/ by skip_dirs, so their temp
+# creation is unpinned (existing OPEN-G7 blind spot).
+KNOWN_TEMPFILE_CREATION = {
+    ("_shared.py", "tempfile.mkdtemp"): _LEGACY_TEMPFILE,
+    ("agents/pattern_learner.py", "tempfile.mkstemp"): _LEGACY_TEMPFILE,
+    ("api_routes.py", "tempfile.NamedTemporaryFile"): _LEGACY_TEMPFILE,
+    ("bytecode_analyzer.py", "tempfile.NamedTemporaryFile"): _LEGACY_TEMPFILE,
+    ("chain_monitor.py", "tempfile.mkstemp"): _LEGACY_TEMPFILE,
+    ("external_analyzers.py", "tempfile.TemporaryDirectory"): _LEGACY_TEMPFILE,
+    ("gas_profiler.py", "tempfile.TemporaryDirectory"): _LEGACY_TEMPFILE,
+    ("hierarchical_base.py", "tempfile.mkstemp"): _LEGACY_TEMPFILE,
+    ("invariant_generator.py", "tempfile.NamedTemporaryFile"): _LEGACY_TEMPFILE,
+    ("mini_review.py", "tempfile.NamedTemporaryFile"): _LEGACY_TEMPFILE,
+    ("proof_generator.py", "tempfile.mkdtemp"): _LEGACY_TEMPFILE,
+    ("telegram_bot.py", "tempfile.NamedTemporaryFile"): _LEGACY_TEMPFILE,
+    ("w1/autopoc.py", "tempfile.mkdtemp"): _LEGACY_TEMPFILE,
+    ("w1/k13_evidence.py", "tempfile.TemporaryDirectory"): _LEGACY_TEMPFILE,
+    ("w1/lbs/receiver.py", "tempfile.TemporaryFile"): _LBS_TEMPFILE,
+}
+
+
+@dataclass
+class TempfileSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified tempfile creation
+
+
+def scan_tempfile_creation(root: Path | None = None) -> List[TempfileSite]:
+    """Flag production temporary file/directory creation sites.
+
+    Only alias-resolved ``tempfile`` creators, bare from-imports of
+    them, and ``os.tmpfile()`` count; an unrelated ``.mkdtemp()`` on
+    an unknown receiver is not flagged.  ``gettempdir()`` and
+    cleanup calls create nothing and are ignored.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[TempfileSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Alias resolution: tempfile/os module names and bare
+        # from-imports of the creator functions.
+        tempfile_names = {"tempfile"}
+        os_names = {"os"}
+        bare = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "tempfile":
+                        tempfile_names.add(a.asname or a.name)
+                    elif a.name == "os":
+                        os_names.add(a.asname or a.name)
+            elif isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    if node.module == "tempfile" \
+                            and a.name in _TEMPFILE_CREATORS:
+                        bare[a.asname or a.name] = f"tempfile.{a.name}"
+                    elif node.module == "os" and a.name == "tmpfile":
+                        bare[a.asname or a.name] = "os.tmpfile"
+
+        def mechanism_for(func):
+            if isinstance(func, ast.Name):
+                return bare.get(func.id)
+            if not isinstance(func, ast.Attribute) \
+                    or not isinstance(func.value, ast.Name):
+                return None
+            if func.attr in _TEMPFILE_CREATORS \
+                    and func.value.id in tempfile_names:
+                return f"tempfile.{func.attr}"
+            if func.attr == "tmpfile" and func.value.id in os_names:
+                return "os.tmpfile"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(TempfileSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_TEMPFILE_CREATION.get((rel, mechanism))))
 
         def visit(node, qual):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
@@ -3368,6 +3497,7 @@ def build_inventory() -> Dict[str, object]:
     entropy_sites = scan_entropy_generation()
     permission_sites = scan_permission_mutation()
     archive_sites = scan_archive_extraction()
+    tempfile_sites = scan_tempfile_creation()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -3533,6 +3663,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified archive extraction {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_ARCHIVE_EXTRACTION pin")
 
+    for s in tempfile_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified tempfile creation {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_TEMPFILE_CREATION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -3566,6 +3702,7 @@ def build_inventory() -> Dict[str, object]:
         "entropy_sites": entropy_sites,
         "permission_sites": permission_sites,
         "archive_sites": archive_sites,
+        "tempfile_sites": tempfile_sites,
     }
 
 
