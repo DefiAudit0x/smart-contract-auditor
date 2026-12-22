@@ -1767,5 +1767,66 @@ class TestG7IpcChannelScan(unittest.TestCase):
              if "IPC channel" in f], [])
 
 
+class TestG7TlsBypassScan(unittest.TestCase):
+    """New TLS bypass site must be pinned in KNOWN_TLS_BYPASS."""
+
+    def test_repo_tls_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_TLS_BYPASS, scan_tls_bypass)
+        sites = scan_tls_bypass()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_TLS_BYPASS))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_tls_bypass_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_tls_bypass
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import ssl as tls\n"
+                "import requests\n"
+                "from ssl import CERT_NONE as NONE, SSLContext\n"
+                "from ssl import PROTOCOL_TLSv1_1\n"
+                "def go(ctx, other):\n"
+                "    a = requests.get('https://x', verify=False)\n"
+                "    b = other.get('https://x', check_hostname=False)\n"
+                "    ctx.check_hostname = False\n"
+                "    ctx.verify_mode = tls.CERT_NONE\n"
+                "    mode = NONE\n"
+                "    c = tls._create_unverified_context()\n"
+                "    d = SSLContext(PROTOCOL_TLSv1_1)\n"
+                "    e = requests.get('https://x', verify=True)\n"
+                "    f = requests.get('https://x', verify='/ca.pem')\n"
+                "    ctx.check_hostname = True\n"
+                "    ctx.verify_mode = tls.CERT_REQUIRED\n"
+                "    g = tls.create_default_context()\n"
+                "    h = tls.SSLContext(tls.PROTOCOL_TLS_CLIENT)\n"
+                "    return 'verify=False mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import requests\n"
+                "def t():\n    requests.get('https://x', verify=False)\n")
+            sites = scan_tls_bypass(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "verify=False", None),
+             ("sneaky.py", "go", "check_hostname=False", None),
+             ("sneaky.py", "go", "ssl.CERT_NONE", None),
+             ("sneaky.py", "go", "ssl._create_unverified_context", None),
+             ("sneaky.py", "go",
+              "ssl.SSLContext(ssl.PROTOCOL_TLSv1_1)", None)})
+
+    def test_inventory_reports_no_tls_failures(self):
+        inv = build_inventory()
+        self.assertIn("tls_bypass_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "TLS verification bypass" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
