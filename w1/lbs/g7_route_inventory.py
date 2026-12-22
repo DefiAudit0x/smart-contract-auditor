@@ -3658,6 +3658,147 @@ def scan_ipc_channels(root: Path | None = None) -> List[IpcSite]:
     return found
 
 
+# TLS verification bypass silently downgrades an authenticated
+# channel to an unauthenticated one: verify=False, CERT_NONE,
+# check_hostname=False, unverified contexts, and deprecated
+# protocol constants all defeat peer authentication outside the
+# six-boundary chain.  Pin every production site; pinning is not
+# authorization.  verify=True / verify=<CA path>, CERT_REQUIRED,
+# check_hostname=True, and ssl.create_default_context() keep
+# verification on and are not pinned.  Only literal False counts
+# for verify/check_hostname, so a computed value is a known
+# blind spot (OPEN-G7), as are the shared-scope exclusions
+# (web_ui.py, static_analysis/, verification/).
+_LEGACY_TLS = ("legacy non-LBS TLS verification bypass; outside "
+               "six-boundary chain (OPEN-G7)")
+_LBS_TLS = ("LBS-internal TLS verification bypass; outside "
+            "six-boundary chain (OPEN-G7)")
+
+_DEPRECATED_PROTOCOLS = ("PROTOCOL_TLSv1", "PROTOCOL_TLSv1_1",
+                         "PROTOCOL_SSLv23")
+
+# (relative path, mechanism) -> classification.  Exact pin of
+# today's tree: zero production sites in scan scope, so the pin
+# is empty and any new bypass site fails the inventory.
+KNOWN_TLS_BYPASS = {}
+
+
+@dataclass
+class TlsBypassSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified TLS bypass
+
+
+def scan_tls_bypass(root: Path | None = None) -> List[TlsBypassSite]:
+    """Flag production TLS verification-bypass sites.
+
+    ``verify=False`` / ``check_hostname=False`` keywords count on
+    any call (requests/httpx/aiohttp style) and
+    ``.check_hostname = False`` on any receiver, since the
+    attribute name is TLS-specific.  ``CERT_NONE``,
+    ``_create_unverified_context()``, and deprecated-protocol
+    ``SSLContext(...)`` count only when alias-resolved to the
+    ``ssl`` module or a bare from-import of it.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[TlsBypassSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        ssl_names = {"ssl"}
+        bare = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "ssl":
+                        ssl_names.add(a.asname or a.name)
+            elif isinstance(node, ast.ImportFrom) \
+                    and node.module == "ssl":
+                for a in node.names:
+                    local = a.asname or a.name
+                    if a.name == "CERT_NONE":
+                        bare[local] = "ssl.CERT_NONE"
+                    elif a.name == "_create_unverified_context":
+                        bare[local] = "ssl._create_unverified_context"
+                    elif a.name == "SSLContext":
+                        bare[local] = "ssl.SSLContext"
+                    elif a.name in _DEPRECATED_PROTOCOLS:
+                        bare[local] = f"ssl.{a.name}"
+
+        def is_false(node):
+            return isinstance(node, ast.Constant) and node.value is False
+
+        def ssl_attr(node):
+            """Canonical ssl.<attr> name for an expression, or None."""
+            if isinstance(node, ast.Name):
+                return bare.get(node.id)
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name) \
+                    and node.value.id in ssl_names:
+                return f"ssl.{node.attr}"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(TlsBypassSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_TLS_BYPASS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg == "verify" and is_false(kw.value):
+                        record(qual, "verify=False", node.lineno)
+                    elif kw.arg == "check_hostname" \
+                            and is_false(kw.value):
+                        record(qual, "check_hostname=False",
+                               node.lineno)
+                called = ssl_attr(node.func)
+                if called == "ssl._create_unverified_context":
+                    record(qual, called, node.lineno)
+                elif called == "ssl.SSLContext":
+                    for arg in list(node.args) + \
+                            [kw.value for kw in node.keywords]:
+                        proto = ssl_attr(arg)
+                        if proto is not None and proto[4:] in \
+                                _DEPRECATED_PROTOCOLS:
+                            record(qual, f"ssl.SSLContext({proto})",
+                                   node.lineno)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Attribute) \
+                            and target.attr == "check_hostname" \
+                            and is_false(node.value):
+                        record(qual, "check_hostname=False",
+                               node.lineno)
+            # A CERT_NONE reference anywhere (assignment, argument,
+            # keyword) is a bypass site; the import itself is not
+            # an Attribute/Name use in the body walk below because
+            # ImportFrom aliases are not Name nodes.
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and ssl_attr(node) == "ssl.CERT_NONE":
+                record(qual, "ssl.CERT_NONE", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -3688,6 +3829,7 @@ def build_inventory() -> Dict[str, object]:
     archive_sites = scan_archive_extraction()
     tempfile_sites = scan_tempfile_creation()
     ipc_sites = scan_ipc_channels()
+    tls_bypass_sites = scan_tls_bypass()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -3865,6 +4007,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified IPC channel creation {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_IPC_CHANNELS pin")
 
+    for s in tls_bypass_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified TLS verification bypass {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_TLS_BYPASS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -3900,6 +4048,7 @@ def build_inventory() -> Dict[str, object]:
         "archive_sites": archive_sites,
         "tempfile_sites": tempfile_sites,
         "ipc_sites": ipc_sites,
+        "tls_bypass_sites": tls_bypass_sites,
     }
 
 
