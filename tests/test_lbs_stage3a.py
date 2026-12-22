@@ -368,12 +368,12 @@ class Stage3ATests(unittest.TestCase):
             s.ImmutableSnapshot.verify.__code__ = original
 
     def test_disk_change_cannot_redefine_captured_hash(self):
-        original_read = Path.read_bytes
+        original_read = s._read_package_entry
         before = s.code_hash()
-        def altered(path):
-            data = original_read(path)
-            return data + b"\n# changed" if path.name == "sealing_worker.py" else data
-        with patch.object(Path, "read_bytes", altered):
+        def altered(dir_fd, name, limit=s._PACKAGE_FILE_LIMIT):
+            data = original_read(dir_fd, name, limit)
+            return data + b"\n# changed" if name == "canonical.py" else data
+        with patch.object(s, "_read_package_entry", altered):
             self.assertEqual(s.code_hash(), before)
             with self.assertRaisesRegex(ValueError, "package disk bytes changed"):
                 self.component.validate(3)

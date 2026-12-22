@@ -1135,7 +1135,7 @@ class TestG7FilesystemReadScan(unittest.TestCase):
         pinned = {(s.path, s.mechanism) for s in sites}
         self.assertIn(("main.py", "open-read"), pinned)
         self.assertIn(("api_routes.py", "zipfile.ZipFile"), pinned)
-        self.assertIn(("w1/lbs/sealing.py", "read_bytes"), pinned)
+        self.assertNotIn(("w1/lbs/sealing.py", "read_bytes"), pinned)
 
     def test_unpinned_read_detected_write_and_metadata_ignored(self):
         import tempfile
