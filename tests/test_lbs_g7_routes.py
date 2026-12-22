@@ -1828,5 +1828,64 @@ class TestG7TlsBypassScan(unittest.TestCase):
              if "TLS verification bypass" in f], [])
 
 
+class TestG7WeakHashScan(unittest.TestCase):
+    """New weak-hash site must be pinned in KNOWN_WEAK_HASH."""
+
+    def test_repo_weak_hash_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_WEAK_HASH, scan_weak_hash)
+        sites = scan_weak_hash()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_WEAK_HASH))
+        self.assertEqual(len(sites), 2)
+
+    def test_unpinned_weak_hash_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_weak_hash
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import hashlib as hl\n"
+                "from hashlib import md5 as weak_md5, new\n"
+                "from Crypto.Hash import SHA1\n"
+                "def go(name, other):\n"
+                "    a = hl.sha1(b'x')\n"
+                "    b = weak_md5(b'x')\n"
+                "    c = hl.new('md5')\n"
+                "    d = new(name)\n"
+                "    e = hl.new('sha256')\n"
+                "    f = hl.sha256(b'x')\n"
+                "    g = hl.pbkdf2_hmac('sha1', b'x', b's', 1)\n"
+                "    h = hl.pbkdf2_hmac('sha256', b'x', b's', 1)\n"
+                "    i = SHA1.new()\n"
+                "    j = hl.md5(b'x', usedforsecurity=False)\n"
+                "    k = other.md5(b'x')\n"
+                "    return 'hashlib.md5 mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import hashlib\n"
+                "def t():\n    hashlib.md5(b'x')\n")
+            sites = scan_weak_hash(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "hashlib.sha1", None),
+             ("sneaky.py", "go", "hashlib.md5", None),
+             ("sneaky.py", "go", "hashlib.new('md5')", None),
+             ("sneaky.py", "go", "hashlib.new(computed)", None),
+             ("sneaky.py", "go", "hashlib.pbkdf2_hmac('sha1')", None),
+             ("sneaky.py", "go", "Crypto.Hash.SHA1", None),
+             ("sneaky.py", "go", "usedforsecurity=False", None)})
+
+    def test_inventory_reports_no_weak_hash_failures(self):
+        inv = build_inventory()
+        self.assertIn("weak_hash_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "weak hash" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
