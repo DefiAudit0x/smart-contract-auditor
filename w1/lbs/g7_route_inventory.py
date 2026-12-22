@@ -2140,7 +2140,6 @@ KNOWN_FILESYSTEM_READS = {
     ('w1/lbs/g7_route_inventory.py', 'rglob'): _LBS_FSREAD,
     ('w1/lbs/probes.py', 'read_bytes'): _LBS_FSREAD,
     ('w1/lbs/probes.py', 'read_text'): _LBS_FSREAD,
-    ('w1/lbs/sealing.py', 'read_bytes'): _LBS_FSREAD,
     ('w1/lbs/sealing_worker.py', 'os.listdir'): _LBS_FSREAD,
     ('w1/lbs/service.py', 'read_bytes'): _LBS_FSREAD,
     ('w1/store.py', 'glob'): _W1_FSREAD,

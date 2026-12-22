@@ -4,6 +4,14 @@ Snapshot input is an already immutable bytes object from the authorized holder,
 never a mutable path/buffer. The kernel seals a complete private copy before any
 fingerprinting. Source stays in the holder's process and sealed local object.
 External authority/isolation evidence is required, not manufactured here.
+
+G1 package-capture hardening: the four package files are captured and
+re-checked through one pinned directory fd, each opened O_NOFOLLOW |
+O_NONBLOCK and required to be a bounded, stable, single-link regular file
+that is not world-writable. This narrows symlink/FIFO/oversize/directory-
+replacement races; it does not authenticate the capture, reject symlinks in
+earlier path components, check owner/group-write, or prove reproducible
+packaging. Sealing authority remains OPEN-G1; Q6 FAIL.
 """
 from dataclasses import dataclass
 import fcntl
@@ -11,6 +19,7 @@ import json
 import importlib
 import inspect
 import selectors
+import stat
 import time
 import types
 import os
@@ -30,8 +39,69 @@ PACKAGE_FILES = ("canonical.py", "registration.py", "sealing.py", "sealing_worke
 _REQUIRED_SEALS = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
 
 
-# Capture once: disk changes cannot redefine the authorized package.
-_PACKAGE = tuple((name, Path(__file__).with_name(name).read_bytes()) for name in PACKAGE_FILES)
+_PACKAGE_FILE_LIMIT = 1 << 20
+_PACKAGE_TOTAL_LIMIT = 2 << 20
+
+
+def _open_package_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o002:
+            raise ValueError("package directory is unsafe")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _read_package_entry(dir_fd, name, limit=_PACKAGE_FILE_LIMIT):
+    if name not in PACKAGE_FILES:
+        raise ValueError("unknown package file")
+    fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW |
+                 os.O_NONBLOCK, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                info.st_mode & 0o002 or not 0 < info.st_size <= limit):
+            raise ValueError("package entry is unsafe: " + name)
+        identity = (info.st_dev, info.st_ino, info.st_size,
+                    info.st_mtime_ns, info.st_ctime_ns)
+        chunks, total = [], 0
+        while total <= limit:
+            chunk = os.read(fd, min(65536, limit + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        info = os.fstat(fd)
+        if (total != identity[2] or
+                (info.st_dev, info.st_ino, info.st_size,
+                 info.st_mtime_ns, info.st_ctime_ns) != identity):
+            raise ValueError("package entry changed during read: " + name)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _capture_package(directory):
+    dir_fd = _open_package_directory(directory)
+    try:
+        entries = tuple((name, _read_package_entry(dir_fd, name))
+                        for name in PACKAGE_FILES)
+        if sum(len(data) for _, data in entries) > _PACKAGE_TOTAL_LIMIT:
+            raise ValueError("package exceeds total size limit")
+        return dir_fd, entries
+    except BaseException:
+        os.close(dir_fd)
+        raise
+
+
+# Capture once through a pinned directory fd: later path/directory
+# replacement cannot redirect the re-check, and disk changes cannot
+# redefine the authorized package. The fd is O_CLOEXEC and held for the
+# process lifetime on purpose.
+_PACKAGE_DIR_FD, _PACKAGE = _capture_package(Path(__file__).parent)
 
 
 def package_bytes():
@@ -62,7 +132,7 @@ def verify_loaded_package():
     """
     for name, data in _PACKAGE:
         path = Path(__file__).with_name(name)
-        if path.read_bytes() != data:
+        if _read_package_entry(_PACKAGE_DIR_FD, name) != data:
             raise ValueError("package disk bytes changed")
         module = importlib.import_module("w1.lbs." + name[:-3])
         compiled = compile(data, str(path), "exec", dont_inherit=True, optimize=sys.flags.optimize)
