@@ -2955,6 +2955,177 @@ def scan_process_exits(root: Path | None = None) -> List[ProcessExitSite]:
     return found
 
 
+# ---------------------------------------------------------------------------
+# G7 entropy-generation scan: production code that generates entropy,
+# tokens, seeds, or identifiers outside the six-boundary chain
+# (secrets.*, os.urandom, uuid.uuid1/3/4/5, random.* generation and
+# Random/SystemRandom construction, numpy.random generators).  Key or
+# seed generation inside the system is custody-relevant (OPEN-G5), and
+# the random / numpy PRNGs are not CSPRNGs, so every generation site
+# must be pinned in KNOWN_ENTROPY_GENERATION below or the inventory
+# fails it as unclassified.  Pinning is not closing: generation and
+# custody remain OPEN-G7.  Out of scope: arbitrary .choice()/.random()
+# on an unknown receiver, seed() configuration calls (they configure a
+# generator, they do not generate), deterministic hashing (a separate
+# concern), and dynamic getattr dispatch (computed-attribute scan).
+# uuid3/uuid5 keep their version in the mechanism name: they are
+# deterministic name-based identifiers, not entropy.
+# ---------------------------------------------------------------------------
+
+_ENTROPY_MODULE_ATTRS = {
+    "secrets": {"token_bytes", "token_hex", "token_urlsafe", "choice",
+                "randbelow", "randbits"},
+    "os": {"urandom"},
+    "uuid": {"uuid1", "uuid3", "uuid4", "uuid5"},
+    "random": {"random", "getrandbits", "randbytes", "choice", "choices",
+               "randrange", "randint", "uniform", "shuffle", "sample",
+               "triangular", "betavariate", "expovariate", "gammavariate",
+               "gauss", "lognormvariate", "normalvariate",
+               "vonmisesvariate", "paretovariate", "weibullvariate",
+               "Random", "SystemRandom"},
+}
+
+_NUMPY_RANDOM_ATTRS = {
+    "default_rng", "RandomState", "Generator", "random", "rand", "randn",
+    "randint", "choice", "bytes", "standard_normal", "uniform",
+    "permutation", "shuffle", "normal", "beta", "gamma", "exponential",
+}
+
+_LEGACY_ENTROPY = ("legacy non-LBS entropy generation; outside "
+                   "six-boundary chain (OPEN-G7)")
+_W1_ENTROPY = ("w1 non-LBS entropy generation; outside six-boundary "
+               "chain (OPEN-G7)")
+_LBS_ENTROPY = ("LBS-internal entropy generation; seed/token custody "
+                "unproven (OPEN-G7)")
+_WEAK_ENTROPY = ("non-CSPRNG PRNG generation; outside six-boundary "
+                 "chain (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's
+# tree.
+KNOWN_ENTROPY_GENERATION = {
+    ("api_mode.py", "secrets.token_hex"): _LEGACY_ENTROPY,
+    ("api_routes.py", "secrets.token_hex"): _LEGACY_ENTROPY,
+    ("auth.py", "secrets.choice"): _LEGACY_ENTROPY,
+    ("auth.py", "secrets.token_urlsafe"): _LEGACY_ENTROPY,
+    ("batch_audit.py", "uuid.uuid4"): _LEGACY_ENTROPY,
+    ("config.py", "random.choice"): _WEAK_ENTROPY,
+    ("config.py", "secrets.token_hex"): _LEGACY_ENTROPY,
+    ("proof_generator.py", "uuid.uuid4"): _LEGACY_ENTROPY,
+    ("telegram_bot.py", "uuid.uuid4"): _LEGACY_ENTROPY,
+    ("w1/adapters/batch_service.py", "uuid.uuid4"): _W1_ENTROPY,
+    ("w1/api.py", "uuid.uuid4"): _W1_ENTROPY,
+    ("w1/autopoc.py", "uuid.uuid4"): _W1_ENTROPY,
+    ("w1/cli.py", "uuid.uuid4"): _W1_ENTROPY,
+    ("w1/duties.py", "uuid.uuid4"): _W1_ENTROPY,
+    ("w1/hierarchical.py", "uuid.uuid4"): _W1_ENTROPY,
+    ("w1/lbs/provision_instance.py", "secrets.token_bytes"): _LBS_ENTROPY,
+    ("w1/lbs/registration.py", "secrets.token_bytes"): _LBS_ENTROPY,
+    ("w1/lbs/store.py", "os.urandom"): _LBS_ENTROPY,
+    ("w1/store.py", "uuid.uuid4"): _W1_ENTROPY,
+    ("w1/transport.py", "uuid.uuid4"): _W1_ENTROPY,
+    ("w1_ui.py", "uuid.uuid4"): _LEGACY_ENTROPY,
+}
+
+
+@dataclass
+class EntropySite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified entropy generation
+
+
+def scan_entropy_generation(root: Path | None = None) -> List[EntropySite]:
+    """Flag production entropy / token / identifier generation sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[EntropySite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Alias resolution: module names per entropy module, bare
+        # from-imports, and numpy / numpy.random module names.
+        module_names = {m: {m} for m in _ENTROPY_MODULE_ATTRS}
+        numpy_names = {"numpy", "np"}
+        numpy_random_names = set()
+        bare = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name in module_names:
+                        module_names[a.name].add(a.asname or a.name)
+                    elif a.name == "numpy":
+                        numpy_names.add(a.asname or "numpy")
+                    elif a.name == "numpy.random":
+                        numpy_random_names.add(a.asname or "numpy.random")
+            elif isinstance(node, ast.ImportFrom):
+                if node.module in _ENTROPY_MODULE_ATTRS:
+                    for a in node.names:
+                        if a.name in _ENTROPY_MODULE_ATTRS[node.module]:
+                            bare[a.asname or a.name] = (
+                                f"{node.module}.{a.name}")
+                elif node.module == "numpy":
+                    for a in node.names:
+                        if a.name == "random":
+                            numpy_random_names.add(a.asname or "random")
+                elif node.module == "numpy.random":
+                    for a in node.names:
+                        if a.name in _NUMPY_RANDOM_ATTRS:
+                            bare[a.asname or a.name] = (
+                                f"numpy.random.{a.name}")
+
+        def mechanism_for(func):
+            if isinstance(func, ast.Name):
+                return bare.get(func.id)
+            if not isinstance(func, ast.Attribute):
+                return None
+            recv = func.value
+            if isinstance(recv, ast.Name):
+                for mod, attrs in _ENTROPY_MODULE_ATTRS.items():
+                    if func.attr in attrs \
+                            and recv.id in module_names[mod]:
+                        return f"{mod}.{func.attr}"
+                if func.attr in _NUMPY_RANDOM_ATTRS \
+                        and recv.id in numpy_random_names:
+                    return f"numpy.random.{func.attr}"
+                return None
+            # numpy.random.<attr> / np.random.<attr>
+            if isinstance(recv, ast.Attribute) and recv.attr == "random" \
+                    and isinstance(recv.value, ast.Name) \
+                    and recv.value.id in numpy_names \
+                    and func.attr in _NUMPY_RANDOM_ATTRS:
+                return f"numpy.random.{func.attr}"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(EntropySite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_ENTROPY_GENERATION.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mechanism = mechanism_for(node.func)
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -2980,6 +3151,7 @@ def build_inventory() -> Dict[str, object]:
     clock_access_sites = scan_clock_access()
     native_load_sites = scan_native_loads()
     process_exit_sites = scan_process_exits()
+    entropy_sites = scan_entropy_generation()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -3127,6 +3299,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified process exit {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_PROCESS_EXITS pin")
 
+    for s in entropy_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified entropy generation {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_ENTROPY_GENERATION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -3157,6 +3335,7 @@ def build_inventory() -> Dict[str, object]:
         "clock_access_sites": clock_access_sites,
         "native_load_sites": native_load_sites,
         "process_exit_sites": process_exit_sites,
+        "entropy_sites": entropy_sites,
     }
 
 
