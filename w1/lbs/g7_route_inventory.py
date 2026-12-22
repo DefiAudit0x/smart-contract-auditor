@@ -2803,6 +2803,158 @@ def scan_native_loads(root: Path | None = None) -> List[NativeLoadSite]:
     return found
 
 
+# ---------------------------------------------------------------------------
+# G7 process-exit scan: production code that terminates the process or
+# installs/raises signal handlers outside the six-boundary chain
+# (sys.exit, os._exit/abort/kill/killpg, signal.signal/raise_signal/
+# pthread_kill, atexit.register/unregister, raise SystemExit, builtin
+# exit()/quit()).  Abrupt exits skip Python cleanup and atexit
+# processing, so an unpinned exit can bypass anchoring, consent
+# withdrawal, or output release entirely; signal handlers can reroute
+# lifecycle outside the chain.  Every site must be pinned in
+# KNOWN_PROCESS_EXITS below or the inventory fails it as unclassified.
+# Pinning is not closing: lifecycle control remains OPEN-G7.  Out of
+# scope: arbitrary .exit()/.kill()/.register() on an unknown receiver,
+# catching SystemExit, dynamic getattr dispatch (computed-attribute
+# scan), and subprocess termination (spawn scan).
+# ---------------------------------------------------------------------------
+
+_EXIT_MODULE_ATTRS = {
+    "sys": {"exit"},
+    "os": {"_exit", "abort", "kill", "killpg"},
+    "signal": {"signal", "raise_signal", "pthread_kill"},
+    "atexit": {"register", "unregister"},
+}
+
+_LEGACY_EXIT = ("legacy non-LBS process exit; outside six-boundary "
+                "chain (OPEN-G7)")
+_LBS_EXIT = ("LBS-internal abrupt exit; skips cleanup/anchoring, "
+             "lifecycle control unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's
+# tree.
+KNOWN_PROCESS_EXITS = {
+    ("main.py", "sys.exit"): _LEGACY_EXIT,
+    ("platform_report.py", "sys.exit"): _LEGACY_EXIT,
+    ("mini_review.py", "raise SystemExit"): _LEGACY_EXIT,
+    ("w1/lbs/sealing_worker.py", "os._exit"): _LBS_EXIT,
+}
+
+
+@dataclass
+class ProcessExitSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified process exit
+
+
+def scan_process_exits(root: Path | None = None) -> List[ProcessExitSite]:
+    """Flag production process-exit / signal-control sites."""
+    base = root if root is not None else REPO_ROOT
+    found: List[ProcessExitSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # Alias resolution: module names per exit module, bare
+        # from-imports, builtins aliases, and locally defined names
+        # shadowing exit/quit/SystemExit.
+        module_names = {m: {m} for m in _EXIT_MODULE_ATTRS}
+        builtins_names = {"builtins"}
+        bare = {}
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name in module_names:
+                        module_names[a.name].add(a.asname or a.name)
+                    elif a.name == "builtins":
+                        builtins_names.add(a.asname or "builtins")
+            elif isinstance(node, ast.ImportFrom):
+                if node.module in _EXIT_MODULE_ATTRS:
+                    for a in node.names:
+                        if a.name in _EXIT_MODULE_ATTRS[node.module]:
+                            bare[a.asname or a.name] = (
+                                f"{node.module}.{a.name}")
+                elif node.module == "builtins":
+                    for a in node.names:
+                        if a.name in ("exit", "quit"):
+                            bare[a.asname or a.name] = a.name
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                   ast.ClassDef)):
+                if node.name in ("exit", "quit", "SystemExit"):
+                    shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name) and t.id in (
+                            "exit", "quit", "SystemExit"):
+                        shadowed.add(t.id)
+
+        def mechanism_for(func):
+            if isinstance(func, ast.Name):
+                if func.id in bare:
+                    return bare[func.id]
+                if func.id in ("exit", "quit") \
+                        and func.id not in shadowed:
+                    return func.id
+                return None
+            if not isinstance(func, ast.Attribute):
+                return None
+            recv = func.value
+            if not isinstance(recv, ast.Name):
+                return None
+            for mod, attrs in _EXIT_MODULE_ATTRS.items():
+                if func.attr in attrs and recv.id in module_names[mod]:
+                    return f"{mod}.{func.attr}"
+            if func.attr in ("exit", "quit") \
+                    and recv.id in builtins_names:
+                return func.attr
+            return None
+
+        def is_system_exit(node):
+            if isinstance(node, ast.Call):
+                node = node.func
+            if isinstance(node, ast.Name):
+                return node.id == "SystemExit" \
+                    and "SystemExit" not in shadowed
+            return isinstance(node, ast.Attribute) \
+                and node.attr == "SystemExit" \
+                and isinstance(node.value, ast.Name) \
+                and node.value.id in builtins_names
+
+        def record(qual, mechanism, line):
+            found.append(ProcessExitSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_PROCESS_EXITS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mechanism = mechanism_for(node.func)
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            elif isinstance(node, ast.Raise) and node.exc is not None \
+                    and is_system_exit(node.exc):
+                record(qual, "raise SystemExit", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -2827,6 +2979,7 @@ def build_inventory() -> Dict[str, object]:
     import_path_sites = scan_import_path()
     clock_access_sites = scan_clock_access()
     native_load_sites = scan_native_loads()
+    process_exit_sites = scan_process_exits()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -2968,6 +3121,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified native load {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_NATIVE_LOADS pin")
 
+    for s in process_exit_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified process exit {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_PROCESS_EXITS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -2997,6 +3156,7 @@ def build_inventory() -> Dict[str, object]:
         "import_path_sites": import_path_sites,
         "clock_access_sites": clock_access_sites,
         "native_load_sites": native_load_sites,
+        "process_exit_sites": process_exit_sites,
     }
 
 
