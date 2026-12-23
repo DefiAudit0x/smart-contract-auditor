@@ -4953,6 +4953,200 @@ def scan_hardcoded_credentials(
     return found
 
 
+# CORS/cookie scan (OPEN-G7): a wildcard CORS origin lets any
+# site read responses cross-origin, and a cookie without
+# Secure/HttpOnly/SameSite protections leaks or rides along
+# on cross-site requests, both outside the six-boundary
+# chain.  ``CORS()`` with no origin restriction (flask_cors
+# defaults to ``*``), wildcard ``origins``/``allow_origins``
+# literals (keyword or dict entry, including inside a
+# ``resources`` mapping), an ``Access-Control-Allow-Origin: *``
+# header literal, ``set_cookie`` with literal
+# ``secure=False``/``httponly=False``/``samesite=None``, and
+# insecure ``SESSION_COOKIE_SECURE``/``SESSION_COOKIE_HTTPONLY``/
+# ``SESSION_COOKIE_SAMESITE`` config assignments count.
+# Explicit origin allowlists, ``secure=True``/``httponly=True``,
+# ``samesite='Lax'``/``'Strict'``, string mentions and test
+# files do not.  Computed origins/flags and the shared scope
+# exclusion (``web_ui.py``, ``static_analysis/``,
+# ``knowledge_base/``, ``verification/``) are explicit blind
+# spots.  Current honest result in scope: zero sites, so
+# KNOWN_CORS_COOKIE is empty and any new site fails the
+# inventory.  Pinning does not close G7.
+
+# (relative path, mechanism) -> classification.  Exact pin of
+# today's tree; any new CORS/cookie site fails.
+KNOWN_CORS_COOKIE = {}
+
+_COOKIE_CONFIG_FALSE = {"SESSION_COOKIE_SECURE",
+                        "SESSION_COOKIE_HTTPONLY"}
+
+
+@dataclass
+class CorsCookieSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified CORS/cookie
+
+
+def scan_cors_cookie(root: Path | None = None) -> List[CorsCookieSite]:
+    """Flag production wildcard-CORS / insecure-cookie sites.
+
+    Unrestricted ``CORS()``, wildcard origin literals, a
+    wildcard allow-origin header, insecure ``set_cookie``
+    flags and insecure session-cookie config count.
+    Explicit allowlists, hardened flags, string mentions
+    and test files do not count.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[CorsCookieSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(CorsCookieSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_CORS_COOKIE.get((rel, mechanism))))
+
+        def is_wildcard(node):
+            if isinstance(node, ast.Constant):
+                return node.value == "*"
+            if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+                return any(is_wildcard(elt) for elt in node.elts)
+            if isinstance(node, ast.Dict):
+                return any(is_wildcard(value)
+                           for value in node.values)
+            return False
+
+        def is_false(node):
+            return (isinstance(node, ast.Constant)
+                    and node.value is False)
+
+        def is_none_samesite(node):
+            return (isinstance(node, ast.Constant)
+                    and (node.value is None
+                         or (isinstance(node.value, str)
+                             and node.value.lower() == "none")))
+
+        def config_key(target):
+            if isinstance(target, ast.Name):
+                return target.id
+            if isinstance(target, ast.Attribute):
+                return target.attr
+            if (isinstance(target, ast.Subscript)
+                    and isinstance(target.slice, ast.Constant)
+                    and isinstance(target.slice.value, str)):
+                return target.slice.value
+            return None
+
+        def check_config(qual, key, value, line):
+            if key in _COOKIE_CONFIG_FALSE and is_false(value):
+                record(qual, f"config {key}=False", line)
+            elif (key == "SESSION_COOKIE_SAMESITE"
+                    and is_none_samesite(value)):
+                record(qual, "config SESSION_COOKIE_SAMESITE=None",
+                       line)
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                func = node.func
+                name = None
+                if isinstance(func, ast.Name):
+                    name = func.id
+                elif isinstance(func, ast.Attribute):
+                    name = func.attr
+                keywords = {kw.arg: kw.value for kw in node.keywords
+                            if kw.arg}
+                if name == "CORS":
+                    if not ({"origins", "allow_origins", "resources"}
+                            & set(keywords)):
+                        record(qual, "CORS default wildcard",
+                               node.lineno)
+                for arg in ("origins", "allow_origins", "resources"):
+                    if arg in keywords and is_wildcard(keywords[arg]):
+                        record(qual, f"{arg} wildcard", node.lineno)
+                if name == "set_cookie":
+                    for flag in ("secure", "httponly"):
+                        if flag in keywords and is_false(keywords[flag]):
+                            record(qual, f"set_cookie {flag}=False",
+                                   node.lineno)
+                    if ("samesite" in keywords
+                            and is_none_samesite(keywords["samesite"])):
+                        record(qual, "set_cookie samesite=None",
+                               node.lineno)
+                # Header setter: ("Access-Control-Allow-Origin", "*")
+                args = node.args
+                if (len(args) >= 2
+                        and isinstance(args[0], ast.Constant)
+                        and args[0].value
+                        == "Access-Control-Allow-Origin"
+                        and is_wildcard(args[1])):
+                    record(qual, "allow-origin header wildcard",
+                           node.lineno)
+            elif isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if not (isinstance(key, ast.Constant)
+                            and isinstance(key.value, str)):
+                        continue
+                    if (key.value in ("origins", "allow_origins")
+                            and is_wildcard(value)):
+                        record(qual, f"dict {key.value} wildcard",
+                               node.lineno)
+                    elif (key.value == "Access-Control-Allow-Origin"
+                            and is_wildcard(value)):
+                        record(qual, "allow-origin header wildcard",
+                               node.lineno)
+                    else:
+                        check_config(qual, key.value, value,
+                                     node.lineno)
+            elif isinstance(node, (ast.List, ast.Tuple)):
+                elts = node.elts
+                if (len(elts) >= 2
+                        and isinstance(elts[0], ast.Constant)
+                        and elts[0].value
+                        == "Access-Control-Allow-Origin"
+                        and is_wildcard(elts[1])):
+                    record(qual, "allow-origin header wildcard",
+                           node.lineno)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    key = config_key(target)
+                    if key:
+                        check_config(qual, key, node.value,
+                                     node.lineno)
+                    if (isinstance(target, ast.Subscript)
+                            and isinstance(target.slice, ast.Constant)
+                            and target.slice.value
+                            == "Access-Control-Allow-Origin"
+                            and is_wildcard(node.value)):
+                        record(qual, "allow-origin header wildcard",
+                               node.lineno)
+            elif isinstance(node, ast.AnnAssign):
+                key = config_key(node.target)
+                if key and node.value is not None:
+                    check_config(qual, key, node.value, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -4992,6 +5186,7 @@ def build_inventory() -> Dict[str, object]:
     debug_hook_sites = scan_debug_hooks()
     jwt_bypass_sites = scan_jwt_bypass()
     credential_sites = scan_hardcoded_credentials()
+    cors_cookie_sites = scan_cors_cookie()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -5225,6 +5420,13 @@ def build_inventory() -> Dict[str, object]:
                 f"{s.path}:{s.line} via {s.mechanism} "
                 f"outside KNOWN_HARDCODED_CREDENTIALS pin")
 
+    for s in cors_cookie_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified CORS/cookie site "
+                f"{s.path}:{s.line} via {s.mechanism} "
+                f"outside KNOWN_CORS_COOKIE pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -5269,6 +5471,7 @@ def build_inventory() -> Dict[str, object]:
         "debug_hook_sites": debug_hook_sites,
         "jwt_bypass_sites": jwt_bypass_sites,
         "credential_sites": credential_sites,
+        "cors_cookie_sites": cors_cookie_sites,
     }
 
 

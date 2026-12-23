@@ -2275,5 +2275,57 @@ class TestG7HardcodedCredentialScan(unittest.TestCase):
              if "hardcoded credential" in f], [])
 
 
+class TestG7CorsCookieScan(unittest.TestCase):
+    """New CORS/cookie site must be pinned in KNOWN_CORS_COOKIE."""
+
+    def test_repo_cors_cookie_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_CORS_COOKIE, scan_cors_cookie)
+        sites = scan_cors_cookie()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_CORS_COOKIE))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_cors_cookie_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_cors_cookie
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "from flask_cors import CORS\n"
+                "CORS(app)\n"
+                "CORS(app, origins=['https://ok.example'])\n"
+                "app.add_middleware(CORSMiddleware, allow_origins=['*'])\n"
+                "cfg = {'origins': '*'}\n"
+                "resp.headers['Access-Control-Allow-Origin'] = '*'\n"
+                "resp.set_cookie('sid', 'v', secure=False, httponly=True)\n"
+                "resp.set_cookie('sid2', 'v', secure=True, samesite='Lax')\n"
+                "app.config['SESSION_COOKIE_HTTPONLY'] = False\n"
+                "app.config['SESSION_COOKIE_SECURE'] = True\n"
+                "note = 'CORS(app) allow_origins=* secure=False'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("CORS(app)\n")
+            sites = scan_cors_cookie(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "", "CORS default wildcard", None),
+             ("sneaky.py", "", "allow_origins wildcard", None),
+             ("sneaky.py", "", "dict origins wildcard", None),
+             ("sneaky.py", "", "allow-origin header wildcard", None),
+             ("sneaky.py", "", "set_cookie secure=False", None),
+             ("sneaky.py", "",
+              "config SESSION_COOKIE_HTTPONLY=False", None)})
+
+    def test_inventory_reports_no_cors_cookie_failures(self):
+        inv = build_inventory()
+        self.assertIn("cors_cookie_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "CORS/cookie" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
