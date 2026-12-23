@@ -4103,6 +4103,146 @@ def scan_sql_string_building(
     return found
 
 
+# Unsafe XML parsing scan (OPEN-G7): stdlib/lxml XML parsers expand
+# entities (XXE / billion-laughs class) and must not creep in
+# outside the six-boundary chain; defusedxml is the safe form and
+# is not flagged.  Unknown receivers are not flagged either: a
+# bare ``.parse()`` on an unproven receiver cannot be shown to be
+# an XML parser statically.  That is an explicit blind spot, as is
+# the shared scope exclusion (``web_ui.py``, ``static_analysis/``,
+# ``knowledge_base/``, ``verification/`` are skipped).  Current
+# honest result in scope: zero sites, so KNOWN_UNSAFE_XML is empty
+# and any new unsafe XML parse fails the inventory.  Pinning does
+# not close G7.
+
+# (relative path, mechanism) -> classification.  Exact pin of
+# today's tree; any new unsafe XML parsing site fails the inventory.
+KNOWN_UNSAFE_XML = {}
+
+_XML_ENTRY_POINTS = {
+    "xml.etree.ElementTree": {"parse", "fromstring", "fromstringlist",
+                              "XMLParser", "XMLPullParser", "iterparse"},
+    "xml.etree.cElementTree": {"parse", "fromstring", "fromstringlist",
+                               "XMLParser", "XMLPullParser", "iterparse"},
+    "xml.dom.minidom": {"parse", "parseString"},
+    "xml.dom.pulldom": {"parse", "parseString"},
+    "xml.sax": {"parse", "parseString", "make_parser"},
+    "lxml.etree": {"parse", "fromstring", "fromstringlist", "XML",
+                   "XMLParser", "iterparse"},
+    "lxml.html": {"parse", "fromstring", "document_fromstring",
+                  "fragment_fromstring"},
+}
+
+
+@dataclass
+class UnsafeXmlSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified unsafe XML parse
+
+
+def scan_unsafe_xml(root: Path | None = None) -> List[UnsafeXmlSite]:
+    """Flag production unsafe XML parsing entry points.
+
+    Alias-resolved ``xml.etree.ElementTree`` / ``cElementTree``,
+    ``xml.dom.minidom`` / ``pulldom``, ``xml.sax`` and
+    ``lxml.etree`` / ``lxml.html`` parse entry points count, as
+    module attributes and as bare from-imports.  ``defusedxml``
+    (the safe form), unknown receivers, shadowed names, string
+    mentions, and test files do not count.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[UnsafeXmlSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        # bound dotted prefix -> canonical module; bare name ->
+        # (canonical module, entry point)
+        bound = {}
+        bare = {}
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name in _XML_ENTRY_POINTS:
+                        bound[a.asname or a.name] = a.name
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    for a in node.names:
+                        full = f"{node.module}.{a.name}"
+                        if full in _XML_ENTRY_POINTS:
+                            bound[a.asname or a.name] = full
+                        elif node.module in _XML_ENTRY_POINTS and \
+                                a.name in _XML_ENTRY_POINTS[node.module]:
+                            bare[a.asname or a.name] = (node.module, a.name)
+            elif isinstance(node, (ast.FunctionDef,
+                                   ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        shadowed.add(target.id)
+        for name in shadowed:
+            bare.pop(name, None)
+            if "." not in name:
+                bound.pop(name, None)
+
+        def record(qual, mechanism, line):
+            found.append(UnsafeXmlSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_UNSAFE_XML.get((rel, mechanism))))
+
+        def dotted(node):
+            parts = []
+            while isinstance(node, ast.Attribute):
+                parts.append(node.attr)
+                node = node.value
+            if isinstance(node, ast.Name):
+                parts.append(node.id)
+                return ".".join(reversed(parts))
+            return None
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id in bare:
+                    module, entry = bare[func.id]
+                    record(qual, f"{module}.{entry}", node.lineno)
+                elif isinstance(func, ast.Attribute):
+                    chain = dotted(func)
+                    if chain:
+                        parts = chain.split(".")
+                        for cut in range(len(parts) - 1, 0, -1):
+                            prefix = ".".join(parts[:cut])
+                            entry = parts[cut]
+                            if prefix in bound and cut == len(parts) - 1 \
+                                    and entry in _XML_ENTRY_POINTS[
+                                        bound[prefix]]:
+                                record(qual,
+                                       f"{bound[prefix]}.{entry}",
+                                       node.lineno)
+                                break
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -4136,6 +4276,7 @@ def build_inventory() -> Dict[str, object]:
     tls_bypass_sites = scan_tls_bypass()
     weak_hash_sites = scan_weak_hash()
     sql_string_sites = scan_sql_string_building()
+    unsafe_xml_sites = scan_unsafe_xml()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -4331,6 +4472,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified string-built SQL {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_SQL_STRING_BUILDING pin")
 
+    for s in unsafe_xml_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified unsafe XML parsing {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_UNSAFE_XML pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -4369,6 +4516,7 @@ def build_inventory() -> Dict[str, object]:
         "tls_bypass_sites": tls_bypass_sites,
         "weak_hash_sites": weak_hash_sites,
         "sql_string_sites": sql_string_sites,
+        "unsafe_xml_sites": unsafe_xml_sites,
     }
 
 
