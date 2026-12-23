@@ -4243,6 +4243,119 @@ def scan_unsafe_xml(root: Path | None = None) -> List[UnsafeXmlSite]:
     return found
 
 
+# Shell-command scan (OPEN-G7): a command string interpreted by a
+# shell (``shell=True``, ``os.system``/``os.popen``, the removed
+# ``commands`` helpers, ``pty.spawn``) is an injection-shaped route
+# outside the six-boundary chain and must not creep in unpinned.
+# ``shell=True`` counts on any call (the keyword only has that
+# meaning for subprocess-style APIs); ``shell=False`` and unknown
+# receivers (``other.system()``) do not count.  A computed
+# ``shell=<expr>`` value cannot be proven False statically and is
+# an explicit blind spot, as is the shared scope exclusion
+# (``web_ui.py``, ``static_analysis/``, ``knowledge_base/``,
+# ``verification/`` are skipped).  Current honest result in scope:
+# zero sites, so KNOWN_SHELL_COMMANDS is empty and any new
+# shell-command site fails the inventory.  Pinning does not close
+# G7.
+
+# (relative path, mechanism) -> classification.  Exact pin of
+# today's tree; any new shell-command site fails the inventory.
+KNOWN_SHELL_COMMANDS = {}
+
+_SHELL_ENTRY_POINTS = {
+    "os": {"system", "popen"},
+    "commands": {"getoutput", "getstatusoutput"},
+    "pty": {"spawn"},
+}
+
+
+@dataclass
+class ShellCommandSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified shell command
+
+
+def scan_shell_commands(root: Path | None = None) -> List[ShellCommandSite]:
+    """Flag production shell-command execution entry points.
+
+    ``shell=True`` keyword on any call counts, as do alias-resolved
+    ``os.system``/``os.popen``, ``commands.getoutput``/
+    ``getstatusoutput`` and ``pty.spawn``, as module attributes and
+    as bare from-imports.  ``shell=False``, unknown receivers,
+    shadowed names, string mentions, and test files do not count.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[ShellCommandSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        bound = {}
+        bare = {}
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name in _SHELL_ENTRY_POINTS:
+                        bound[a.asname or a.name] = a.name
+            elif isinstance(node, ast.ImportFrom):
+                if node.module in _SHELL_ENTRY_POINTS:
+                    for a in node.names:
+                        if a.name in _SHELL_ENTRY_POINTS[node.module]:
+                            bare[a.asname or a.name] = (node.module, a.name)
+            elif isinstance(node, (ast.FunctionDef,
+                                   ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        shadowed.add(target.id)
+        for name in shadowed:
+            bare.pop(name, None)
+            if "." not in name:
+                bound.pop(name, None)
+
+        def record(qual, mechanism, line):
+            found.append(ShellCommandSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_SHELL_COMMANDS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg == "shell" and isinstance(
+                            kw.value, ast.Constant) and kw.value.value is True:
+                        record(qual, "shell=True", node.lineno)
+                func = node.func
+                if isinstance(func, ast.Name) and func.id in bare:
+                    module, entry = bare[func.id]
+                    record(qual, f"{module}.{entry}", node.lineno)
+                elif isinstance(func, ast.Attribute) and isinstance(
+                        func.value, ast.Name) and func.value.id in bound:
+                    module = bound[func.value.id]
+                    if func.attr in _SHELL_ENTRY_POINTS[module]:
+                        record(qual, f"{module}.{func.attr}", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -4277,6 +4390,7 @@ def build_inventory() -> Dict[str, object]:
     weak_hash_sites = scan_weak_hash()
     sql_string_sites = scan_sql_string_building()
     unsafe_xml_sites = scan_unsafe_xml()
+    shell_command_sites = scan_shell_commands()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -4478,6 +4592,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified unsafe XML parsing {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_UNSAFE_XML pin")
 
+    for s in shell_command_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified shell command {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_SHELL_COMMANDS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -4517,6 +4637,7 @@ def build_inventory() -> Dict[str, object]:
         "weak_hash_sites": weak_hash_sites,
         "sql_string_sites": sql_string_sites,
         "unsafe_xml_sites": unsafe_xml_sites,
+        "shell_command_sites": shell_command_sites,
     }
 
 

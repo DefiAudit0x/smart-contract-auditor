@@ -1999,5 +1999,58 @@ class TestG7UnsafeXmlScan(unittest.TestCase):
              if "unsafe XML" in f], [])
 
 
+class TestG7ShellCommandScan(unittest.TestCase):
+    """New shell-command site must be pinned in KNOWN_SHELL_COMMANDS."""
+
+    def test_repo_shell_commands_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_SHELL_COMMANDS, scan_shell_commands)
+        sites = scan_shell_commands()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_SHELL_COMMANDS))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_shell_command_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_shell_commands
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os as operating\n"
+                "import subprocess\n"
+                "from os import popen as os_popen\n"
+                "import pty\n"
+                "def go(cmd, other):\n"
+                "    subprocess.run(cmd, shell=True)\n"
+                "    operating.system(cmd)\n"
+                "    os_popen(cmd)\n"
+                "    pty.spawn(cmd)\n"
+                "    subprocess.run([cmd], shell=False)\n"
+                "    other.system(cmd)\n"
+                "    return 'shell=True mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import os\n"
+                "def t(cmd):\n"
+                "    os.system(cmd)\n")
+            sites = scan_shell_commands(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "shell=True", None),
+             ("sneaky.py", "go", "os.system", None),
+             ("sneaky.py", "go", "os.popen", None),
+             ("sneaky.py", "go", "pty.spawn", None)})
+
+    def test_inventory_reports_no_shell_command_failures(self):
+        inv = build_inventory()
+        self.assertIn("shell_command_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "shell command" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
