@@ -2052,5 +2052,64 @@ class TestG7ShellCommandScan(unittest.TestCase):
              if "shell command" in f], [])
 
 
+class TestG7WeakCipherScan(unittest.TestCase):
+    """New weak-cipher site must be pinned in KNOWN_WEAK_CIPHER."""
+
+    def test_repo_weak_cipher_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_WEAK_CIPHER, scan_weak_cipher)
+        sites = scan_weak_cipher()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_WEAK_CIPHER))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_weak_cipher_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_weak_cipher
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "from Crypto.Cipher import DES as LegacyDes, AES\n"
+                "from Crypto import Cipher\n"
+                "from cryptography.hazmat.primitives.ciphers import algorithms, modes\n"
+                "def go(key, other):\n"
+                "    LegacyDes.new(key, Cipher.DES.MODE_ECB)\n"
+                "    Cipher.ARC4.new(key)\n"
+                "    algorithms.TripleDES(key)\n"
+                "    modes.ECB()\n"
+                "    AES.new(key, AES.MODE_GCM)\n"
+                "    algorithms.AES(key)\n"
+                "    modes.GCM(b'123456789012')\n"
+                "    other.DES.new(key)\n"
+                "    return 'DES MODE_ECB mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "from Crypto.Cipher import DES\n"
+                "def t(key):\n"
+                "    DES.new(key)\n")
+            sites = scan_weak_cipher(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "Crypto.Cipher.DES", None),
+             ("sneaky.py", "go", "MODE_ECB", None),
+             ("sneaky.py", "go", "Crypto.Cipher.ARC4", None),
+             ("sneaky.py", "go",
+              "cryptography.hazmat.primitives.ciphers.algorithms.TripleDES",
+              None),
+             ("sneaky.py", "go",
+              "cryptography.hazmat.primitives.ciphers.modes.ECB", None)})
+
+    def test_inventory_reports_no_weak_cipher_failures(self):
+        inv = build_inventory()
+        self.assertIn("weak_cipher_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "weak cipher" in f], [])
+
+
+
 if __name__ == "__main__":
     unittest.main()
