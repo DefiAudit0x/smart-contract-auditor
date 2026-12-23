@@ -4785,6 +4785,174 @@ def scan_jwt_bypass(root: Path | None = None) -> List[JwtBypassSite]:
     return found
 
 
+
+# Hardcoded-credential scan (OPEN-G7): a credential literal in
+# source is leaked to every clone and cannot be rotated by
+# configuration.  Assignments, annotated assignments, dict
+# entries, keyword arguments and parameter defaults binding a
+# credential-named target (password/passwd/secret/api_key/
+# private_key/access_key/auth_token/access_token and similar)
+# to a non-placeholder string/bytes literal count.  Env
+# lookups and other computed values, empty/placeholder values,
+# non-credential names (token_count, max_tokens) and metadata
+# names (api_key_env, secret_name, private_key_path), string
+# mentions and test files do not.  Concatenated/f-string
+# literals and the shared scope exclusion (``web_ui.py``,
+# ``static_analysis/``, ``knowledge_base/``, ``verification/``)
+# are explicit blind spots.  Current honest result in scope:
+# zero sites, so KNOWN_HARDCODED_CREDENTIALS is empty and any
+# new hardcoded-credential site fails the inventory.  Pinning
+# does not close G7.
+
+# (relative path, mechanism) -> classification.  Exact pin of
+# today's tree; any new hardcoded-credential site fails.
+KNOWN_HARDCODED_CREDENTIALS = {}
+
+_CREDENTIAL_NAME = re.compile(
+    r"(password|passwd|secret|api_?key|private_?key|access_?key"
+    r"|auth_?token|access_?token|refresh_?token|client_?secret"
+    r"|credential)")
+_CREDENTIAL_METADATA_SUFFIX = (
+    "_env", "_name", "_id", "_type", "_count", "_header",
+    "_path", "_file", "_length", "_size", "_limit")
+_CREDENTIAL_PLACEHOLDERS = {
+    "", "changeme", "change-me", "change_me", "example",
+    "placeholder", "test", "testing", "dummy", "sample",
+    "xxx", "***", "redacted", "none", "null", "password",
+    "secret", "your-password", "your_password", "your-api-key",
+    "your_api_key", "insert-here", "todo", "n/a",
+}
+
+
+@dataclass
+class HardcodedCredentialSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified credential
+
+
+def scan_hardcoded_credentials(
+        root: Path | None = None) -> List[HardcodedCredentialSite]:
+    """Flag production hardcoded credential literals.
+
+    Credential-named assignments, dict entries, keyword
+    arguments and parameter defaults bound to a
+    non-placeholder string/bytes literal count.  Computed
+    values, placeholders, metadata names, string mentions
+    and test files do not count.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[HardcodedCredentialSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(HardcodedCredentialSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_HARDCODED_CREDENTIALS.get((rel, mechanism))))
+
+        def is_credential_name(name):
+            lowered = name.lower()
+            if lowered.endswith(_CREDENTIAL_METADATA_SUFFIX):
+                return False
+            return bool(_CREDENTIAL_NAME.search(lowered))
+
+        def is_literal_secret(node):
+            if not isinstance(node, ast.Constant):
+                return False
+            value = node.value
+            if isinstance(value, bytes):
+                try:
+                    value = value.decode()
+                except Exception:
+                    return True
+            if not isinstance(value, str):
+                return False
+            stripped = value.strip()
+            if stripped.lower() in _CREDENTIAL_PLACEHOLDERS:
+                return False
+            if stripped.startswith(("<", "${", "your-", "your_")):
+                return False
+            return len(stripped) >= 4
+
+        def target_name(target):
+            if isinstance(target, ast.Name):
+                return target.id
+            if isinstance(target, ast.Attribute):
+                return target.attr
+            if (isinstance(target, ast.Subscript)
+                    and isinstance(target.slice, ast.Constant)
+                    and isinstance(target.slice.value, str)):
+                return target.slice.value
+            return None
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+                if isinstance(node, (ast.FunctionDef,
+                                     ast.AsyncFunctionDef)):
+                    args = node.args
+                    positional = args.posonlyargs + args.args
+                    defaults = ([None] * (len(positional)
+                                          - len(args.defaults))
+                                + list(args.defaults))
+                    for arg, default in zip(positional, defaults):
+                        if (default is not None
+                                and is_credential_name(arg.arg)
+                                and is_literal_secret(default)):
+                            record(qual, f"default {arg.arg}",
+                                   node.lineno)
+                    for arg, default in zip(args.kwonlyargs,
+                                            args.kw_defaults):
+                        if (default is not None
+                                and is_credential_name(arg.arg)
+                                and is_literal_secret(default)):
+                            record(qual, f"default {arg.arg}",
+                                   node.lineno)
+            if isinstance(node, ast.Assign):
+                if is_literal_secret(node.value):
+                    for target in node.targets:
+                        name = target_name(target)
+                        if name and is_credential_name(name):
+                            record(qual, f"assign {name}", node.lineno)
+            elif isinstance(node, ast.AnnAssign):
+                name = target_name(node.target)
+                if (name and node.value is not None
+                        and is_credential_name(name)
+                        and is_literal_secret(node.value)):
+                    record(qual, f"assign {name}", node.lineno)
+            elif isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if (isinstance(key, ast.Constant)
+                            and isinstance(key.value, str)
+                            and is_credential_name(key.value)
+                            and is_literal_secret(value)):
+                        record(qual, f"dict {key.value}", node.lineno)
+            elif isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if (kw.arg and is_credential_name(kw.arg)
+                            and is_literal_secret(kw.value)):
+                        record(qual, f"keyword {kw.arg}", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -4823,6 +4991,7 @@ def build_inventory() -> Dict[str, object]:
     weak_cipher_sites = scan_weak_cipher()
     debug_hook_sites = scan_debug_hooks()
     jwt_bypass_sites = scan_jwt_bypass()
+    credential_sites = scan_hardcoded_credentials()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -5049,6 +5218,13 @@ def build_inventory() -> Dict[str, object]:
                 f"{s.path}:{s.line} via {s.mechanism} "
                 f"outside KNOWN_JWT_BYPASS pin")
 
+    for s in credential_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified hardcoded credential "
+                f"{s.path}:{s.line} via {s.mechanism} "
+                f"outside KNOWN_HARDCODED_CREDENTIALS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -5092,6 +5268,7 @@ def build_inventory() -> Dict[str, object]:
         "weak_cipher_sites": weak_cipher_sites,
         "debug_hook_sites": debug_hook_sites,
         "jwt_bypass_sites": jwt_bypass_sites,
+        "credential_sites": credential_sites,
     }
 
 

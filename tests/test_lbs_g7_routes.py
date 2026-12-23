@@ -2221,5 +2221,59 @@ class TestG7JwtBypassScan(unittest.TestCase):
              if "JWT verification bypass" in f], [])
 
 
+
+class TestG7HardcodedCredentialScan(unittest.TestCase):
+    """New credential site must be pinned in KNOWN_HARDCODED_CREDENTIALS."""
+
+    def test_repo_credentials_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_HARDCODED_CREDENTIALS, scan_hardcoded_credentials)
+        sites = scan_hardcoded_credentials()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_HARDCODED_CREDENTIALS))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_credential_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_hardcoded_credentials
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os\n"
+                "API_KEY = 'sk-live-1234567890'\n"
+                "class Cfg:\n"
+                "    client_secret: str = 'shhh-secret-value'\n"
+                "def go(password='hunter2hunter2', token_count=3):\n"
+                "    cfg = {'auth_token': 'tok-abcdef123456'}\n"
+                "    connect(password='db-pass-12345')\n"
+                "    safe = os.environ['API_KEY']\n"
+                "    api_key_env = 'OPENROUTER_API_KEY'\n"
+                "    secret_name = 'prod-secret'\n"
+                "    placeholder_password = 'changeme'\n"
+                "    max_tokens = 4096\n"
+                "    return 'API_KEY = hunter2'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "API_KEY = 'sk-test-1234567890'\n")
+            sites = scan_hardcoded_credentials(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "", "assign API_KEY", None),
+             ("sneaky.py", "Cfg", "assign client_secret", None),
+             ("sneaky.py", "go", "default password", None),
+             ("sneaky.py", "go", "dict auth_token", None),
+             ("sneaky.py", "go", "keyword password", None)})
+
+    def test_inventory_reports_no_credential_failures(self):
+        inv = build_inventory()
+        self.assertIn("credential_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "hardcoded credential" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
