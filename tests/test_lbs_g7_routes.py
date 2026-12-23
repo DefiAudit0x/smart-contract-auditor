@@ -2110,6 +2110,63 @@ class TestG7WeakCipherScan(unittest.TestCase):
              if "weak cipher" in f], [])
 
 
+class TestG7DebugHookScan(unittest.TestCase):
+    """New debug-hook site must be pinned in KNOWN_DEBUG_HOOKS."""
+
+    def test_repo_debug_hooks_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_DEBUG_HOOKS, scan_debug_hooks)
+        sites = scan_debug_hooks()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_DEBUG_HOOKS))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_debug_hook_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_debug_hooks
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import pdb as dbg\n"
+                "from ipdb import set_trace as trace\n"
+                "def go(app, other):\n"
+                "    breakpoint()\n"
+                "    dbg.set_trace()\n"
+                "    trace()\n"
+                "    app.run(debug=True)\n"
+                "    app.debug = True\n"
+                "    other.breakpoint()\n"
+                "    other.set_trace()\n"
+                "    app.run(debug=False)\n"
+                "    return 'breakpoint pdb.set_trace debug=True only'\n")
+            (root / "shadow.py").write_text(
+                "def breakpoint():\n"
+                "    pass\n"
+                "def go():\n"
+                "    breakpoint()\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t():\n"
+                "    breakpoint()\n")
+            sites = scan_debug_hooks(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "breakpoint", None),
+             ("sneaky.py", "go", "pdb.set_trace", None),
+             ("sneaky.py", "go", "ipdb.set_trace", None),
+             ("sneaky.py", "go", "debug=True", None),
+             ("sneaky.py", "go", ".debug=True", None)})
+
+    def test_inventory_reports_no_debug_hook_failures(self):
+        inv = build_inventory()
+        self.assertIn("debug_hook_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "debug hook" in f], [])
+
 
 if __name__ == "__main__":
     unittest.main()
