@@ -3957,6 +3957,152 @@ def scan_weak_hash(root: Path | None = None) -> List[WeakHashSite]:
     return found
 
 
+# SQL string-building scan (OPEN-G7): SQL assembled by string
+# interpolation must not creep in outside the six-boundary chain;
+# literal SQL with bound parameters (``?``/``:name`` placeholders)
+# is the safe form and is not flagged.  A bare computed name as the
+# query argument is not flagged either: non-SQL ``.execute()``
+# receivers exist in this tree (e.g. ``chain.execute(run)``), and
+# the query's provenance cannot be proven statically.  That is an
+# explicit blind spot, as is the shared scope exclusion:
+# ``knowledge_base/`` is skipped, and its f-string UPDATE in
+# ``knowledge_base/db.py`` is therefore not pinned here.  Current
+# honest result in scope: zero sites, so KNOWN_SQL_STRING_BUILDING
+# is empty and any new string-built query fails the inventory.
+# Pinning does not close G7.
+
+# (relative path, mechanism) -> classification.  Exact pin of
+# today's tree; any new string-built SQL site fails the inventory.
+KNOWN_SQL_STRING_BUILDING = {}
+
+
+@dataclass
+class SqlStringSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified string-built SQL
+
+
+def scan_sql_string_building(
+        root: Path | None = None) -> List[SqlStringSite]:
+    """Flag production string-built SQL query sites.
+
+    ``.execute()``/``.executemany()``/``.executescript()`` on any
+    receiver count when the first argument is built by string
+    interpolation: an f-string, ``%``-formatting, ``str.format``/
+    ``format_map``, or concatenation involving a non-constant.
+    Alias-resolved SQLAlchemy ``text()`` counts the same way.
+    Literal SQL (including literal-only concatenation), bound
+    parameters, a bare computed name argument, a ``%`` inside a
+    literal (e.g. ``strftime('%s', ...)``), string mentions, and
+    test files do not count.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[SqlStringSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        sqlalchemy_names = {"sqlalchemy"}
+        bare_text = set()
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "sqlalchemy":
+                        sqlalchemy_names.add(a.asname or a.name)
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "sqlalchemy":
+                    for a in node.names:
+                        if a.name == "text":
+                            bare_text.add(a.asname or a.name)
+            elif isinstance(node, (ast.FunctionDef,
+                                   ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        shadowed.add(target.id)
+        bare_text -= shadowed
+
+        def is_str_const(node):
+            return isinstance(node, ast.Constant) \
+                and isinstance(node.value, str)
+
+        def building_kind(node):
+            """Interpolation kind building this expression, or None."""
+            if isinstance(node, ast.JoinedStr):
+                if any(isinstance(v, ast.FormattedValue)
+                       for v in node.values):
+                    return "f-string"
+                return None
+            if isinstance(node, ast.BinOp) \
+                    and isinstance(node.op, ast.Mod) \
+                    and (is_str_const(node.left)
+                         or isinstance(node.left, ast.JoinedStr)):
+                return "%-format"
+            if isinstance(node, ast.BinOp) \
+                    and isinstance(node.op, ast.Add):
+                if is_str_const(node.left) and is_str_const(node.right):
+                    return None
+                if building_kind(node.left) or building_kind(node.right):
+                    return building_kind(node.left) \
+                        or building_kind(node.right)
+                if is_str_const(node.left) or is_str_const(node.right) \
+                        or isinstance(node.left, ast.JoinedStr) \
+                        or isinstance(node.right, ast.JoinedStr):
+                    return "concat"
+                return None
+            if isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr in ("format", "format_map") \
+                    and (is_str_const(node.func.value)
+                         or isinstance(node.func.value, ast.JoinedStr)):
+                return f"str.{node.func.attr}"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(SqlStringSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_SQL_STRING_BUILDING.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call) and node.args:
+                kind = building_kind(node.args[0])
+                if kind is not None:
+                    func = node.func
+                    if isinstance(func, ast.Attribute) and func.attr in (
+                            "execute", "executemany", "executescript"):
+                        record(qual, f"{func.attr}({kind})",
+                               node.lineno)
+                    elif isinstance(func, ast.Name) \
+                            and func.id in bare_text:
+                        record(qual, f"text({kind})", node.lineno)
+                    elif isinstance(func, ast.Attribute) \
+                            and func.attr == "text" \
+                            and isinstance(func.value, ast.Name) \
+                            and func.value.id in sqlalchemy_names:
+                        record(qual, f"text({kind})", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -3989,6 +4135,7 @@ def build_inventory() -> Dict[str, object]:
     ipc_sites = scan_ipc_channels()
     tls_bypass_sites = scan_tls_bypass()
     weak_hash_sites = scan_weak_hash()
+    sql_string_sites = scan_sql_string_building()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -4178,6 +4325,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified weak hash {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_WEAK_HASH pin")
 
+    for s in sql_string_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified string-built SQL {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_SQL_STRING_BUILDING pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -4215,6 +4368,7 @@ def build_inventory() -> Dict[str, object]:
         "ipc_sites": ipc_sites,
         "tls_bypass_sites": tls_bypass_sites,
         "weak_hash_sites": weak_hash_sites,
+        "sql_string_sites": sql_string_sites,
     }
 
 

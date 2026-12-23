@@ -1887,5 +1887,63 @@ class TestG7WeakHashScan(unittest.TestCase):
              if "weak hash" in f], [])
 
 
+class TestG7SqlStringBuildingScan(unittest.TestCase):
+    """New string-built SQL site must be pinned in
+    KNOWN_SQL_STRING_BUILDING."""
+
+    def test_repo_sql_string_building_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_SQL_STRING_BUILDING, scan_sql_string_building)
+        sites = scan_sql_string_building()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_SQL_STRING_BUILDING))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_sql_string_building_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_sql_string_building
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import sqlalchemy as sa\n"
+                "from sqlalchemy import text as sql_text\n"
+                "def go(conn, uid, table, query, chain):\n"
+                "    conn.execute(f'SELECT * FROM t WHERE id={uid}')\n"
+                "    conn.execute('SELECT * FROM t WHERE id=%s' % uid)\n"
+                "    conn.executemany('DELETE FROM {}'.format(table), [])\n"
+                "    conn.executescript('DROP TABLE ' + table)\n"
+                "    sql_text(f'SELECT * FROM {table}')\n"
+                "    sa.text('SELECT {}'.format(table))\n"
+                "    conn.execute('SELECT * FROM t WHERE id=?', (uid,))\n"
+                "    conn.execute(\"SELECT strftime('%s','now')\")\n"
+                "    conn.execute('SELECT ' + 'id FROM t')\n"
+                "    conn.execute(query)\n"
+                "    chain.execute(uid)\n"
+                "    return 'execute(f-string) mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t(conn, uid):\n"
+                "    conn.execute(f'SELECT {uid}')\n")
+            sites = scan_sql_string_building(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "execute(f-string)", None),
+             ("sneaky.py", "go", "execute(%-format)", None),
+             ("sneaky.py", "go", "executemany(str.format)", None),
+             ("sneaky.py", "go", "executescript(concat)", None),
+             ("sneaky.py", "go", "text(f-string)", None),
+             ("sneaky.py", "go", "text(str.format)", None)})
+
+    def test_inventory_reports_no_sql_string_building_failures(self):
+        inv = build_inventory()
+        self.assertIn("sql_string_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "string-built SQL" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
