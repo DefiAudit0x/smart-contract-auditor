@@ -2168,5 +2168,58 @@ class TestG7DebugHookScan(unittest.TestCase):
              if "debug hook" in f], [])
 
 
+class TestG7JwtBypassScan(unittest.TestCase):
+    """New JWT-bypass site must be pinned in KNOWN_JWT_BYPASS."""
+
+    def test_repo_jwt_bypass_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_JWT_BYPASS, scan_jwt_bypass)
+        sites = scan_jwt_bypass()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_JWT_BYPASS))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_jwt_bypass_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_jwt_bypass
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import jwt as j\n"
+                "from jwt import decode as d\n"
+                "def go(token, key, other):\n"
+                "    j.decode(token, verify=False)\n"
+                "    d(token, options={'verify_signature': False})\n"
+                "    j.decode(token, algorithms=['none'])\n"
+                "    other(verify_signature=False)\n"
+                "    j.decode(token, key, algorithms=['HS256'])\n"
+                "    j.decode(token, key, algorithms=['HS256'],\n"
+                "             options={'verify_exp': True})\n"
+                "    other.decode(token, verify=False)\n"
+                "    return 'jwt.decode verify=False algorithms none'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import jwt\n"
+                "def t(token):\n"
+                "    jwt.decode(token, verify=False)\n")
+            sites = scan_jwt_bypass(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "jwt.decode verify=False", None),
+             ("sneaky.py", "go", "options verify_signature=False", None),
+             ("sneaky.py", "go", "algorithms none", None),
+             ("sneaky.py", "go", "verify_signature=False", None)})
+
+    def test_inventory_reports_no_jwt_bypass_failures(self):
+        inv = build_inventory()
+        self.assertIn("jwt_bypass_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "JWT verification bypass" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()

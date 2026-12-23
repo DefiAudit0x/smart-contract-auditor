@@ -4631,6 +4631,160 @@ def scan_debug_hooks(root: Path | None = None) -> List[DebugHookSite]:
     return found
 
 
+# JWT verification-bypass scan (OPEN-G7): token verification
+# must not be disabled unpinned outside the six-boundary
+# chain; an unverified JWT is forgeable by anyone.  Alias-
+# resolved PyJWT/jose ``decode`` with literal ``verify=False``,
+# a literal ``verify_signature=False`` keyword, an ``options``
+# dict literal with any ``verify_*`` key set to literal
+# ``False``, and an ``algorithms`` literal containing ``none``
+# count.  Properly verified decode (``algorithms=["HS256"]``),
+# ``verify_*=True`` options, unknown receivers, shadowed
+# names, string mentions and test files do not.  Computed
+# options/algorithms values and the shared scope exclusion
+# (``web_ui.py``, ``static_analysis/``, ``knowledge_base/``,
+# ``verification/``) are explicit blind spots.  Current honest
+# result in scope: zero sites, so KNOWN_JWT_BYPASS is empty
+# and any new JWT-bypass site fails the inventory.  Pinning
+# does not close G7.
+
+# (relative path, mechanism) -> classification.  Exact pin of
+# today's tree; any new JWT-bypass site fails the inventory.
+KNOWN_JWT_BYPASS = {}
+
+_JWT_DECODE_PATHS = {
+    "jwt.decode",
+    "jwt.api_jwt.decode",
+    "jose.jwt.decode",
+}
+
+
+@dataclass
+class JwtBypassSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified JWT bypass
+
+
+def scan_jwt_bypass(root: Path | None = None) -> List[JwtBypassSite]:
+    """Flag production JWT verification-bypass call shapes.
+
+    Alias-resolved PyJWT/jose ``decode`` with literal
+    ``verify=False``, literal ``verify_signature=False``, an
+    ``options`` dict literal disabling a ``verify_*`` check,
+    and an ``algorithms`` literal containing ``none`` count.
+    Verified decode, unknown receivers, shadowed names, string
+    mentions, and test files do not count.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[JwtBypassSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        bound = {}
+        bare = {}
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.asname:
+                        bound[a.asname] = a.name
+                    else:
+                        bound[a.name.split(".")[0]] = a.name.split(".")[0]
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    for a in node.names:
+                        full = f"{node.module}.{a.name}"
+                        if full in _JWT_DECODE_PATHS:
+                            bare[a.asname or a.name] = full
+                        else:
+                            bound[a.asname or a.name] = full
+            elif isinstance(node, (ast.FunctionDef,
+                                   ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        shadowed.add(target.id)
+        for name in shadowed:
+            bare.pop(name, None)
+            bound.pop(name, None)
+
+        def record(qual, mechanism, line):
+            found.append(JwtBypassSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_JWT_BYPASS.get((rel, mechanism))))
+
+        def resolve(node):
+            parts = []
+            while isinstance(node, ast.Attribute):
+                parts.append(node.attr)
+                node = node.value
+            if not isinstance(node, ast.Name) or node.id not in bound:
+                return None
+            return ".".join([bound[node.id]] + parts[::-1])
+
+        def is_false(node):
+            return isinstance(node, ast.Constant) and node.value is False
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute):
+                    full = resolve(node.func)
+                elif isinstance(node.func, ast.Name):
+                    full = bare.get(node.func.id)
+                else:
+                    full = None
+                for kw in node.keywords:
+                    if kw.arg == "verify" and is_false(kw.value):
+                        if full in _JWT_DECODE_PATHS:
+                            record(qual, f"{full} verify=False",
+                                   node.lineno)
+                    elif kw.arg == "verify_signature" and is_false(kw.value):
+                        record(qual, "verify_signature=False", node.lineno)
+                    elif kw.arg == "options" and isinstance(
+                            kw.value, ast.Dict):
+                        for key, value in zip(kw.value.keys,
+                                              kw.value.values):
+                            if (isinstance(key, ast.Constant)
+                                    and isinstance(key.value, str)
+                                    and key.value.startswith("verify_")
+                                    and is_false(value)):
+                                record(qual, f"options {key.value}=False",
+                                       node.lineno)
+                    elif kw.arg == "algorithms":
+                        values = []
+                        if isinstance(kw.value, (ast.List, ast.Tuple,
+                                                 ast.Set)):
+                            values = kw.value.elts
+                        elif isinstance(kw.value, ast.Constant):
+                            values = [kw.value]
+                        if any(isinstance(v, ast.Constant)
+                               and isinstance(v.value, str)
+                               and v.value.lower() == "none"
+                               for v in values):
+                            record(qual, "algorithms none", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -4668,6 +4822,7 @@ def build_inventory() -> Dict[str, object]:
     shell_command_sites = scan_shell_commands()
     weak_cipher_sites = scan_weak_cipher()
     debug_hook_sites = scan_debug_hooks()
+    jwt_bypass_sites = scan_jwt_bypass()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -4887,6 +5042,13 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified debug hook {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_DEBUG_HOOKS pin")
 
+    for s in jwt_bypass_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified JWT verification bypass "
+                f"{s.path}:{s.line} via {s.mechanism} "
+                f"outside KNOWN_JWT_BYPASS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -4929,6 +5091,7 @@ def build_inventory() -> Dict[str, object]:
         "shell_command_sites": shell_command_sites,
         "weak_cipher_sites": weak_cipher_sites,
         "debug_hook_sites": debug_hook_sites,
+        "jwt_bypass_sites": jwt_bypass_sites,
     }
 
 
