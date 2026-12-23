@@ -3799,6 +3799,164 @@ def scan_tls_bypass(root: Path | None = None) -> List[TlsBypassSite]:
     return found
 
 
+# Weak-hash scan (OPEN-G7): MD5/SHA-1 (and friends) must not creep
+# into integrity, identity, or key-derivation roles outside the
+# six-boundary chain.  A reference counts, not only a call, so
+# passing ``hashlib.md5`` as a digest constructor (e.g. to
+# ``hmac.new``) is pinned too.  ``hashlib.new``/``pbkdf2_hmac``
+# with a computed algorithm name count as well: the name cannot be
+# proven strong statically.  Strong literal names (sha256+) and
+# ``.md5()`` on an unknown receiver do not count.  The two current
+# sites are B2's API-mandated SHA-1 content header/readback in
+# b2_binding.py, pinned as-is; that is a provider checksum, not a
+# security hash choice, and pinning does not close G7.
+_LBS_WEAK_HASH = ("LBS-internal weak hash; B2 API-mandated SHA-1 "
+                  "content header/readback, not a security hash "
+                  "choice (OPEN-G7)")
+
+_WEAK_HASH_NAMES = ("md5", "sha1", "md4", "mdc2", "ripemd160",
+                    "whirlpool")
+
+# (relative path, mechanism) -> classification.  Exact pin of
+# today's tree; any new weak-hash site fails the inventory.
+KNOWN_WEAK_HASH = {
+    ("w1/lbs/b2_binding.py", "hashlib.sha1"): _LBS_WEAK_HASH,
+}
+
+
+@dataclass
+class WeakHashSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified weak hash
+
+
+def scan_weak_hash(root: Path | None = None) -> List[WeakHashSite]:
+    """Flag production weak-hash (MD5/SHA-1 family) sites.
+
+    Alias-resolved ``hashlib.md5``/``hashlib.sha1`` references and
+    bare from-imports count wherever they appear (call, argument,
+    assignment).  ``hashlib.new``/``hashlib.pbkdf2_hmac`` count
+    with a weak literal algorithm name or a computed one.
+    ``usedforsecurity=False`` on an alias-resolved hashlib call
+    counts as its own mechanism.  ``Crypto.Hash.MD5``/``SHA1``
+    (and Cryptodome) references count likewise.  Bare names
+    shadowed by a local definition are ignored.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[WeakHashSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        hashlib_names = {"hashlib"}
+        bare = {}
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "hashlib":
+                        hashlib_names.add(a.asname or a.name)
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "hashlib":
+                    for a in node.names:
+                        if a.name in ("md5", "sha1", "new",
+                                      "pbkdf2_hmac"):
+                            bare[a.asname or a.name] = \
+                                f"hashlib.{a.name}"
+                elif node.module in ("Crypto.Hash",
+                                     "Cryptodome.Hash"):
+                    for a in node.names:
+                        if a.name in ("MD5", "SHA1"):
+                            bare[a.asname or a.name] = \
+                                f"Crypto.Hash.{a.name}"
+            elif isinstance(node, (ast.FunctionDef,
+                                   ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        shadowed.add(target.id)
+        for name in shadowed:
+            bare.pop(name, None)
+
+        def canonical(node):
+            """Canonical weak-hash name for an expression, or None."""
+            if isinstance(node, ast.Name):
+                return bare.get(node.id)
+            if isinstance(node, ast.Attribute):
+                if isinstance(node.value, ast.Name) \
+                        and node.value.id in hashlib_names \
+                        and node.attr in ("md5", "sha1", "new",
+                                          "pbkdf2_hmac"):
+                    return f"hashlib.{node.attr}"
+                parts = []
+                cur = node
+                while isinstance(cur, ast.Attribute):
+                    parts.append(cur.attr)
+                    cur = cur.value
+                if isinstance(cur, ast.Name):
+                    parts.append(cur.id)
+                    dotted = ".".join(reversed(parts))
+                    for prefix in ("Crypto.Hash", "Cryptodome.Hash"):
+                        if dotted == f"{prefix}.MD5":
+                            return "Crypto.Hash.MD5"
+                        if dotted == f"{prefix}.SHA1":
+                            return "Crypto.Hash.SHA1"
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(WeakHashSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_WEAK_HASH.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                called = canonical(node.func)
+                if called in ("hashlib.new", "hashlib.pbkdf2_hmac"):
+                    if node.args and isinstance(node.args[0],
+                                                ast.Constant) \
+                            and isinstance(node.args[0].value, str):
+                        name = node.args[0].value.lower() \
+                            .replace("-", "").replace("_", "")
+                        if name in _WEAK_HASH_NAMES:
+                            record(qual, f"{called}('{name}')",
+                                   node.lineno)
+                    else:
+                        record(qual, f"{called}(computed)",
+                               node.lineno)
+                if called is not None and called.startswith("hashlib."):
+                    for kw in node.keywords:
+                        if kw.arg == "usedforsecurity" \
+                                and isinstance(kw.value, ast.Constant) \
+                                and kw.value.value is False:
+                            record(qual, "usedforsecurity=False",
+                                   node.lineno)
+            if isinstance(node, (ast.Attribute, ast.Name)):
+                ref = canonical(node)
+                if ref in ("hashlib.md5", "hashlib.sha1",
+                           "Crypto.Hash.MD5", "Crypto.Hash.SHA1"):
+                    record(qual, ref, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -3830,6 +3988,7 @@ def build_inventory() -> Dict[str, object]:
     tempfile_sites = scan_tempfile_creation()
     ipc_sites = scan_ipc_channels()
     tls_bypass_sites = scan_tls_bypass()
+    weak_hash_sites = scan_weak_hash()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -4013,6 +4172,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified TLS verification bypass {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_TLS_BYPASS pin")
 
+    for s in weak_hash_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified weak hash {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_WEAK_HASH pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -4049,6 +4214,7 @@ def build_inventory() -> Dict[str, object]:
         "tempfile_sites": tempfile_sites,
         "ipc_sites": ipc_sites,
         "tls_bypass_sites": tls_bypass_sites,
+        "weak_hash_sites": weak_hash_sites,
     }
 
 
