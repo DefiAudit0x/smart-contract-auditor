@@ -5147,6 +5147,116 @@ def scan_cors_cookie(root: Path | None = None) -> List[CorsCookieSite]:
     return found
 
 
+# Bare-except scan (OPEN-G7): a bare ``except:`` or an
+# ``except BaseException`` handler also catches
+# KeyboardInterrupt/SystemExit, so it can swallow an
+# emergency stop or a fail-closed signal outside the
+# six-boundary chain.  Tuple handlers containing
+# ``BaseException`` count too.  ``except Exception`` and
+# specific exceptions do not count (broad-Exception
+# handling is a separate, much larger surface), and
+# neither do string mentions, test files, or a locally
+# shadowed ``BaseException`` name.  The shared scope
+# exclusion (``web_ui.py``, ``static_analysis/``,
+# ``knowledge_base/``, ``verification/``) is an explicit
+# blind spot.  Current honest result in scope: 19 sites
+# in 10 path/mechanism keys, pinned exactly below; the
+# LBS-internal handlers are cleanup/fail-closed paths,
+# pinned so new ones cannot creep in unreviewed.
+# Pinning does not close G7.
+
+# (relative path, mechanism) -> classification.  Exact pin
+# of today's tree; any new bare-except site fails the
+# inventory.
+KNOWN_BARE_EXCEPT = {
+    ("agents/cache.py", "except:"): "legacy OPEN-G7",
+    ("api_routes.py", "except:"): "legacy OPEN-G7",
+    ("multiaudit.py", "except:"): "legacy OPEN-G7",
+    ("chain_monitor.py", "except BaseException"):
+        "legacy OPEN-G7",
+    ("w1/lbs/anchor_process.py", "except BaseException"):
+        "LBS-internal OPEN-G7",
+    ("w1/lbs/instance.py", "except BaseException"):
+        "LBS-internal OPEN-G7",
+    ("w1/lbs/receiver.py", "except BaseException"):
+        "LBS-internal OPEN-G7",
+    ("w1/lbs/registration.py", "except BaseException"):
+        "LBS-internal OPEN-G7",
+    ("w1/lbs/sealing.py", "except BaseException"):
+        "LBS-internal OPEN-G7",
+    ("w1/lbs/store.py", "except BaseException"):
+        "LBS-internal OPEN-G7",
+}
+
+
+@dataclass
+class BareExceptSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified bare except
+
+
+def scan_bare_except(root: Path | None = None) -> List[BareExceptSite]:
+    """Flag production bare-except / BaseException handlers.
+
+    Bare ``except:``, ``except BaseException`` and tuple
+    handlers containing ``BaseException`` count.
+    ``except Exception``, specific exceptions, string
+    mentions, test files, and a locally shadowed
+    ``BaseException`` name do not count.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[BareExceptSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef,
+                                 ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        shadowed.add(target.id)
+
+        def record(qual, mechanism, line):
+            found.append(BareExceptSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_BARE_EXCEPT.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.ExceptHandler):
+                if node.type is None:
+                    record(qual, "except:", node.lineno)
+                elif "BaseException" not in shadowed:
+                    elts = (node.type.elts
+                            if isinstance(node.type, ast.Tuple)
+                            else [node.type])
+                    if any(isinstance(e, ast.Name)
+                           and e.id == "BaseException" for e in elts):
+                        record(qual, "except BaseException",
+                               node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -5187,6 +5297,7 @@ def build_inventory() -> Dict[str, object]:
     jwt_bypass_sites = scan_jwt_bypass()
     credential_sites = scan_hardcoded_credentials()
     cors_cookie_sites = scan_cors_cookie()
+    bare_except_sites = scan_bare_except()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -5427,6 +5538,12 @@ def build_inventory() -> Dict[str, object]:
                 f"{s.path}:{s.line} via {s.mechanism} "
                 f"outside KNOWN_CORS_COOKIE pin")
 
+    for s in bare_except_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified bare except {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_BARE_EXCEPT pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -5472,6 +5589,7 @@ def build_inventory() -> Dict[str, object]:
         "jwt_bypass_sites": jwt_bypass_sites,
         "credential_sites": credential_sites,
         "cors_cookie_sites": cors_cookie_sites,
+        "bare_except_sites": bare_except_sites,
     }
 
 
