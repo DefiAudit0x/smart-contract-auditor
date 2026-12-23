@@ -4356,6 +4356,136 @@ def scan_shell_commands(root: Path | None = None) -> List[ShellCommandSite]:
     return found
 
 
+
+# Weak-cipher scan (OPEN-G7): legacy ciphers (DES/3DES, RC2/RC4,
+# Blowfish, CAST, IDEA, SEED) and ECB mode must not creep in
+# unpinned outside the six-boundary chain.  References count, not
+# only calls, so passing a weak constructor around is pinned.
+# Alias-resolved Crypto/Cryptodome and cryptography paths count;
+# AES/ChaCha20, authenticated modes, unknown receivers
+# (``other.DES``), shadowed names, string mentions and test files
+# do not.  Computed/dynamic cipher selection and the shared scope
+# exclusion (``web_ui.py``, ``static_analysis/``,
+# ``knowledge_base/``, ``verification/``) are explicit blind
+# spots.  Current honest result in scope: zero sites, so
+# KNOWN_WEAK_CIPHER is empty and any new weak-cipher site fails
+# the inventory.  Pinning does not close G7.
+
+# (relative path, mechanism) -> classification.  Exact pin of
+# today's tree; any new weak-cipher site fails the inventory.
+KNOWN_WEAK_CIPHER = {}
+
+_WEAK_CIPHER_PATHS = {
+    f"{pkg}.Cipher.{name}"
+    for pkg in ("Crypto", "Cryptodome")
+    for name in ("DES", "DES3", "ARC2", "ARC4", "Blowfish", "CAST")
+} | {
+    "cryptography.hazmat.primitives.ciphers.algorithms." + name
+    for name in ("TripleDES", "ARC4", "Blowfish", "IDEA", "SEED",
+                 "CAST5")
+} | {"cryptography.hazmat.primitives.ciphers.modes.ECB"}
+
+
+@dataclass
+class WeakCipherSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified weak cipher
+
+
+def scan_weak_cipher(root: Path | None = None) -> List[WeakCipherSite]:
+    """Flag production weak-cipher and ECB-mode references.
+
+    Alias-resolved ``Crypto``/``Cryptodome`` cipher modules,
+    ``cryptography`` weak algorithms and ECB mode count, as module
+    attributes and as bare from-imports; any ``MODE_ECB``
+    attribute counts.  Strong ciphers, authenticated modes,
+    unknown receivers, shadowed names, string mentions, and test
+    files do not count.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[WeakCipherSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        bound = {}
+        bare = {}
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.asname:
+                        bound[a.asname] = a.name
+                    else:
+                        bound[a.name.split(".")[0]] = a.name.split(".")[0]
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    for a in node.names:
+                        full = f"{node.module}.{a.name}"
+                        if full in _WEAK_CIPHER_PATHS:
+                            bare[a.asname or a.name] = full
+                        else:
+                            bound[a.asname or a.name] = full
+            elif isinstance(node, (ast.FunctionDef,
+                                   ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        shadowed.add(target.id)
+        for name in shadowed:
+            bare.pop(name, None)
+            bound.pop(name, None)
+
+        def record(qual, mechanism, line):
+            found.append(WeakCipherSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_WEAK_CIPHER.get((rel, mechanism))))
+
+        def resolve(node):
+            parts = []
+            while isinstance(node, ast.Attribute):
+                parts.append(node.attr)
+                node = node.value
+            if not isinstance(node, ast.Name) or node.id not in bound:
+                return None
+            return ".".join([bound[node.id]] + parts[::-1])
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Attribute):
+                full = resolve(node)
+                if full in _WEAK_CIPHER_PATHS:
+                    record(qual, full, node.lineno)
+                    return
+                if node.attr == "MODE_ECB":
+                    record(qual, "MODE_ECB", node.lineno)
+                    return
+            elif isinstance(node, ast.Name):
+                full = bare.get(node.id) or bound.get(node.id)
+                if full in _WEAK_CIPHER_PATHS:
+                    record(qual, full, node.lineno)
+                    return
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -4391,6 +4521,7 @@ def build_inventory() -> Dict[str, object]:
     sql_string_sites = scan_sql_string_building()
     unsafe_xml_sites = scan_unsafe_xml()
     shell_command_sites = scan_shell_commands()
+    weak_cipher_sites = scan_weak_cipher()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -4598,6 +4729,12 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified shell command {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_SHELL_COMMANDS pin")
 
+    for s in weak_cipher_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified weak cipher {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_WEAK_CIPHER pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -4638,6 +4775,7 @@ def build_inventory() -> Dict[str, object]:
         "sql_string_sites": sql_string_sites,
         "unsafe_xml_sites": unsafe_xml_sites,
         "shell_command_sites": shell_command_sites,
+        "weak_cipher_sites": weak_cipher_sites,
     }
 
 
