@@ -1945,5 +1945,59 @@ class TestG7SqlStringBuildingScan(unittest.TestCase):
              if "string-built SQL" in f], [])
 
 
+class TestG7UnsafeXmlScan(unittest.TestCase):
+    """New unsafe XML parsing site must be pinned in KNOWN_UNSAFE_XML."""
+
+    def test_repo_unsafe_xml_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_UNSAFE_XML, scan_unsafe_xml)
+        sites = scan_unsafe_xml()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_UNSAFE_XML))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_unsafe_xml_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_unsafe_xml
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import xml.etree.ElementTree as ET\n"
+                "import xml.dom.minidom\n"
+                "from xml.sax import parseString as sax_parse\n"
+                "from lxml import etree as LET\n"
+                "import defusedxml.ElementTree as DET\n"
+                "def go(data, other):\n"
+                "    ET.fromstring(data)\n"
+                "    xml.dom.minidom.parseString(data)\n"
+                "    sax_parse(data)\n"
+                "    LET.XMLParser()\n"
+                "    DET.fromstring(data)\n"
+                "    other.parse(data)\n"
+                "    return 'ET.fromstring mentioned only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import xml.etree.ElementTree as ET\n"
+                "def t(data):\n"
+                "    ET.fromstring(data)\n")
+            sites = scan_unsafe_xml(root)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "xml.etree.ElementTree.fromstring", None),
+             ("sneaky.py", "go", "xml.dom.minidom.parseString", None),
+             ("sneaky.py", "go", "xml.sax.parseString", None),
+             ("sneaky.py", "go", "lxml.etree.XMLParser", None)})
+
+    def test_inventory_reports_no_unsafe_xml_failures(self):
+        inv = build_inventory()
+        self.assertIn("unsafe_xml_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "unsafe XML" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
