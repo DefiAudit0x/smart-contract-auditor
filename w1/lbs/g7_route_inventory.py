@@ -5449,6 +5449,127 @@ def scan_assert_guards(
     return found
 
 
+KNOWN_INTROSPECTION = {
+    ("mini_review.py", "globals() call"):
+        "legacy non-LBS: reach module function shadowed by parameter, OPEN-G7",
+    ("w1/k13_evidence.py", "dir() call"):
+        "K13 guard enumerates os attributes to deny, OPEN-G7",
+    ("w1/cli.py", "vars() call"):
+        "legacy CLI reads argparse namespace, OPEN-G7",
+    ("w1/lbs/sealing.py", "__code__ attribute"):
+        "LBS-internal: loaded package code identity check, OPEN-G7",
+    ("w1/lbs/service.py", "__dict__ attribute"):
+        "LBS-internal: config dataclass encoding, OPEN-G7",
+    ("w1/lbs/stage3a.py", "globals() call"):
+        "LBS-internal: module __all__ construction, OPEN-G7",
+    ("w1/store.py", "vars() call"):
+        "legacy store enumerates model types, OPEN-G7",
+}
+
+_INTROSPECTION_DUNDERS = frozenset({
+    "__class__", "__subclasses__", "__dict__", "__globals__",
+    "__builtins__", "__code__", "__closure__", "__base__",
+    "__bases__", "__mro__",
+})
+_INTROSPECTION_CALLS = frozenset({"globals", "locals", "vars", "dir"})
+
+
+@dataclass
+class IntrospectionSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified introspection
+
+
+def scan_introspection(
+        root: Path | None = None) -> List[IntrospectionSite]:
+    """Flag production namespace/class-graph/code introspection.
+
+    Dunder attribute access (``__class__``, ``__subclasses__``,
+    ``__dict__``, ``__globals__``, ``__builtins__``, ``__code__``,
+    ``__closure__``, ``__base__``, ``__bases__``, ``__mro__``) and
+    bare ``globals()``/``locals()``/``vars()``/``dir()`` calls reach
+    namespaces, class graphs, and code objects outside the
+    six-boundary chain, so they can be used to locate or mutate
+    gate state without a permit.  Locally shadowed builtin names,
+    string mentions, ordinary dunders such as ``__name__``, and
+    tests do not count.  Computed ``getattr`` names and
+    ``inspect``-module routes are blind spots, as are the shared
+    scope exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``); OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[IntrospectionSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(IntrospectionSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_INTROSPECTION.get((rel, mechanism))))
+
+        def defined_names(body):
+            names = set()
+            for stmt in body:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                     ast.ClassDef)):
+                    names.add(stmt.name)
+                elif isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
+                        names.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(stmt, ast.ImportFrom):
+                    for alias in stmt.names:
+                        names.add(alias.asname or alias.name)
+                else:
+                    for node in ast.walk(stmt):
+                        if (isinstance(node, ast.Name)
+                                and isinstance(node.ctx, ast.Store)):
+                            names.add(node.id)
+            return names
+
+        module_shadowed = defined_names(tree.body) & _INTROSPECTION_CALLS
+
+        def visit(node, qual, shadowed):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qual = qual + (node.name,)
+                params = {a.arg for a in (list(node.args.posonlyargs)
+                                          + list(node.args.args)
+                                          + list(node.args.kwonlyargs))}
+                if node.args.vararg:
+                    params.add(node.args.vararg.arg)
+                if node.args.kwarg:
+                    params.add(node.args.kwarg.arg)
+                shadowed = shadowed | (params & _INTROSPECTION_CALLS) | (
+                    defined_names(node.body) & _INTROSPECTION_CALLS)
+            elif isinstance(node, ast.ClassDef):
+                qual = qual + (node.name,)
+            if (isinstance(node, ast.Attribute)
+                    and node.attr in _INTROSPECTION_DUNDERS):
+                record(qual, f"{node.attr} attribute", node.lineno)
+            elif (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in _INTROSPECTION_CALLS
+                    and node.func.id not in shadowed):
+                record(qual, f"{node.func.id}() call", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual, shadowed)
+
+        visit(tree, (), module_shadowed)
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -5492,6 +5613,7 @@ def build_inventory() -> Dict[str, object]:
     bare_except_sites = scan_bare_except()
     exception_swallow_sites = scan_exception_swallow()
     assert_guard_sites = scan_assert_guards()
+    introspection_sites = scan_introspection()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -5752,6 +5874,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_ASSERT_GUARDS pin")
 
+    for s in introspection_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified introspection {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_INTROSPECTION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -5800,6 +5929,7 @@ def build_inventory() -> Dict[str, object]:
         "bare_except_sites": bare_except_sites,
         "exception_swallow_sites": exception_swallow_sites,
         "assert_guard_sites": assert_guard_sites,
+        "introspection_sites": introspection_sites,
     }
 
 
