@@ -2754,5 +2754,64 @@ class TestG7ImportHookScan(unittest.TestCase):
              if "import hook" in f], [])
 
 
+
+class TestG7ProcessStateScan(unittest.TestCase):
+    """New process-state site must be pinned in KNOWN_PROCESS_STATE."""
+
+    def test_repo_process_state_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_PROCESS_STATE, scan_process_state)
+        sites = scan_process_state()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_PROCESS_STATE))
+        self.assertEqual(len(sites), 4)
+
+    def test_unpinned_process_state_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_process_state
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os as operating\n"
+                "import resource as res\n"
+                "import sys as system\n"
+                "from os import umask as set_mask\n"
+                "from locale import setlocale\n"
+                "def go(limit):\n"
+                "    operating.chdir('/tmp')\n"
+                "    set_mask(0)\n"
+                "    res.setrlimit(res.RLIMIT_CPU, limit)\n"
+                "    system.setrecursionlimit(10000)\n"
+                "    setlocale(0, 'C')\n"
+                "    here = operating.getcwd()\n"
+                "    current = res.getrlimit(res.RLIMIT_CPU)\n"
+                "    depth = system.getrecursionlimit()\n"
+                "    return here, current, depth, 'os.chdir only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import os\n"
+                "def t():\n"
+                "    os.chdir('/tmp')\n")
+            sites = scan_process_state(root)
+        self.assertEqual(len(sites), 5)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "os.chdir", None),
+             ("sneaky.py", "go", "os.umask", None),
+             ("sneaky.py", "go", "resource.setrlimit", None),
+             ("sneaky.py", "go", "sys.setrecursionlimit", None),
+             ("sneaky.py", "go", "locale.setlocale", None)})
+
+    def test_inventory_reports_no_process_state_failures(self):
+        inv = build_inventory()
+        self.assertIn("process_state_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "process state" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
