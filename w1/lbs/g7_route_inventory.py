@@ -5839,6 +5839,210 @@ def scan_warning_suppression(
     return found
 
 
+KNOWN_IMPORT_HOOKS = {
+    ("analyzers/plugin_system.py", "exec_module() call"):
+        "legacy non-LBS: plugin loader executes the loaded module, "
+        "OPEN-G7",
+    ("mini_review.py", "exec_module() call"):
+        "legacy non-LBS: review loader executes the loaded module, "
+        "OPEN-G7",
+}
+
+_IMPORT_HOOK_TABLES = frozenset({
+    "modules", "meta_path", "path_hooks", "path_importer_cache",
+})
+_TABLE_MUTATORS = frozenset({
+    "append", "extend", "insert", "remove", "pop", "clear", "update",
+    "setdefault", "sort", "reverse", "__setitem__", "__delitem__",
+})
+_IMPORTLIB_FUNCTIONS = frozenset({"invalidate_caches", "reload"})
+_FINDER_LOADER_NAMES = frozenset({
+    "MetaPathFinder", "PathEntryFinder", "Finder", "Loader",
+    "SourceLoader", "ExtensionLoader", "SourceFileLoader",
+    "SourcelessFileLoader", "ExtensionFileLoader", "FileFinder",
+    "NamespaceLoader", "BuiltinImporter", "FrozenImporter",
+    "PathFinder", "WindowsRegistryFinder",
+})
+_LOADER_CALLS = frozenset({"exec_module", "create_module", "find_spec"})
+
+
+@dataclass
+class ImportHookSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified import hook
+
+
+def scan_import_hooks(
+        root: Path | None = None) -> List[ImportHookSite]:
+    """Flag production import-system tampering routes.
+
+    The dynamic-load scan pins computed imports and the import-path
+    scan pins ``sys.path`` mutation, but neither sees mutation of
+    ``sys.modules``/``sys.meta_path``/``sys.path_hooks``/
+    ``sys.path_importer_cache``, ``importlib.invalidate_caches`` or
+    ``importlib.reload``, ``importlib.abc``/``importlib.machinery``
+    finder/loader hooks, loader ``exec_module``/``create_module``/
+    ``find_spec`` calls, or assignment to ``builtins.__import__``.
+    Any of those can substitute the module a gate import resolves
+    to, outside the six-boundary chain.  Alias-aware for
+    ``sys``/``importlib``/``builtins`` imports and from-imports of
+    the tables and functions; literal module receivers also count,
+    since an injected global needs no import.  Reads of the tables,
+    ordinary imports, string mentions, and tests do not count.
+    Computed ``getattr`` names, module aliasing by assignment, and
+    entry-point registration are blind spots, as are the shared
+    scope exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``); OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[ImportHookSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        sys_names = {"sys"}
+        importlib_names = {"importlib"}
+        builtins_names = {"builtins"}
+        submodule_names = {"abc": set(), "machinery": set()}
+        bare_tables = {}
+        bare_functions = {}
+        bare_finder_loader = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "sys":
+                        sys_names.add(alias.asname or "sys")
+                    elif alias.name == "importlib":
+                        importlib_names.add(alias.asname or "importlib")
+                    elif alias.name == "builtins":
+                        builtins_names.add(alias.asname or "builtins")
+                    elif alias.name in ("importlib.abc",
+                                        "importlib.machinery"):
+                        sub = alias.name.split(".", 1)[1]
+                        if alias.asname:
+                            submodule_names[sub].add(alias.asname)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                if node.module == "sys":
+                    for alias in node.names:
+                        if alias.name in _IMPORT_HOOK_TABLES:
+                            bare_tables[alias.asname or alias.name] = (
+                                alias.name)
+                elif node.module == "importlib":
+                    for alias in node.names:
+                        if alias.name in _IMPORTLIB_FUNCTIONS:
+                            bare_functions[alias.asname or alias.name] = (
+                                "importlib." + alias.name)
+                        elif alias.name in submodule_names:
+                            submodule_names[alias.name].add(
+                                alias.asname or alias.name)
+                elif node.module in ("importlib.abc",
+                                     "importlib.machinery"):
+                    sub = node.module.split(".", 1)[1]
+                    for alias in node.names:
+                        if alias.name in _FINDER_LOADER_NAMES:
+                            bare_finder_loader[
+                                alias.asname or alias.name] = (
+                                f"importlib.{sub}.{alias.name}")
+
+        def record(qual, mechanism, line):
+            found.append(ImportHookSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_IMPORT_HOOKS.get((rel, mechanism))))
+
+        def table_of(node):
+            """Import-hook table name an expression denotes, or None."""
+            if isinstance(node, ast.Name):
+                return bare_tables.get(node.id)
+            if (isinstance(node, ast.Attribute)
+                    and node.attr in _IMPORT_HOOK_TABLES
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in sys_names):
+                return node.attr
+            return None
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Attribute):
+                if (node.attr in _IMPORT_HOOK_TABLES
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id in sys_names
+                        and isinstance(node.ctx, (ast.Store, ast.Del))):
+                    record(qual, f"sys.{node.attr} mutation",
+                           node.lineno)
+                elif (node.attr in _IMPORTLIB_FUNCTIONS
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id in importlib_names
+                        and isinstance(node.ctx, ast.Load)):
+                    record(qual, "importlib." + node.attr, node.lineno)
+                elif (node.attr == "__import__"
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id in builtins_names
+                        and isinstance(node.ctx, (ast.Store, ast.Del))):
+                    record(qual, "builtins.__import__ assignment",
+                           node.lineno)
+                elif (node.attr in _FINDER_LOADER_NAMES
+                        and isinstance(node.ctx, ast.Load)):
+                    receiver = node.value
+                    sub = None
+                    if isinstance(receiver, ast.Name):
+                        for name, names in submodule_names.items():
+                            if receiver.id in names:
+                                sub = name
+                    elif (isinstance(receiver, ast.Attribute)
+                            and receiver.attr in submodule_names
+                            and isinstance(receiver.value, ast.Name)
+                            and receiver.value.id in importlib_names):
+                        sub = receiver.attr
+                    if sub is not None:
+                        record(qual, f"importlib.{sub}.{node.attr}",
+                               node.lineno)
+            elif isinstance(node, ast.Subscript):
+                table = table_of(node.value)
+                if (table is not None
+                        and isinstance(node.ctx, (ast.Store, ast.Del))):
+                    record(qual, f"sys.{table} mutation", node.lineno)
+            elif isinstance(node, ast.Name):
+                if (node.id in bare_functions
+                        and isinstance(node.ctx, ast.Load)):
+                    record(qual, bare_functions[node.id], node.lineno)
+                elif (node.id in bare_finder_loader
+                        and isinstance(node.ctx, ast.Load)):
+                    record(qual, bare_finder_loader[node.id],
+                           node.lineno)
+                elif (node.id == "__import__"
+                        and isinstance(node.ctx, (ast.Store, ast.Del))):
+                    record(qual, "builtins.__import__ assignment",
+                           node.lineno)
+            elif isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Attribute):
+                    if func.attr in _LOADER_CALLS:
+                        record(qual, f"{func.attr}() call", node.lineno)
+                    elif func.attr in _TABLE_MUTATORS:
+                        table = table_of(func.value)
+                        if table is not None:
+                            record(qual, f"sys.{table} mutation",
+                                   node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -5885,6 +6089,7 @@ def build_inventory() -> Dict[str, object]:
     introspection_sites = scan_introspection()
     inspect_route_sites = scan_inspect_routes()
     warning_suppression_sites = scan_warning_suppression()
+    import_hook_sites = scan_import_hooks()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -6166,6 +6371,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_WARNING_SUPPRESSION pin")
 
+    for s in import_hook_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified import hook {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_IMPORT_HOOKS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -6217,6 +6429,7 @@ def build_inventory() -> Dict[str, object]:
         "introspection_sites": introspection_sites,
         "inspect_route_sites": inspect_route_sites,
         "warning_suppression_sites": warning_suppression_sites,
+        "import_hook_sites": import_hook_sites,
     }
 
 
