@@ -2399,5 +2399,76 @@ class TestG7BareExceptScan(unittest.TestCase):
              if "bare except" in f], [])
 
 
+
+class TestG7ExceptionSwallowScan(unittest.TestCase):
+    """New silent swallow must be pinned in KNOWN_EXCEPTION_SWALLOW."""
+
+    def test_repo_exception_swallow_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_EXCEPTION_SWALLOW, scan_exception_swallow)
+        sites = scan_exception_swallow()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_EXCEPTION_SWALLOW))
+        self.assertEqual(len(sites), 101)
+
+    def test_unpinned_exception_swallow_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_exception_swallow
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "def go():\n"
+                "    try:\n"
+                "        pass\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "    try:\n"
+                "        pass\n"
+                "    except (ValueError, TypeError):\n"
+                "        pass\n"
+                "    try:\n"
+                "        pass\n"
+                "    except:\n"
+                "        pass\n"
+                "    try:\n"
+                "        pass\n"
+                "    except ValueError:\n"
+                "        raise\n"
+                "    try:\n"
+                "        pass\n"
+                "    except OSError:\n"
+                "        print('logged')\n"
+                "    try:\n"
+                "        pass\n"
+                "    except KeyError:\n"
+                "        return None\n"
+                "    return 'except Exception: pass only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t():\n"
+                "    try:\n"
+                "        pass\n"
+                "    except Exception:\n"
+                "        pass\n")
+            sites = scan_exception_swallow(root)
+        self.assertEqual(len(sites), 3)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "except Exception: pass", None),
+             ("sneaky.py", "go",
+              "except (ValueError, TypeError): pass", None),
+             ("sneaky.py", "go", "except: pass", None)})
+
+    def test_inventory_reports_no_exception_swallow_failures(self):
+        inv = build_inventory()
+        self.assertIn("exception_swallow_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "exception swallow" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
