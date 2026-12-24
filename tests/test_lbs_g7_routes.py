@@ -2470,5 +2470,53 @@ class TestG7ExceptionSwallowScan(unittest.TestCase):
              if "exception swallow" in f], [])
 
 
+
+class TestG7AssertGuardScan(unittest.TestCase):
+    """New assert/__debug__ guard must be pinned in KNOWN_ASSERT_GUARDS."""
+
+    def test_repo_assert_guards_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_ASSERT_GUARDS, scan_assert_guards)
+        sites = scan_assert_guards()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_ASSERT_GUARDS))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_assert_guard_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_assert_guards
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "def go(allowed):\n"
+                "    assert allowed\n"
+                "    if __debug__ and not allowed:\n"
+                "        raise PermissionError\n"
+                "    if not allowed:\n"
+                "        raise PermissionError\n"
+                "    obj.__debug__ = True\n"
+                "    return 'assert __debug__ only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t():\n"
+                "    assert True\n")
+            sites = scan_assert_guards(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "assert statement", None),
+             ("sneaky.py", "go", "__debug__ reference", None)})
+
+    def test_inventory_reports_no_assert_guard_failures(self):
+        inv = build_inventory()
+        self.assertIn("assert_guard_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "assert guard" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
