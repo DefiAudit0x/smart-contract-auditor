@@ -5387,6 +5387,68 @@ def scan_exception_swallow(
     return found
 
 
+
+KNOWN_ASSERT_GUARDS = {}
+
+
+@dataclass
+class AssertGuardSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified assert guard
+
+
+def scan_assert_guards(
+        root: Path | None = None) -> List[AssertGuardSite]:
+    """Flag production ``assert`` statements and ``__debug__`` uses.
+
+    Python removes assert statements and sets ``__debug__`` to
+    ``False`` under ``-O``, so a fail-closed check expressed either
+    way can vanish in optimized deployment.  String mentions,
+    comments, attributes or assignments named ``__debug__``, and
+    explicit raise-based checks do not count.  Dynamically
+    generated code and checks hidden behind helper functions are
+    blind spots.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[AssertGuardSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(AssertGuardSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_ASSERT_GUARDS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Assert):
+                record(qual, "assert statement", node.lineno)
+            elif (isinstance(node, ast.Name)
+                    and node.id == "__debug__"
+                    and isinstance(node.ctx, ast.Load)):
+                record(qual, "__debug__ reference", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -5429,6 +5491,7 @@ def build_inventory() -> Dict[str, object]:
     cors_cookie_sites = scan_cors_cookie()
     bare_except_sites = scan_bare_except()
     exception_swallow_sites = scan_exception_swallow()
+    assert_guard_sites = scan_assert_guards()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -5682,6 +5745,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_EXCEPTION_SWALLOW pin")
 
+    for s in assert_guard_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified assert guard {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_ASSERT_GUARDS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -5729,6 +5799,7 @@ def build_inventory() -> Dict[str, object]:
         "cors_cookie_sites": cors_cookie_sites,
         "bare_except_sites": bare_except_sites,
         "exception_swallow_sites": exception_swallow_sites,
+        "assert_guard_sites": assert_guard_sites,
     }
 
 
