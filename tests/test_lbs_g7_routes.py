@@ -2873,5 +2873,64 @@ class TestG7ExecutionHookScan(unittest.TestCase):
              if "execution hook" in f], [])
 
 
+class TestG7FinalizerHookScan(unittest.TestCase):
+    """New finalizer-hook site must be pinned in KNOWN_FINALIZER_HOOKS."""
+
+    def test_repo_finalizer_hooks_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_FINALIZER_HOOKS, scan_finalizer_hooks)
+        sites = scan_finalizer_hooks()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_FINALIZER_HOOKS))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_finalizer_hook_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_finalizer_hooks
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import weakref as wr\n"
+                "import gc as collector\n"
+                "import os as operating\n"
+                "from weakref import finalize as fin\n"
+                "class Holder:\n"
+                "    def __del__(self):\n"
+                "        pass\n"
+                "def go(obj, hook):\n"
+                "    wr.finalize(obj, hook)\n"
+                "    fin(obj, hook)\n"
+                "    wr.ref(obj, hook)\n"
+                "    collector.callbacks.append(hook)\n"
+                "    operating.register_at_fork(after_in_child=hook)\n"
+                "    plain = wr.ref(obj)\n"
+                "    refs = collector.get_referrers(obj)\n"
+                "    return plain, refs, 'weakref.finalize only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import weakref\n"
+                "def t(obj, hook):\n"
+                "    weakref.finalize(obj, hook)\n")
+            sites = scan_finalizer_hooks(root)
+        self.assertEqual(len(sites), 6)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "Holder", "__del__ definition", None),
+             ("sneaky.py", "go", "weakref.finalize", None),
+             ("sneaky.py", "go", "weakref.ref callback", None),
+             ("sneaky.py", "go", "gc.callbacks mutation", None),
+             ("sneaky.py", "go", "os.register_at_fork", None)})
+
+    def test_inventory_reports_no_finalizer_hook_failures(self):
+        inv = build_inventory()
+        self.assertIn("finalizer_hook_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "finalizer hook" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
