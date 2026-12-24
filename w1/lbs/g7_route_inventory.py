@@ -5670,6 +5670,175 @@ def scan_inspect_routes(
     return found
 
 
+KNOWN_WARNING_SUPPRESSION = {
+    ("env_check.py", "warnings.filterwarnings"):
+        "legacy non-LBS: deprecation warnings suppressed at import, "
+        "OPEN-G7",
+    ("w1/k13_evidence.py", "logging.disable"):
+        "K13 evidence guard: legacy client logging suppressed with "
+        "restore callback, OPEN-G7",
+}
+
+_WARNING_FUNCTIONS = frozenset({
+    "filterwarnings", "simplefilter", "resetwarnings",
+    "catch_warnings",
+})
+_WARNING_HOOKS = frozenset({"showwarning", "formatwarning"})
+_WARNOPTIONS_MUTATORS = frozenset({
+    "append", "extend", "insert", "remove", "pop", "clear",
+    "__setitem__", "__delitem__",
+})
+
+
+@dataclass
+class WarningSuppressionSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified warning suppression
+
+
+def scan_warning_suppression(
+        root: Path | None = None) -> List[WarningSuppressionSite]:
+    """Flag production warning/logging suppression routes.
+
+    ``warnings.filterwarnings``/``simplefilter``/``resetwarnings``/
+    ``catch_warnings``, assignment to ``warnings.showwarning`` or
+    ``warnings.formatwarning``, mutation of ``sys.warnoptions``,
+    ``logging.disable`` references, and ``logger.disabled = True``
+    can silence warnings or log records outside the six-boundary
+    chain, so a fail-closed check could lose its only visible
+    trace.  Alias-aware for ``import warnings``/``logging``/``sys``
+    and from-imports of the warning/logging functions; literal
+    module receivers also count, since an injected global needs no
+    import.  ``warnings.warn``, ``logger.disabled = False``,
+    non-logger ``.disabled = True``, string mentions, and tests do
+    not count.  Computed ``getattr`` names, module aliasing by
+    assignment, level-based suppression via ``setLevel``, and
+    environment warning options are blind spots, as are the shared
+    scope exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``); OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[WarningSuppressionSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {"warnings": {"warnings"},
+                        "logging": {"logging"},
+                        "sys": {"sys"}}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in module_names:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                if node.module == "warnings":
+                    for alias in node.names:
+                        if alias.name in _WARNING_FUNCTIONS:
+                            bare_names[alias.asname or alias.name] = (
+                                "warnings." + alias.name)
+                elif node.module == "logging":
+                    for alias in node.names:
+                        if alias.name == "disable":
+                            bare_names[alias.asname or alias.name] = (
+                                "logging.disable")
+
+        def record(qual, mechanism, line):
+            found.append(WarningSuppressionSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_WARNING_SUPPRESSION.get((rel, mechanism))))
+
+        def receiver_module(node):
+            if isinstance(node, ast.Name):
+                for module, names in module_names.items():
+                    if node.id in names:
+                        return module
+            return None
+
+        def is_logger_receiver(node):
+            if isinstance(node, ast.Name):
+                name = node.id
+            elif isinstance(node, ast.Attribute):
+                name = node.attr
+            elif isinstance(node, ast.Call):
+                func = node.func
+                return ((isinstance(func, ast.Attribute)
+                         and func.attr == "getLogger")
+                        or (isinstance(func, ast.Name)
+                            and func.id == "getLogger"))
+            else:
+                return False
+            return (name in {"logger", "_logger", "LOGGER", "log",
+                             "_log"}
+                    or name.lower().endswith("logger"))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Attribute):
+                module = receiver_module(node.value)
+                if (module == "warnings"
+                        and node.attr in _WARNING_FUNCTIONS
+                        and isinstance(node.ctx, ast.Load)):
+                    record(qual, "warnings." + node.attr, node.lineno)
+                elif (module == "warnings"
+                        and node.attr in _WARNING_HOOKS
+                        and isinstance(node.ctx, (ast.Store, ast.Del))):
+                    record(qual, "warnings." + node.attr + " assignment",
+                           node.lineno)
+                elif (module == "logging" and node.attr == "disable"
+                        and isinstance(node.ctx, ast.Load)):
+                    record(qual, "logging.disable", node.lineno)
+                elif (module == "sys" and node.attr == "warnoptions"
+                        and isinstance(node.ctx, (ast.Store, ast.Del))):
+                    record(qual, "sys.warnoptions mutation",
+                           node.lineno)
+            elif (isinstance(node, ast.Name)
+                    and node.id in bare_names
+                    and isinstance(node.ctx, ast.Load)):
+                record(qual, bare_names[node.id], node.lineno)
+            elif isinstance(node, ast.Call):
+                func = node.func
+                if (isinstance(func, ast.Attribute)
+                        and func.attr in _WARNOPTIONS_MUTATORS
+                        and isinstance(func.value, ast.Attribute)
+                        and func.value.attr == "warnoptions"
+                        and receiver_module(func.value.value) == "sys"):
+                    record(qual, "sys.warnoptions mutation",
+                           node.lineno)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = (node.targets if isinstance(node, ast.Assign)
+                           else [node.target])
+                value = node.value
+                if (isinstance(value, ast.Constant)
+                        and value.value is True):
+                    for target in targets:
+                        if (isinstance(target, ast.Attribute)
+                                and target.attr == "disabled"
+                                and is_logger_receiver(target.value)):
+                            record(qual, "logger.disabled assignment",
+                                   node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -5715,6 +5884,7 @@ def build_inventory() -> Dict[str, object]:
     assert_guard_sites = scan_assert_guards()
     introspection_sites = scan_introspection()
     inspect_route_sites = scan_inspect_routes()
+    warning_suppression_sites = scan_warning_suppression()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -5989,6 +6159,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_INSPECT_ROUTES pin")
 
+    for s in warning_suppression_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified warning suppression {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_WARNING_SUPPRESSION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -6039,6 +6216,7 @@ def build_inventory() -> Dict[str, object]:
         "assert_guard_sites": assert_guard_sites,
         "introspection_sites": introspection_sites,
         "inspect_route_sites": inspect_route_sites,
+        "warning_suppression_sites": warning_suppression_sites,
     }
 
 
