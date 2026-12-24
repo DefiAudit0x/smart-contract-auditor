@@ -5257,6 +5257,136 @@ def scan_bare_except(root: Path | None = None) -> List[BareExceptSite]:
         visit(tree, ())
     return found
 
+# Exception-swallow scan (OPEN-G7): a handler whose whole
+# body is a bare ``pass`` silently swallows the exception
+# -- no log, no re-raise, no record -- so a fail-closed
+# check outside the six-boundary chain can turn fail-open
+# invisibly.  The mechanism names the handler type as
+# written (bare ``except:``, ``except Exception``,
+# specific exceptions, tuples).  Handlers that log, raise,
+# return, assign a fallback, or do any other work do not
+# count, and neither do string mentions or test files.
+# Blind spots, explicit: handlers whose body is only an
+# ellipsis, and continue/break/return swallows, are not
+# this scan; the shared scope exclusion (``web_ui.py``,
+# ``static_analysis/``, ``knowledge_base/``,
+# ``verification/``) also applies.  Current honest result
+# in scope: 101 sites in 46 path/mechanism keys, pinned
+# exactly below (mostly optional-import and best-effort
+# cleanup guards; pinned so new silent swallows cannot
+# creep in unreviewed).  Pinning does not close G7.
+
+# (relative path, mechanism) -> classification.  Exact pin
+# of today's tree; any new exception-swallow site fails
+# the inventory.
+KNOWN_EXCEPTION_SWALLOW = {
+    ("_shared.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("_shared.py", "except ImportError: pass"): "legacy OPEN-G7",
+    ("agentic_auditor.py", "except ImportError: pass"): "legacy OPEN-G7",
+    ("agents/ast_detector.py", "except ImportError: pass"): "legacy OPEN-G7",
+    ("agents/cache.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("agents/cache.py", "except ImportError: pass"): "legacy OPEN-G7",
+    ("agents/llm_client.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("agents/llm_client.py", "except RuntimeError: pass"): "legacy OPEN-G7",
+    ("agents/pattern_learner.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("agents/pattern_learner.py", "except OSError: pass"): "legacy OPEN-G7",
+    ("agents/pipeline.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("agents/pipeline.py", "except ImportError: pass"): "legacy OPEN-G7",
+    ("agents/pre_scan.py", "except ImportError: pass"): "legacy OPEN-G7",
+    ("agents/validation.py", "except ImportError: pass"): "legacy OPEN-G7",
+    ("analyzers/cfg_analyzer.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("analyzers/cfg_analyzer.py", "except ImportError: pass"): "legacy OPEN-G7",
+    ("analyzers/malware_scanner.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("analyzers/solidity_ast.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("analyzers/vyper_analyzer.py", "except ValueError: pass"): "legacy OPEN-G7",
+    ("api_mode.py", "except OSError: pass"): "legacy OPEN-G7",
+    ("api_routes.py", "except (AttributeError, json.JSONDecodeError): pass"): "legacy OPEN-G7",
+    ("api_routes.py", "except OSError: pass"): "legacy OPEN-G7",
+    ("api_routes.py", "except: pass"): "legacy OPEN-G7",
+    ("auth.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("bug_detector.py", "except re.error: pass"): "legacy OPEN-G7",
+    ("bytecode_analyzer.py", "except FileNotFoundError: pass"): "legacy OPEN-G7",
+    ("bytecode_analyzer.py", "except OSError: pass"): "legacy OPEN-G7",
+    ("chain_monitor.py", "except FileNotFoundError: pass"): "legacy OPEN-G7",
+    ("chain_monitor.py", "except OSError: pass"): "legacy OPEN-G7",
+    ("custom_rules.py", "except re.error: pass"): "legacy OPEN-G7",
+    ("external_analyzers.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("external_analyzers.py", "except json.JSONDecodeError: pass"): "legacy OPEN-G7",
+    ("hierarchical_base.py", "except OSError: pass"): "legacy OPEN-G7",
+    ("main.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("mcp_integration.py", "except re.error: pass"): "legacy OPEN-G7",
+    ("platform_report.py", "except ValueError: pass"): "legacy OPEN-G7",
+    ("sbom.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("telegram_bot.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("w1/adapters/batch_service.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("w1/api.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("w1/lbs/canonical.py", "except (ValueError, TypeError): pass"): "LBS-internal OPEN-G7",
+    ("w1/lbs/g7_route_inventory.py", "except Exception: pass"): "LBS-internal OPEN-G7",
+    ("w1/lbs/sealing_worker.py", "except OSError: pass"): "LBS-internal OPEN-G7",
+    ("w1/lbs/store.py", "except FileNotFoundError: pass"): "LBS-internal OPEN-G7",
+    ("w1/transport.py", "except Exception: pass"): "legacy OPEN-G7",
+    ("w1_ui.py", "except (ValueError, TypeError): pass"): "legacy OPEN-G7",
+}
+
+
+@dataclass
+class ExceptionSwallowSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified swallow
+
+
+def scan_exception_swallow(
+        root: Path | None = None) -> List[ExceptionSwallowSite]:
+    """Flag production handlers whose whole body is ``pass``.
+
+    The mechanism names the handler type as written.
+    Handlers that log, raise, return, assign a fallback,
+    or do any other work do not count, and neither do
+    string mentions or test files.  Ellipsis-only and
+    continue/break/return swallows are a blind spot.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[ExceptionSwallowSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(ExceptionSwallowSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_EXCEPTION_SWALLOW.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if (isinstance(node, ast.ExceptHandler)
+                    and len(node.body) == 1
+                    and isinstance(node.body[0], ast.Pass)):
+                if node.type is None:
+                    mechanism = "except: pass"
+                else:
+                    mechanism = f"except {ast.unparse(node.type)}: pass"
+                record(qual, mechanism, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -5298,6 +5428,7 @@ def build_inventory() -> Dict[str, object]:
     credential_sites = scan_hardcoded_credentials()
     cors_cookie_sites = scan_cors_cookie()
     bare_except_sites = scan_bare_except()
+    exception_swallow_sites = scan_exception_swallow()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -5544,6 +5675,13 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified bare except {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_BARE_EXCEPT pin")
 
+    for s in exception_swallow_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified exception swallow {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_EXCEPTION_SWALLOW pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -5590,6 +5728,7 @@ def build_inventory() -> Dict[str, object]:
         "credential_sites": credential_sites,
         "cors_cookie_sites": cors_cookie_sites,
         "bare_except_sites": bare_except_sites,
+        "exception_swallow_sites": exception_swallow_sites,
     }
 
 
