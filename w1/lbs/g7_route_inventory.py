@@ -5570,6 +5570,106 @@ def scan_introspection(
     return found
 
 
+KNOWN_INSPECT_ROUTES = {
+    ("analyzers/plugin_system.py", "inspect.getmembers"):
+        "legacy non-LBS: plugin detector enumeration, OPEN-G7",
+    ("w1/lbs/sealing.py", "inspect.getattr_static"):
+        "LBS-internal: loaded package code identity check, OPEN-G7",
+    ("w1/lbs/sealing.py", "inspect.unwrap"):
+        "LBS-internal: loaded package code identity check, OPEN-G7",
+}
+
+_INSPECT_ENTRY_POINTS = frozenset({
+    "currentframe", "stack", "trace", "getouterframes",
+    "getinnerframes", "getframeinfo", "getargvalues", "getmembers",
+    "getmembers_static", "getsource", "getsourcelines",
+    "getsourcefile", "getfile", "getmodule", "getclosurevars",
+    "getattr_static", "unwrap", "signature", "getfullargspec",
+})
+
+
+@dataclass
+class InspectRouteSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified inspect route
+
+
+def scan_inspect_routes(
+        root: Path | None = None) -> List[InspectRouteSite]:
+    """Flag production ``inspect``-module introspection routes.
+
+    Entry points that reach stack frames, source text, member
+    enumeration, closure variables, or descriptor-bypassing
+    attribute access can locate or mutate gate state outside the
+    six-boundary chain.  This closes the ``inspect`` blind spot
+    named in the introspection scan.  Alias-aware for
+    ``import inspect as x`` and ``from inspect import name``; a
+    receiver literally named ``inspect`` also counts, since an
+    injected global needs no import.  Predicates such as
+    ``isclass``, constants such as ``CO_NEWLOCALS``, string
+    mentions, and tests do not count.  Module aliasing by
+    assignment and computed ``getattr`` names are blind spots, as
+    are the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``, ``verification/``);
+    OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[InspectRouteSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {"inspect"}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "inspect":
+                        module_names.add(alias.asname or "inspect")
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "inspect":
+                    for alias in node.names:
+                        if alias.name in _INSPECT_ENTRY_POINTS:
+                            bare_names[alias.asname or alias.name] = (
+                                alias.name)
+
+        def record(qual, mechanism, line):
+            found.append(InspectRouteSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_INSPECT_ROUTES.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if (isinstance(node, ast.Attribute)
+                    and node.attr in _INSPECT_ENTRY_POINTS
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in module_names):
+                record(qual, "inspect." + node.attr, node.lineno)
+            elif (isinstance(node, ast.Name)
+                    and node.id in bare_names
+                    and isinstance(node.ctx, ast.Load)):
+                record(qual, "inspect." + bare_names[node.id],
+                       node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -5614,6 +5714,7 @@ def build_inventory() -> Dict[str, object]:
     exception_swallow_sites = scan_exception_swallow()
     assert_guard_sites = scan_assert_guards()
     introspection_sites = scan_introspection()
+    inspect_route_sites = scan_inspect_routes()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -5881,6 +5982,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_INTROSPECTION pin")
 
+    for s in inspect_route_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified inspect route {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_INSPECT_ROUTES pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -5930,6 +6038,7 @@ def build_inventory() -> Dict[str, object]:
         "exception_swallow_sites": exception_swallow_sites,
         "assert_guard_sites": assert_guard_sites,
         "introspection_sites": introspection_sites,
+        "inspect_route_sites": inspect_route_sites,
     }
 
 
