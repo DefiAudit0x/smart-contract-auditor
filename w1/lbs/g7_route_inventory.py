@@ -6043,6 +6043,124 @@ def scan_import_hooks(
     return found
 
 
+KNOWN_PROCESS_STATE = {
+    ("agents/pattern_learner.py", "resource.setrlimit"):
+        "legacy non-LBS: CPU rlimit for pattern-learning worker, "
+        "OPEN-G7",
+    ("w1/lbs/sealing_worker.py", "resource.setrlimit"):
+        "LBS-internal: sealing worker core/CPU rlimits, OPEN-G7",
+}
+
+_PROCESS_STATE_ENTRY_POINTS = {
+    "os": frozenset({
+        "chdir", "fchdir", "umask", "chroot", "setuid", "setgid",
+        "seteuid", "setegid", "setreuid", "setregid", "setresuid",
+        "setresgid", "setgroups", "initgroups", "nice",
+        "setpriority", "sched_setaffinity",
+    }),
+    "resource": frozenset({"setrlimit", "prlimit"}),
+    "sys": frozenset({"setrecursionlimit", "setswitchinterval"}),
+    "locale": frozenset({"setlocale"}),
+    "time": frozenset({"tzset"}),
+}
+
+
+@dataclass
+class ProcessStateSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified process state
+
+
+def scan_process_state(
+        root: Path | None = None) -> List[ProcessStateSite]:
+    """Flag production process-global state mutation routes.
+
+    Prior scans pin env access, permission mutation, process
+    exit/spawn, and clock access, but none sees mutation of
+    process-global state: ``os.chdir``/``fchdir``/``umask``/
+    ``chroot``, uid/gid/group changes, ``os.nice``/
+    ``setpriority``/``sched_setaffinity``,
+    ``resource.setrlimit``/``prlimit``,
+    ``sys.setrecursionlimit``/``setswitchinterval``,
+    ``locale.setlocale``, or ``time.tzset``.  Any of those can
+    redirect relative-path gate checks, widen file-creation
+    permissions, raise resource caps, or shift time/locale
+    interpretation outside the six-boundary chain.  Alias-aware
+    for ``os``/``resource``/``sys``/``locale``/``time`` imports
+    and from-imports; literal module receivers also count, since
+    an injected global needs no import.  Reads such as
+    ``os.getcwd``, ``resource.getrlimit``,
+    ``sys.getrecursionlimit``, and ``locale.getlocale``, string
+    mentions, and tests do not count.  Computed ``getattr``
+    names and module aliasing by assignment are blind spots, as
+    are the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``,
+    ``verification/``); OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[ProcessStateSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: {name}
+                        for name in _PROCESS_STATE_ENTRY_POINTS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in module_names:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                if node.module in _PROCESS_STATE_ENTRY_POINTS:
+                    for alias in node.names:
+                        if alias.name in (
+                                _PROCESS_STATE_ENTRY_POINTS[node.module]):
+                            bare_names[alias.asname or alias.name] = (
+                                f"{node.module}.{alias.name}")
+
+        def record(qual, mechanism, line):
+            found.append(ProcessStateSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_PROCESS_STATE.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Attribute):
+                if isinstance(node.ctx, ast.Load) and isinstance(
+                        node.value, ast.Name):
+                    for module, names in module_names.items():
+                        if (node.value.id in names
+                                and node.attr in (
+                                    _PROCESS_STATE_ENTRY_POINTS[module])):
+                            record(qual, f"{module}.{node.attr}",
+                                   node.lineno)
+                            break
+            elif isinstance(node, ast.Name):
+                if (node.id in bare_names
+                        and isinstance(node.ctx, ast.Load)):
+                    record(qual, bare_names[node.id], node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -6090,6 +6208,7 @@ def build_inventory() -> Dict[str, object]:
     inspect_route_sites = scan_inspect_routes()
     warning_suppression_sites = scan_warning_suppression()
     import_hook_sites = scan_import_hooks()
+    process_state_sites = scan_process_state()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -6378,6 +6497,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_IMPORT_HOOKS pin")
 
+    for s in process_state_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified process state {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_PROCESS_STATE pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -6430,6 +6556,7 @@ def build_inventory() -> Dict[str, object]:
         "inspect_route_sites": inspect_route_sites,
         "warning_suppression_sites": warning_suppression_sites,
         "import_hook_sites": import_hook_sites,
+        "process_state_sites": process_state_sites,
     }
 
 
