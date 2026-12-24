@@ -2570,5 +2570,55 @@ class TestG7IntrospectionScan(unittest.TestCase):
              if "introspection" in f], [])
 
 
+class TestG7InspectRouteScan(unittest.TestCase):
+    """New inspect route must be pinned in KNOWN_INSPECT_ROUTES."""
+
+    def test_repo_inspect_routes_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_INSPECT_ROUTES, scan_inspect_routes)
+        sites = scan_inspect_routes()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_INSPECT_ROUTES))
+        self.assertEqual(len(sites), 3)
+
+    def test_unpinned_inspect_route_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_inspect_routes
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import inspect as insp\n"
+                "from inspect import currentframe as frame\n"
+                "def go(mod, obj):\n"
+                "    members = insp.getmembers(mod)\n"
+                "    here = frame()\n"
+                "    plain = insp.isclass(obj)\n"
+                "    flag = insp.CO_NEWLOCALS\n"
+                "    return members, here, plain, flag, "
+                "'inspect.stack() only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import inspect\n"
+                "def t(mod):\n"
+                "    return inspect.getsource(mod)\n")
+            sites = scan_inspect_routes(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "inspect.getmembers", None),
+             ("sneaky.py", "go", "inspect.currentframe", None)})
+
+    def test_inventory_reports_no_inspect_route_failures(self):
+        inv = build_inventory()
+        self.assertIn("inspect_route_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "inspect route" in f], [])
+
+
+
 if __name__ == "__main__":
     unittest.main()
