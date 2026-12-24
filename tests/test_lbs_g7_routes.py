@@ -2683,5 +2683,76 @@ class TestG7WarningSuppressionScan(unittest.TestCase):
              if "warning suppression" in f], [])
 
 
+class TestG7ImportHookScan(unittest.TestCase):
+    """New import hook must be pinned in KNOWN_IMPORT_HOOKS."""
+
+    def test_repo_import_hooks_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_IMPORT_HOOKS, scan_import_hooks)
+        sites = scan_import_hooks()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_IMPORT_HOOKS))
+        self.assertEqual(len(sites), 2)
+
+    def test_unpinned_import_hook_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_import_hooks
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import sys as system\n"
+                "import importlib as imp\n"
+                "import builtins as blt\n"
+                "from sys import meta_path as hooks\n"
+                "from importlib import invalidate_caches as refresh\n"
+                "from importlib.abc import MetaPathFinder\n"
+                "class Finder(MetaPathFinder):\n"
+                "    pass\n"
+                "def go(spec, mod, fake):\n"
+                "    system.modules['w1.lbs.gates'] = fake\n"
+                "    hooks.append(Finder())\n"
+                "    del system.path_importer_cache['x']\n"
+                "    imp.reload(mod)\n"
+                "    refresh()\n"
+                "    loader = imp.machinery.SourceFileLoader\n"
+                "    spec.loader.exec_module(mod)\n"
+                "    blt.__import__ = fake\n"
+                "    known = system.modules.get('os')\n"
+                "    order = list(system.meta_path)\n"
+                "    return known, order, loader, 'sys.modules only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import sys\n"
+                "def t(fake):\n"
+                "    sys.modules['x'] = fake\n")
+            sites = scan_import_hooks(root)
+        self.assertEqual(len(sites), 9)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "Finder", "importlib.abc.MetaPathFinder",
+              None),
+             ("sneaky.py", "go", "sys.modules mutation", None),
+             ("sneaky.py", "go", "sys.meta_path mutation", None),
+             ("sneaky.py", "go", "sys.path_importer_cache mutation",
+              None),
+             ("sneaky.py", "go", "importlib.reload", None),
+             ("sneaky.py", "go", "importlib.invalidate_caches", None),
+             ("sneaky.py", "go",
+              "importlib.machinery.SourceFileLoader", None),
+             ("sneaky.py", "go", "exec_module() call", None),
+             ("sneaky.py", "go", "builtins.__import__ assignment",
+              None)})
+
+    def test_inventory_reports_no_import_hook_failures(self):
+        inv = build_inventory()
+        self.assertIn("import_hook_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "import hook" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
