@@ -2327,5 +2327,77 @@ class TestG7CorsCookieScan(unittest.TestCase):
              if "CORS/cookie" in f], [])
 
 
+class TestG7BareExceptScan(unittest.TestCase):
+    """New bare-except site must be pinned in KNOWN_BARE_EXCEPT."""
+
+    def test_repo_bare_except_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_BARE_EXCEPT, scan_bare_except)
+        sites = scan_bare_except()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_BARE_EXCEPT))
+        self.assertEqual(len(sites), 19)
+
+    def test_unpinned_bare_except_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_bare_except
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "def go():\n"
+                "    try:\n"
+                "        pass\n"
+                "    except:\n"
+                "        pass\n"
+                "    try:\n"
+                "        pass\n"
+                "    except BaseException:\n"
+                "        raise\n"
+                "    try:\n"
+                "        pass\n"
+                "    except (ValueError, BaseException):\n"
+                "        pass\n"
+                "    try:\n"
+                "        pass\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "    try:\n"
+                "        pass\n"
+                "    except ValueError:\n"
+                "        pass\n"
+                "    return 'except: BaseException only'\n")
+            (root / "shadow.py").write_text(
+                "class BaseException(Exception):\n"
+                "    pass\n"
+                "def go():\n"
+                "    try:\n"
+                "        pass\n"
+                "    except BaseException:\n"
+                "        pass\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t():\n"
+                "    try:\n"
+                "        pass\n"
+                "    except:\n"
+                "        pass\n")
+            sites = scan_bare_except(root)
+        self.assertEqual(len(sites), 3)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "except:", None),
+             ("sneaky.py", "go", "except BaseException", None)})
+
+    def test_inventory_reports_no_bare_except_failures(self):
+        inv = build_inventory()
+        self.assertIn("bare_except_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "bare except" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
