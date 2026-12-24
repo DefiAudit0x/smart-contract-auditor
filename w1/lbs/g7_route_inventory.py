@@ -6283,6 +6283,153 @@ def scan_execution_hooks(
     return found
 
 
+KNOWN_FINALIZER_HOOKS = {}
+
+_FINALIZER_ENTRY_POINTS = {
+    "weakref": frozenset({"finalize"}),
+    "os": frozenset({"register_at_fork"}),
+}
+
+
+@dataclass
+class FinalizerHookSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified finalizer hook
+
+
+def scan_finalizer_hooks(
+        root: Path | None = None) -> List[FinalizerHookSite]:
+    """Flag production finalizer/cleanup-hook routes.
+
+    Prior scans pin process exit (including ``atexit``),
+    execution hooks, and background dispatch, but none sees
+    cleanup callbacks that run at garbage-collection, fork, or
+    interpreter-shutdown time: ``weakref.finalize``,
+    ``weakref.ref`` with a callback argument, mutation of
+    ``gc.callbacks``, ``os.register_at_fork``, or a ``__del__``
+    method definition.  Such hooks execute outside the
+    six-boundary chain at a time no gate controls, so one can
+    release, withhold, or rewrite output, resurrect a sealed
+    object, or run cleanup that skips consent withdrawal.
+    Alias-aware for ``weakref``/``gc``/``os`` imports and
+    from-imports of the entry points; literal module receivers
+    also count, since an injected global needs no import.  A
+    plain ``weakref.ref`` without a callback, ``gc`` reads such
+    as ``gc.get_referrers``, string mentions, and tests do not
+    count.  Computed ``getattr`` names, module aliasing by
+    assignment, and finalizers installed from C extensions are
+    blind spots, as are the shared scope exclusions
+    (``web_ui.py``, ``static_analysis/``, ``knowledge_base/``,
+    ``verification/``); OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[FinalizerHookSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: {name}
+                        for name in ("weakref", "gc", "os")}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in module_names:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                if node.module in _FINALIZER_ENTRY_POINTS:
+                    for alias in node.names:
+                        if alias.name in (
+                                _FINALIZER_ENTRY_POINTS[node.module]):
+                            bare_names[alias.asname or alias.name] = (
+                                f"{node.module}.{alias.name}")
+                elif node.module == "weakref":
+                    for alias in node.names:
+                        if alias.name == "ref":
+                            bare_names[alias.asname or alias.name] = (
+                                "weakref.ref callback")
+
+        def record(qual, mechanism, line):
+            found.append(FinalizerHookSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_FINALIZER_HOOKS.get((rel, mechanism))))
+
+        def has_callback(call):
+            return (len(call.args) >= 2
+                    or any(kw.arg == "callback"
+                           for kw in call.keywords))
+
+        def visit(node, qual, in_class=False):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name == "__del__" and in_class:
+                    record(qual, "__del__ definition", node.lineno)
+                qual = qual + (node.name,)
+                in_class = False
+            elif isinstance(node, ast.ClassDef):
+                qual = qual + (node.name,)
+                in_class = True
+            if isinstance(node, ast.Attribute):
+                if isinstance(node.value, ast.Name):
+                    for module, names in module_names.items():
+                        if node.value.id not in names:
+                            continue
+                        if (module in _FINALIZER_ENTRY_POINTS
+                                and isinstance(node.ctx, ast.Load)
+                                and node.attr in (
+                                    _FINALIZER_ENTRY_POINTS[module])):
+                            record(qual, f"{module}.{node.attr}",
+                                   node.lineno)
+                        elif (module == "gc"
+                                and node.attr == "callbacks"
+                                and isinstance(
+                                    node.ctx, (ast.Store, ast.Del))):
+                            record(qual, "gc.callbacks assignment",
+                                   node.lineno)
+                        break
+                elif (isinstance(node.value, ast.Attribute)
+                        and isinstance(node.value.value, ast.Name)
+                        and node.value.value.id in module_names["gc"]
+                        and node.value.attr == "callbacks"
+                        and isinstance(node.ctx, ast.Load)
+                        and node.attr in ("append", "extend", "insert",
+                                          "remove", "pop", "clear")):
+                    record(qual, "gc.callbacks mutation", node.lineno)
+            elif isinstance(node, ast.Call):
+                func = node.func
+                if (isinstance(func, ast.Attribute)
+                        and isinstance(func.value, ast.Name)
+                        and func.value.id in module_names["weakref"]
+                        and func.attr == "ref" and has_callback(node)):
+                    record(qual, "weakref.ref callback", node.lineno)
+                elif (isinstance(func, ast.Name)
+                        and bare_names.get(func.id)
+                        == "weakref.ref callback"
+                        and has_callback(node)):
+                    record(qual, "weakref.ref callback", node.lineno)
+            elif isinstance(node, ast.Name):
+                if (node.id in bare_names
+                        and bare_names[node.id] != "weakref.ref callback"
+                        and isinstance(node.ctx, ast.Load)):
+                    record(qual, bare_names[node.id], node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual, in_class)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -6332,6 +6479,7 @@ def build_inventory() -> Dict[str, object]:
     import_hook_sites = scan_import_hooks()
     process_state_sites = scan_process_state()
     execution_hook_sites = scan_execution_hooks()
+    finalizer_hook_sites = scan_finalizer_hooks()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -6634,6 +6782,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_EXECUTION_HOOKS pin")
 
+    for s in finalizer_hook_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified finalizer hook {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_FINALIZER_HOOKS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -6688,6 +6843,7 @@ def build_inventory() -> Dict[str, object]:
         "import_hook_sites": import_hook_sites,
         "process_state_sites": process_state_sites,
         "execution_hook_sites": execution_hook_sites,
+        "finalizer_hook_sites": finalizer_hook_sites,
     }
 
 
