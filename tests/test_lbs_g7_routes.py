@@ -2620,5 +2620,68 @@ class TestG7InspectRouteScan(unittest.TestCase):
 
 
 
+class TestG7WarningSuppressionScan(unittest.TestCase):
+    """New suppression site must be pinned in KNOWN_WARNING_SUPPRESSION."""
+
+    def test_repo_warning_suppression_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_WARNING_SUPPRESSION, scan_warning_suppression)
+        sites = scan_warning_suppression()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_WARNING_SUPPRESSION))
+        self.assertEqual(len(sites), 3)
+
+    def test_unpinned_warning_suppression_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_warning_suppression
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import warnings as warnmod\n"
+                "import logging as logmod\n"
+                "import sys as system\n"
+                "from warnings import simplefilter as sf\n"
+                "from logging import disable as log_disable\n"
+                "def go(logger, obj):\n"
+                "    warnmod.filterwarnings('ignore')\n"
+                "    sf('ignore')\n"
+                "    warnmod.showwarning = lambda *a: None\n"
+                "    system.warnoptions.append('ignore')\n"
+                "    logmod.disable(50)\n"
+                "    callback = log_disable\n"
+                "    logger.disabled = True\n"
+                "    logmod.getLogger().disabled = True\n"
+                "    warnmod.warn('visible')\n"
+                "    logger.disabled = False\n"
+                "    obj.disabled = True\n"
+                "    return callback, 'warnings.filterwarnings only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import warnings\n"
+                "def t():\n"
+                "    warnings.simplefilter('ignore')\n")
+            sites = scan_warning_suppression(root)
+        self.assertEqual(len(sites), 8)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "warnings.filterwarnings", None),
+             ("sneaky.py", "go", "warnings.simplefilter", None),
+             ("sneaky.py", "go", "warnings.showwarning assignment",
+              None),
+             ("sneaky.py", "go", "sys.warnoptions mutation", None),
+             ("sneaky.py", "go", "logging.disable", None),
+             ("sneaky.py", "go", "logger.disabled assignment", None)})
+
+    def test_inventory_reports_no_warning_suppression_failures(self):
+        inv = build_inventory()
+        self.assertIn("warning_suppression_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "warning suppression" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
