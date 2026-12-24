@@ -2518,5 +2518,57 @@ class TestG7AssertGuardScan(unittest.TestCase):
              if "assert guard" in f], [])
 
 
+
+class TestG7IntrospectionScan(unittest.TestCase):
+    """New introspection site must be pinned in KNOWN_INTROSPECTION."""
+
+    def test_repo_introspection_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_INTROSPECTION, scan_introspection)
+        sites = scan_introspection()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_INTROSPECTION))
+        self.assertEqual(len(sites), 7)
+
+    def test_unpinned_introspection_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_introspection
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "def go(obj):\n"
+                "    subs = obj.__class__.__subclasses__()\n"
+                "    ns = globals()\n"
+                "    local = locals()\n"
+                "    return subs, ns, local, obj.__name__\n"
+                "def vars(x):\n"
+                "    return x\n"
+                "def safe(obj):\n"
+                "    return vars(obj), 'globals() __dict__ only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t(obj):\n"
+                "    return obj.__dict__, dir(obj)\n")
+            sites = scan_introspection(root)
+        self.assertEqual(len(sites), 4)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "__class__ attribute", None),
+             ("sneaky.py", "go", "__subclasses__ attribute", None),
+             ("sneaky.py", "go", "globals() call", None),
+             ("sneaky.py", "go", "locals() call", None)})
+        self.assertNotIn("vars() call", {s.mechanism for s in sites})
+
+    def test_inventory_reports_no_introspection_failures(self):
+        inv = build_inventory()
+        self.assertIn("introspection_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "introspection" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
