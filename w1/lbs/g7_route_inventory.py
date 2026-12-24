@@ -6161,6 +6161,128 @@ def scan_process_state(
     return found
 
 
+KNOWN_EXECUTION_HOOKS = {}
+
+_EXECUTION_HOOK_ENTRY_POINTS = {
+    "sys": frozenset({
+        "settrace", "setprofile", "addaudithook", "monitoring",
+    }),
+    "threading": frozenset({"settrace", "setprofile"}),
+}
+
+_EXECUTION_HOOK_ASSIGNMENTS = {
+    "sys": frozenset({
+        "excepthook", "unraisablehook", "breakpointhook",
+    }),
+    "threading": frozenset({"excepthook"}),
+}
+
+
+@dataclass
+class ExecutionHookSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified execution hook
+
+
+def scan_execution_hooks(
+        root: Path | None = None) -> List[ExecutionHookSite]:
+    """Flag production interpreter execution/error hook routes.
+
+    Prior scans pin debug hooks, warning suppression, import
+    hooks, introspection, and inspect routes, but none sees
+    installation of interpreter execution or error hooks:
+    ``sys.settrace``/``setprofile``,
+    ``threading.settrace``/``setprofile``,
+    ``sys.addaudithook``, ``sys.monitoring``, or assignment to
+    ``sys.excepthook``/``unraisablehook``/``breakpointhook`` or
+    ``threading.excepthook``.  Trace, profile, and monitoring
+    hooks observe frames outside the six-boundary chain, audit
+    hooks can veto operations, and a replaced exception hook
+    can swallow or rewrite the only visible evidence of a
+    fail-closed check firing.  Alias-aware for ``sys``/
+    ``threading`` imports and from-imports of the function
+    entry points; literal module receivers also count, since
+    an injected global needs no import.  Hook getters such as
+    ``sys.gettrace``/``getprofile``, reading or calling the
+    current ``sys.excepthook``, string mentions, and tests do
+    not count.  Computed ``getattr`` names, module aliasing by
+    assignment, and hooks installed from C or by the embedding
+    interpreter are blind spots, as are the shared scope
+    exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``); OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[ExecutionHookSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: {name}
+                        for name in _EXECUTION_HOOK_ENTRY_POINTS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in module_names:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                if node.module in _EXECUTION_HOOK_ENTRY_POINTS:
+                    for alias in node.names:
+                        if alias.name in (
+                                _EXECUTION_HOOK_ENTRY_POINTS[node.module]):
+                            bare_names[alias.asname or alias.name] = (
+                                f"{node.module}.{alias.name}")
+
+        def record(qual, mechanism, line):
+            found.append(ExecutionHookSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_EXECUTION_HOOKS.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Attribute):
+                if isinstance(node.value, ast.Name):
+                    for module, names in module_names.items():
+                        if node.value.id not in names:
+                            continue
+                        if (isinstance(node.ctx, ast.Load)
+                                and node.attr in (
+                                    _EXECUTION_HOOK_ENTRY_POINTS[module])):
+                            record(qual, f"{module}.{node.attr}",
+                                   node.lineno)
+                        elif (isinstance(node.ctx, (ast.Store, ast.Del))
+                                and node.attr in (
+                                    _EXECUTION_HOOK_ASSIGNMENTS[module])):
+                            record(
+                                qual,
+                                f"{module}.{node.attr} assignment",
+                                node.lineno)
+                        break
+            elif isinstance(node, ast.Name):
+                if (node.id in bare_names
+                        and isinstance(node.ctx, ast.Load)):
+                    record(qual, bare_names[node.id], node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -6209,6 +6331,7 @@ def build_inventory() -> Dict[str, object]:
     warning_suppression_sites = scan_warning_suppression()
     import_hook_sites = scan_import_hooks()
     process_state_sites = scan_process_state()
+    execution_hook_sites = scan_execution_hooks()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -6504,6 +6627,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_PROCESS_STATE pin")
 
+    for s in execution_hook_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified execution hook {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_EXECUTION_HOOKS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -6557,6 +6687,7 @@ def build_inventory() -> Dict[str, object]:
         "warning_suppression_sites": warning_suppression_sites,
         "import_hook_sites": import_hook_sites,
         "process_state_sites": process_state_sites,
+        "execution_hook_sites": execution_hook_sites,
     }
 
 
