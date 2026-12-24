@@ -2813,5 +2813,65 @@ class TestG7ProcessStateScan(unittest.TestCase):
              if "process state" in f], [])
 
 
+
+class TestG7ExecutionHookScan(unittest.TestCase):
+    """New execution-hook site must be pinned in KNOWN_EXECUTION_HOOKS."""
+
+    def test_repo_execution_hooks_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_EXECUTION_HOOKS, scan_execution_hooks)
+        sites = scan_execution_hooks()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_EXECUTION_HOOKS))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_execution_hook_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_execution_hooks
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import sys as system\n"
+                "import threading as th\n"
+                "from sys import addaudithook as audit\n"
+                "def go(hook):\n"
+                "    system.settrace(hook)\n"
+                "    th.setprofile(hook)\n"
+                "    audit(hook)\n"
+                "    system.monitoring.register_callback(1, 2, hook)\n"
+                "    system.excepthook = hook\n"
+                "    th.excepthook = hook\n"
+                "    current = system.gettrace()\n"
+                "    profile = system.getprofile()\n"
+                "    handler = system.excepthook\n"
+                "    return current, profile, handler, 'sys.settrace only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import sys\n"
+                "def t(hook):\n"
+                "    sys.settrace(hook)\n")
+            sites = scan_execution_hooks(root)
+        self.assertEqual(len(sites), 6)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "sys.settrace", None),
+             ("sneaky.py", "go", "threading.setprofile", None),
+             ("sneaky.py", "go", "sys.addaudithook", None),
+             ("sneaky.py", "go", "sys.monitoring", None),
+             ("sneaky.py", "go", "sys.excepthook assignment", None),
+             ("sneaky.py", "go", "threading.excepthook assignment",
+              None)})
+
+    def test_inventory_reports_no_execution_hook_failures(self):
+        inv = build_inventory()
+        self.assertIn("execution_hook_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "execution hook" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
