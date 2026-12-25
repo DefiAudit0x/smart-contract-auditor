@@ -3170,5 +3170,57 @@ class TestG7FdManipulationScan(unittest.TestCase):
              if "fd manipulation" in f], [])
 
 
+class TestG7GlobalStateScan(unittest.TestCase):
+    """New global/nonlocal site must be pinned in KNOWN_GLOBAL_STATE."""
+
+    def test_repo_global_state_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_GLOBAL_STATE, scan_global_state)
+        sites = scan_global_state()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_GLOBAL_STATE))
+        self.assertEqual(len(sites), 6)
+
+    def test_unpinned_global_state_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_global_state
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "_client = None\n"
+                "def swap(new):\n"
+                "    global _client\n"
+                "    _client = new\n"
+                "def outer():\n"
+                "    state = 0\n"
+                "    def inner():\n"
+                "        nonlocal state\n"
+                "        state = 1\n"
+                "    return inner\n"
+                "def read_only():\n"
+                "    return _client\n"
+                "NOTE = 'global _client only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def go():\n"
+                "    global _client\n")
+            sites = scan_global_state(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "swap", "global statement", None),
+             ("sneaky.py", "outer.inner", "nonlocal statement", None)})
+
+    def test_inventory_reports_no_global_state_failures(self):
+        inv = build_inventory()
+        self.assertIn("global_state_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "global state" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()

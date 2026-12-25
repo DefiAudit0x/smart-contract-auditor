@@ -7018,6 +7018,85 @@ def scan_fd_manipulation(root: Path | None = None) -> List[FdManipulationSite]:
     return found
 
 
+_LEGACY_GLOBAL = ("legacy non-LBS module-state rebinding; outside "
+                  "six-boundary chain (OPEN-G7)")
+_LBS_GLOBAL = ("LBS-internal module-state rebinding; state propagation "
+               "unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_GLOBAL_STATE = {
+    ("agents/cache.py", "global statement"): _LEGACY_GLOBAL,
+    ("agents/llm_client.py", "global statement"): _LEGACY_GLOBAL,
+    ("agents/pre_scan.py", "global statement"): _LEGACY_GLOBAL,
+    ("gas_analysis.py", "global statement"): _LEGACY_GLOBAL,
+    ("security_headers.py", "global statement"): _LEGACY_GLOBAL,
+}
+
+
+@dataclass
+class GlobalStateSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified global state
+
+
+def scan_global_state(root: Path | None = None) -> List[GlobalStateSite]:
+    """Flag production global/nonlocal rebinding routes.
+
+    Prior scans pin context state (``ContextVar``/``threading.local``)
+    and monkeypatching, but none sees plain module-state rebinding:
+    a ``global`` statement lets any function replace the module-level
+    binding every other reader sees, so authorization, consent, a
+    cached provider client, or a destination can be swapped between
+    requests without touching any route registration, and a forgotten
+    reset leaks it into the next request.  ``nonlocal`` is the same
+    route one scope in, rebinding closure state shared by sibling
+    callbacks.  One site per statement.  Plain reads of module
+    globals, string mentions, and tests do not count.  Mutating a
+    module-level container in place (``_CACHE[k] = v``,
+    ``_STATE.append(...)``) needs no ``global`` statement and stays
+    a blind spot, as do computed ``getattr`` names, assignment
+    through ``globals()`` (pinned by the introspection scan), and
+    the shared scope exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``); OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[GlobalStateSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                mechanism = ("global statement"
+                             if isinstance(node, ast.Global)
+                             else "nonlocal statement")
+                found.append(GlobalStateSite(
+                    path=rel, qualname=".".join(qual) or "<module>",
+                    mechanism=mechanism, line=node.lineno,
+                    classification=KNOWN_GLOBAL_STATE.get(
+                        (rel, mechanism))))
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -7072,6 +7151,7 @@ def build_inventory() -> Dict[str, object]:
     code_compile_sites = scan_code_compile()
     context_state_sites = scan_context_state()
     fd_manipulation_sites = scan_fd_manipulation()
+    global_state_sites = scan_global_state()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -7409,6 +7489,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_FD_MANIPULATION pin")
 
+    for s in global_state_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified global state {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_GLOBAL_STATE pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -7468,6 +7555,7 @@ def build_inventory() -> Dict[str, object]:
         "code_compile_sites": code_compile_sites,
         "context_state_sites": context_state_sites,
         "fd_manipulation_sites": fd_manipulation_sites,
+        "global_state_sites": global_state_sites,
     }
 
 
