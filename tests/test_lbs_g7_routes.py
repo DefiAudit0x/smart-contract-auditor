@@ -3222,5 +3222,55 @@ class TestG7GlobalStateScan(unittest.TestCase):
              if "global state" in f], [])
 
 
+class TestG7SyncPrimitiveScan(unittest.TestCase):
+    """New sync-primitive site must be pinned in KNOWN_SYNC_PRIMITIVE."""
+
+    def test_repo_sync_primitives_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_SYNC_PRIMITIVE, scan_sync_primitives)
+        sites = scan_sync_primitives()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_SYNC_PRIMITIVE))
+        self.assertEqual(len(sites), 23)
+
+    def test_unpinned_sync_primitive_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_sync_primitives
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import threading as t\n"
+                "import queue as q\n"
+                "from asyncio import Event as Done\n"
+                "def go():\n"
+                "    lock = t.Lock()\n"
+                "    inbox = q.Queue()\n"
+                "    done = Done()\n"
+                "    other = threading.RLock()\n"
+                "    return 'threading.Lock only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import threading\n"
+                "threading.Lock()\n")
+            sites = scan_sync_primitives(root)
+        self.assertEqual(len(sites), 4)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "threading.Lock", None),
+             ("sneaky.py", "go", "queue.Queue", None),
+             ("sneaky.py", "go", "asyncio.Event", None),
+             ("sneaky.py", "go", "threading.RLock", None)})
+
+    def test_inventory_reports_no_sync_primitive_failures(self):
+        inv = build_inventory()
+        self.assertIn("sync_primitive_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "sync primitive" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
