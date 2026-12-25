@@ -3061,5 +3061,63 @@ class TestG7CodeCompileScan(unittest.TestCase):
              if "code compile" in f], [])
 
 
+class TestG7ContextStateScan(unittest.TestCase):
+    """New context-state site must be pinned in KNOWN_CONTEXT_STATE."""
+
+    def test_repo_context_state_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_CONTEXT_STATE, scan_context_state)
+        sites = scan_context_state()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_CONTEXT_STATE))
+        self.assertEqual(len(sites), 8)
+
+    def test_unpinned_context_state_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_context_state
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import contextvars as cv\n"
+                "import threading as th\n"
+                "from contextvars import ContextVar as CV\n"
+                "scope = CV('scope', default=None)\n"
+                "ctx = cv.copy_context()\n"
+                "local = th.local()\n"
+                "def go(obj):\n"
+                "    token = scope.set('x')\n"
+                "    scope.reset(token)\n"
+                "    ctx.run(obj)\n"
+                "    scope.get()\n"
+                "    obj.set('y')\n"
+                "    obj.run()\n"
+                "    return 'ContextVar.set only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "from contextvars import ContextVar\n"
+                "v = ContextVar('v')\n")
+            sites = scan_context_state(root)
+        self.assertEqual(len(sites), 6)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "<module>", "contextvars.ContextVar", None),
+             ("sneaky.py", "<module>", "contextvars.copy_context", None),
+             ("sneaky.py", "<module>", "threading.local", None),
+             ("sneaky.py", "go", "ContextVar.set", None),
+             ("sneaky.py", "go", "ContextVar.reset", None),
+             ("sneaky.py", "go", "Context.run", None)})
+
+    def test_inventory_reports_no_context_state_failures(self):
+        inv = build_inventory()
+        self.assertIn("context_state_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "context state" in f], [])
+
+
+
 if __name__ == "__main__":
     unittest.main()
