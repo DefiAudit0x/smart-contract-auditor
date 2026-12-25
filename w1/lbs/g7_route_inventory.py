@@ -6760,6 +6760,151 @@ def scan_code_compile(root: Path | None = None) -> List[CodeCompileSite]:
     return found
 
 
+
+_LEGACY_CONTEXT = ("legacy non-LBS context/thread-local state; outside "
+                   "six-boundary chain (OPEN-G7)")
+_W1_CONTEXT = ("w1 K13 guard context state; scope propagation "
+               "unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_CONTEXT_STATE = {
+    ("agents/cache.py", "threading.local"): _LEGACY_CONTEXT,
+    ("auth.py", "threading.local"): _LEGACY_CONTEXT,
+    ("w1/store.py", "threading.local"): _LEGACY_CONTEXT,
+    ("w1/k13_evidence.py", "contextvars.ContextVar"): _W1_CONTEXT,
+    ("w1/k13_evidence.py", "ContextVar.set"): _W1_CONTEXT,
+    ("w1/k13_evidence.py", "ContextVar.reset"): _W1_CONTEXT,
+}
+
+_CONTEXT_ATTRS = {
+    "contextvars": {"ContextVar": "contextvars.ContextVar",
+                    "Context": "contextvars.Context",
+                    "copy_context": "contextvars.copy_context"},
+    "threading": {"local": "threading.local"},
+}
+
+
+@dataclass
+class ContextStateSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified context state
+
+
+def scan_context_state(root: Path | None = None) -> List[ContextStateSite]:
+    """Flag production context/thread-local state routes.
+
+    Prior scans pin monkeypatching, import/execution/finalizer hooks,
+    and background dispatch, but none sees ambient state carriers:
+    ``contextvars.ContextVar``/``Context``/``copy_context``,
+    ``set``/``reset`` on a tracked ContextVar, ``run`` on a tracked
+    Context, or ``threading.local``.  Ambient scope can carry an
+    authorization, consent, or provider destination across a thread,
+    task, or callback boundary with no route registration changing,
+    and a missed ``reset`` leaks it to the next request.  Alias-aware
+    for ``contextvars``/``threading`` imports and from-imports;
+    literal module receivers also count, since an injected global
+    needs no import.  Reads (``ContextVar.get``), ``set``/``run`` on
+    untracked receivers, string mentions, and tests do not count.
+    ContextVars passed in as parameters, stored on instances, or
+    aliased by assignment, computed ``getattr`` names, and the shared
+    scope exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``) are blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[ContextStateSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: {name} for name in _CONTEXT_ATTRS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _CONTEXT_ATTRS:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    mech = _CONTEXT_ATTRS.get(
+                        node.module or "", {}).get(alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name):
+                for mod, attrs in _CONTEXT_ATTRS.items():
+                    if node.value.id in module_names[mod] \
+                            and node.attr in attrs:
+                        return attrs[node.attr]
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        # Track simple names bound to a ContextVar / Context so their
+        # set/reset/run calls are pinned too.
+        var_names = set()
+        ctx_names = set()
+        for node in ast.walk(tree):
+            targets = []
+            value = None
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets, value = [node.target], node.value
+            if isinstance(value, ast.Call):
+                mech = mechanism_of(value.func)
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        if mech == "contextvars.ContextVar":
+                            var_names.add(target.id)
+                        elif mech in ("contextvars.Context",
+                                      "contextvars.copy_context"):
+                            ctx_names.add(target.id)
+
+        def record(qual, mechanism, line):
+            found.append(ContextStateSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_CONTEXT_STATE.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            elif isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name):
+                recv = node.func.value.id
+                if recv in var_names and node.func.attr in ("set", "reset"):
+                    record(qual, f"ContextVar.{node.func.attr}",
+                           node.lineno)
+                elif recv in ctx_names and node.func.attr == "run":
+                    record(qual, "Context.run", node.lineno)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -6812,6 +6957,7 @@ def build_inventory() -> Dict[str, object]:
     finalizer_hook_sites = scan_finalizer_hooks()
     monkeypatch_sites = scan_monkeypatch()
     code_compile_sites = scan_code_compile()
+    context_state_sites = scan_context_state()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -7135,6 +7281,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_CODE_COMPILE pin")
 
+    for s in context_state_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified context state {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_CONTEXT_STATE pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -7192,6 +7345,7 @@ def build_inventory() -> Dict[str, object]:
         "finalizer_hook_sites": finalizer_hook_sites,
         "monkeypatch_sites": monkeypatch_sites,
         "code_compile_sites": code_compile_sites,
+        "context_state_sites": context_state_sites,
     }
 
 
