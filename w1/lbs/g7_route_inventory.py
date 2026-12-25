@@ -6430,6 +6430,198 @@ def scan_finalizer_hooks(
     return found
 
 
+_W1_MONKEYPATCH = ("w1 non-LBS runtime monkeypatch (K13 guard); "
+                   "outside six-boundary chain (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_MONKEYPATCH = {
+    ("w1/k13_evidence.py", "patch.object"): _W1_MONKEYPATCH,
+    ("w1/k13_evidence.py", "patch.dict"): _W1_MONKEYPATCH,
+}
+
+_PATCH_ATTRS = frozenset({"object", "dict", "multiple"})
+
+
+@dataclass
+class MonkeypatchSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified monkeypatch
+
+
+def scan_monkeypatch(root: Path | None = None) -> List[MonkeypatchSite]:
+    """Flag production runtime-monkeypatch routes.
+
+    Prior scans pin dynamic load/exec, computed-attribute dispatch
+    (non-constant ``getattr``/``setattr`` names), import hooks, and
+    execution/finalizer hooks, but none sees monkeypatching:
+    ``unittest.mock`` ``patch``/``patch.object``/``patch.dict``/
+    ``patch.multiple``, attribute assignment or deletion on an
+    imported module, a defined or imported class, or ``builtins``,
+    or constant-name ``setattr``/``delattr`` on such a receiver.
+    Any of these can replace a gate, provider client, or output
+    handler after import, outside the six-boundary chain, with no
+    route registration changing.  Alias-aware for ``unittest.mock``
+    imports; literal ``patch``/``builtins`` receivers also count,
+    since an injected global needs no import.  Instance attribute
+    assignment (``self.x``, ``obj.x``), string mentions, and tests
+    do not count; computed-name ``setattr`` stays with the
+    computed-attribute scan.  Module aliasing by assignment,
+    subscript writes into a module ``__dict__`` (the introspection
+    scan pins ``__dict__`` access), ``setattr`` through a computed
+    receiver, and the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``, ``verification/``)
+    are blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[MonkeypatchSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = set()
+        class_names = set()
+        builtins_names = {"builtins"}
+        patch_names = {"patch"}
+        mock_names = set()
+        unittest_names = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    bound = alias.asname or alias.name.split(".")[0]
+                    module_names.add(bound)
+                    if alias.name == "builtins":
+                        builtins_names.add(bound)
+                    elif alias.name == "unittest.mock" and alias.asname:
+                        mock_names.add(alias.asname)
+                    elif alias.name in ("unittest", "unittest.mock"):
+                        unittest_names.add(bound)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if node.module == "unittest.mock" \
+                            and alias.name == "patch":
+                        patch_names.add(bound)
+                    elif node.module == "unittest" \
+                            and alias.name == "mock":
+                        mock_names.add(bound)
+                    elif alias.name[:1].isupper():
+                        class_names.add(bound)
+            elif isinstance(node, ast.ClassDef):
+                class_names.add(node.name)
+
+        def record(qual, mechanism, line):
+            found.append(MonkeypatchSite(
+                rel, ".".join(qual), mechanism, line,
+                KNOWN_MONKEYPATCH.get((rel, mechanism))))
+
+        def receiver_kind(name):
+            if name in builtins_names:
+                return "builtins"
+            if name in module_names:
+                return "module"
+            if name in class_names:
+                return "class"
+            return None
+
+        def dotted(node):
+            parts = []
+            while isinstance(node, ast.Attribute):
+                parts.append(node.attr)
+                node = node.value
+            if isinstance(node, ast.Name):
+                parts.append(node.id)
+                return list(reversed(parts))
+            return None
+
+        def patch_mechanism(parts):
+            if len(parts) == 2 and parts[0] in patch_names \
+                    and parts[1] in _PATCH_ATTRS:
+                return f"patch.{parts[1]}"
+            if len(parts) == 3 and parts[0] in mock_names \
+                    and parts[1] == "patch" and parts[2] in _PATCH_ATTRS:
+                return f"patch.{parts[2]}"
+            if len(parts) == 4 and parts[0] in unittest_names \
+                    and parts[1:3] == ["mock", "patch"] \
+                    and parts[3] in _PATCH_ATTRS:
+                return f"patch.{parts[3]}"
+            return None
+
+        def is_patch_call(parts):
+            return (len(parts) == 1 and parts[0] in patch_names) or \
+                (len(parts) == 2 and parts[0] in mock_names
+                 and parts[1] == "patch") or \
+                (len(parts) == 3 and parts[0] in unittest_names
+                 and parts[1:] == ["mock", "patch"])
+
+        def targets_of(node):
+            if isinstance(node, ast.Assign):
+                raw = node.targets
+            elif isinstance(node, ast.AugAssign):
+                raw = [node.target]
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                raw = [node.target]
+            elif isinstance(node, ast.Delete):
+                raw = node.targets
+            else:
+                return []
+            flat = []
+            for target in raw:
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    flat.extend(target.elts)
+                else:
+                    flat.append(target)
+            return flat
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.ctx, ast.Load):
+                mechanism = patch_mechanism(dotted(node) or [])
+                if mechanism:
+                    record(qual, mechanism, node.lineno)
+            elif isinstance(node, ast.Call):
+                parts = dotted(node.func) or []
+                if is_patch_call(parts):
+                    record(qual, "patch() call", node.lineno)
+                elif isinstance(node.func, ast.Name) \
+                        and node.func.id in ("setattr", "delattr") \
+                        and len(node.args) >= 2 \
+                        and isinstance(node.args[0], ast.Name) \
+                        and isinstance(node.args[1], ast.Constant) \
+                        and isinstance(node.args[1].value, str):
+                    kind = receiver_kind(node.args[0].id)
+                    if kind:
+                        record(qual, f"{node.func.id} on {kind}",
+                               node.lineno)
+            for target in targets_of(node):
+                if isinstance(target, ast.Attribute) \
+                        and isinstance(target.value, ast.Name):
+                    kind = receiver_kind(target.value.id)
+                    if kind:
+                        action = ("deletion" if isinstance(node, ast.Delete)
+                                  else "assignment")
+                        record(qual, f"{kind} attribute {action}",
+                               node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -6480,6 +6672,7 @@ def build_inventory() -> Dict[str, object]:
     process_state_sites = scan_process_state()
     execution_hook_sites = scan_execution_hooks()
     finalizer_hook_sites = scan_finalizer_hooks()
+    monkeypatch_sites = scan_monkeypatch()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -6789,6 +6982,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_FINALIZER_HOOKS pin")
 
+    for s in monkeypatch_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified monkeypatch {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_MONKEYPATCH pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -6844,6 +7044,7 @@ def build_inventory() -> Dict[str, object]:
         "process_state_sites": process_state_sites,
         "execution_hook_sites": execution_hook_sites,
         "finalizer_hook_sites": finalizer_hook_sites,
+        "monkeypatch_sites": monkeypatch_sites,
     }
 
 
