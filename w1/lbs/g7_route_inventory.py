@@ -7097,6 +7097,162 @@ def scan_global_state(root: Path | None = None) -> List[GlobalStateSite]:
     return found
 
 
+_LEGACY_SYNC = ("legacy non-LBS sync primitive; outside "
+                "six-boundary chain (OPEN-G7)")
+_LBS_SYNC = ("LBS-internal sync primitive; blocking/hand-off "
+             "propagation unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_SYNC_PRIMITIVE = {
+    ("_shared.py", "threading.Lock"): _LEGACY_SYNC,
+    ("agents/pattern_learner.py", "threading.BoundedSemaphore"):
+        _LEGACY_SYNC,
+    ("agents/pattern_learner.py", "threading.RLock"): _LEGACY_SYNC,
+    ("agents/pre_scan.py", "threading.Lock"): _LEGACY_SYNC,
+    ("chain_monitor.py", "threading.RLock"): _LEGACY_SYNC,
+    ("custom_rules.py", "threading.Event"): _LEGACY_SYNC,
+    ("external_analyzers.py", "threading.Lock"): _LEGACY_SYNC,
+    ("telegram_bot.py", "threading.Event"): _LEGACY_SYNC,
+    ("telegram_bot.py", "threading.Lock"): _LEGACY_SYNC,
+    ("usage_stats.py", "threading.Lock"): _LEGACY_SYNC,
+    ("w1/lbs/anchor_process.py", "threading.Lock"): _LBS_SYNC,
+    ("w1/lbs/anchor_remote.py", "threading.RLock"): _LBS_SYNC,
+    ("w1/lbs/b2_binding.py", "threading.RLock"): _LBS_SYNC,
+    ("w1/lbs/provenance.py", "threading.Lock"): _LBS_SYNC,
+    ("w1/lbs/recovery.py", "threading.RLock"): _LBS_SYNC,
+    ("w1/lbs/rolekeys.py", "threading.Lock"): _LBS_SYNC,
+    ("w1/lbs/store.py", "threading.Lock"): _LBS_SYNC,
+    ("w1/lbs/store.py", "threading.RLock"): _LBS_SYNC,
+    ("w1/store.py", "threading.RLock"): _LEGACY_SYNC,
+}
+
+_SYNC_ATTRS = {
+    "threading": {
+        "Lock": "threading.Lock",
+        "RLock": "threading.RLock",
+        "Semaphore": "threading.Semaphore",
+        "BoundedSemaphore": "threading.BoundedSemaphore",
+        "Event": "threading.Event",
+        "Condition": "threading.Condition",
+        "Barrier": "threading.Barrier",
+    },
+    "asyncio": {
+        "Lock": "asyncio.Lock",
+        "Semaphore": "asyncio.Semaphore",
+        "Event": "asyncio.Event",
+        "Condition": "asyncio.Condition",
+        "Barrier": "asyncio.Barrier",
+        "Queue": "asyncio.Queue",
+    },
+    "queue": {
+        "Queue": "queue.Queue",
+        "LifoQueue": "queue.LifoQueue",
+        "PriorityQueue": "queue.PriorityQueue",
+        "SimpleQueue": "queue.SimpleQueue",
+    },
+    "multiprocessing": {
+        "Lock": "multiprocessing.Lock",
+        "RLock": "multiprocessing.RLock",
+        "Semaphore": "multiprocessing.Semaphore",
+        "BoundedSemaphore": "multiprocessing.BoundedSemaphore",
+        "Event": "multiprocessing.Event",
+        "Condition": "multiprocessing.Condition",
+        "Barrier": "multiprocessing.Barrier",
+    },
+}
+
+
+@dataclass
+class SyncPrimitiveSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified sync primitive
+
+
+def scan_sync_primitives(
+        root: Path | None = None) -> List[SyncPrimitiveSite]:
+    """Flag production synchronization / hand-off primitive sites.
+
+    Prior scans pin background dispatch (threads/tasks), IPC channels,
+    context state, and global rebinding, but none sees the primitives
+    that coordinate them: a lock or event held across a boundary can
+    block consent withdrawal or emergency stop behind work the chain
+    never admitted, and a queue hands findings or provider work
+    between threads/tasks without touching any route registration.
+    Alias-aware for ``threading``/``asyncio``/``queue``/
+    ``multiprocessing`` imports and from-imports; literal module
+    receivers also count, since an injected global needs no import.
+    String mentions and tests do not count.  Primitives passed as
+    parameters or stored on instances, computed ``getattr`` names,
+    module aliasing by assignment, and the shared scope exclusions
+    (``web_ui.py``, ``static_analysis/``, ``knowledge_base/``,
+    ``verification/``) stay blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[SyncPrimitiveSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: {name} for name in _SYNC_ATTRS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _SYNC_ATTRS:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    mech = _SYNC_ATTRS.get(
+                        node.module or "", {}).get(alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name):
+                for mod, attrs in _SYNC_ATTRS.items():
+                    if node.value.id in module_names[mod] \
+                            and node.attr in attrs:
+                        return attrs[node.attr]
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(SyncPrimitiveSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_SYNC_PRIMITIVE.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -7152,6 +7308,7 @@ def build_inventory() -> Dict[str, object]:
     context_state_sites = scan_context_state()
     fd_manipulation_sites = scan_fd_manipulation()
     global_state_sites = scan_global_state()
+    sync_primitive_sites = scan_sync_primitives()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -7496,6 +7653,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_GLOBAL_STATE pin")
 
+    for s in sync_primitive_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified sync primitive {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_SYNC_PRIMITIVE pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -7556,6 +7720,7 @@ def build_inventory() -> Dict[str, object]:
         "context_state_sites": context_state_sites,
         "fd_manipulation_sites": fd_manipulation_sites,
         "global_state_sites": global_state_sites,
+        "sync_primitive_sites": sync_primitive_sites,
     }
 
 
