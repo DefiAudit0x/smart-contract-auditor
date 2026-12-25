@@ -3118,6 +3118,57 @@ class TestG7ContextStateScan(unittest.TestCase):
              if "context state" in f], [])
 
 
+class TestG7FdManipulationScan(unittest.TestCase):
+    """New fd-manipulation site must be pinned in KNOWN_FD_MANIPULATION."""
+
+    def test_repo_fd_manipulation_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_FD_MANIPULATION, scan_fd_manipulation)
+        sites = scan_fd_manipulation()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_FD_MANIPULATION))
+        self.assertEqual(len(sites), 9)
+
+    def test_unpinned_fd_manipulation_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_fd_manipulation
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import os as o\n"
+                "import fcntl as f\n"
+                "from os import dup2 as redirect\n"
+                "def go(fd):\n"
+                "    o.dup(fd)\n"
+                "    redirect(fd, 1)\n"
+                "    o.set_inheritable(fd, True)\n"
+                "    f.flock(fd, f.LOCK_UN)\n"
+                "    o.get_inheritable(fd)\n"
+                "    o.close(fd)\n"
+                "    return 'os.dup2 only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import os\n"
+                "os.dup(1)\n")
+            sites = scan_fd_manipulation(root)
+        self.assertEqual(len(sites), 4)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "os.dup", None),
+             ("sneaky.py", "go", "os.dup2", None),
+             ("sneaky.py", "go", "os.set_inheritable", None),
+             ("sneaky.py", "go", "fcntl.flock", None)})
+
+    def test_inventory_reports_no_fd_manipulation_failures(self):
+        inv = build_inventory()
+        self.assertIn("fd_manipulation_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "fd manipulation" in f], [])
+
 
 if __name__ == "__main__":
     unittest.main()

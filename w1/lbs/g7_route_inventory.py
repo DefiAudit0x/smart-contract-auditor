@@ -6905,6 +6905,119 @@ def scan_context_state(root: Path | None = None) -> List[ContextStateSite]:
     return found
 
 
+_LEGACY_FD = ("legacy non-LBS fd locking; outside six-boundary chain "
+              "(OPEN-G7)")
+_LBS_FD = ("LBS-internal fd lock/seal control; custody propagation "
+           "unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_FD_MANIPULATION = {
+    ("agents/pattern_learner.py", "fcntl.flock"): _LEGACY_FD,
+    ("w1/store.py", "fcntl.flock"): _LEGACY_FD,
+    ("w1/lbs/instance.py", "fcntl.flock"): _LBS_FD,
+    ("w1/lbs/sealing.py", "fcntl.fcntl"): _LBS_FD,
+    ("w1/lbs/store.py", "fcntl.flock"): _LBS_FD,
+}
+
+_FD_ATTRS = {
+    "os": {name: f"os.{name}" for name in
+           ("dup", "dup2", "dup3", "set_inheritable", "closerange")},
+    "fcntl": {name: f"fcntl.{name}" for name in
+              ("fcntl", "flock", "lockf", "ioctl")},
+}
+
+
+@dataclass
+class FdManipulationSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified fd manipulation
+
+
+def scan_fd_manipulation(root: Path | None = None) -> List[FdManipulationSite]:
+    """Flag production file-descriptor manipulation routes.
+
+    Prior scans pin filesystem writes/reads, permission mutation, and
+    process state, but none sees raw descriptor control:
+    ``os.dup``/``dup2``/``dup3`` (alias or redirect a descriptor,
+    including onto 0/1/2), ``os.set_inheritable`` (leak a sealed or
+    gate descriptor into a child process), ``os.closerange``, and
+    the ``fcntl`` entry points ``fcntl``/``flock``/``lockf``/``ioctl``
+    (lock, seal, or reconfigure a descriptor behind the store's
+    back).  Any of these can duplicate, inherit, unlock, or unseal
+    the exact descriptor a boundary check just validated.  Alias-aware
+    for ``os``/``fcntl`` imports and from-imports; literal module
+    receivers also count, since an injected global needs no import.
+    Constants (``fcntl.LOCK_EX``), reads (``os.get_inheritable``),
+    string mentions, and tests do not count.  Plain ``os.close`` is
+    too common to pin here and stays a blind spot, as do computed
+    ``getattr`` names, module aliasing by assignment, and the shared
+    scope exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``); OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[FdManipulationSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: {name} for name in _FD_ATTRS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _FD_ATTRS:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    mech = _FD_ATTRS.get(node.module or "", {}).get(alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name):
+                for mod, attrs in _FD_ATTRS.items():
+                    if node.value.id in module_names[mod] \
+                            and node.attr in attrs:
+                        return attrs[node.attr]
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(FdManipulationSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_FD_MANIPULATION.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -6958,6 +7071,7 @@ def build_inventory() -> Dict[str, object]:
     monkeypatch_sites = scan_monkeypatch()
     code_compile_sites = scan_code_compile()
     context_state_sites = scan_context_state()
+    fd_manipulation_sites = scan_fd_manipulation()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -7288,6 +7402,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_CONTEXT_STATE pin")
 
+    for s in fd_manipulation_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified fd manipulation {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_FD_MANIPULATION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -7346,6 +7467,7 @@ def build_inventory() -> Dict[str, object]:
         "monkeypatch_sites": monkeypatch_sites,
         "code_compile_sites": code_compile_sites,
         "context_state_sites": context_state_sites,
+        "fd_manipulation_sites": fd_manipulation_sites,
     }
 
 
