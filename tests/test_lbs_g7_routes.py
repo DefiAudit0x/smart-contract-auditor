@@ -2997,5 +2997,69 @@ class TestG7MonkeypatchScan(unittest.TestCase):
              if "monkeypatch" in f], [])
 
 
+class TestG7CodeCompileScan(unittest.TestCase):
+    """New code-compile site must be pinned in KNOWN_CODE_COMPILE."""
+
+    def test_repo_code_compile_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_CODE_COMPILE, scan_code_compile)
+        sites = scan_code_compile()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_CODE_COMPILE))
+        self.assertEqual(len(sites), 3)
+
+    def test_unpinned_code_compile_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_code_compile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import builtins\n"
+                "import codeop as co\n"
+                "import compileall\n"
+                "import re\n"
+                "import types as t\n"
+                "from types import CodeType as CT\n"
+                "def go(src, obj):\n"
+                "    compile(src, '<x>', 'exec')\n"
+                "    builtins.compile(src, '<x>', 'exec')\n"
+                "    co.compile_command(src)\n"
+                "    compileall.compile_dir('.')\n"
+                "    isinstance(obj, t.FunctionType)\n"
+                "    isinstance(obj, CT)\n"
+                "    re.compile('x')\n"
+                "    obj.compile(src)\n"
+                "    return 'compile() only'\n")
+            (root / "shadow.py").write_text(
+                "def compile(src):\n"
+                "    return src\n"
+                "def go(src):\n"
+                "    return compile(src)\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def t(src):\n"
+                "    return compile(src, '<x>', 'exec')\n")
+            sites = scan_code_compile(root)
+        self.assertEqual(len(sites), 6)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "compile() call", None),
+             ("sneaky.py", "go", "builtins.compile", None),
+             ("sneaky.py", "go", "codeop.compile_command", None),
+             ("sneaky.py", "go", "compileall.compile_dir", None),
+             ("sneaky.py", "go", "types.FunctionType", None),
+             ("sneaky.py", "go", "types.CodeType", None)})
+
+    def test_inventory_reports_no_code_compile_failures(self):
+        inv = build_inventory()
+        self.assertIn("code_compile_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "code compile" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
