@@ -3272,5 +3272,63 @@ class TestG7SyncPrimitiveScan(unittest.TestCase):
              if "sync primitive" in f], [])
 
 
+
+class TestG7RecordDerivationScan(unittest.TestCase):
+    """New record-derivation site must be pinned in KNOWN_RECORD_DERIVATION."""
+
+    def test_repo_record_derivations_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_RECORD_DERIVATION, scan_record_derivation)
+        sites = scan_record_derivation()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_RECORD_DERIVATION))
+        self.assertEqual(len(sites), 52)
+
+    def test_unpinned_record_derivation_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_record_derivation
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import dataclasses as dc\n"
+                "import copy\n"
+                "import os\n"
+                "from dataclasses import replace as derive\n"
+                "def replace(obj):\n"
+                "    return obj\n"
+                "def go(rec, path):\n"
+                "    a = dc.replace(rec, status='ESTABLISHED')\n"
+                "    b = derive(rec, status='ESTABLISHED')\n"
+                "    c = copy.deepcopy(rec)\n"
+                "    object.__setattr__(rec, 'status', 'ESTABLISHED')\n"
+                "    e = rec._replace(status='ESTABLISHED')\n"
+                "    f = 'dataclasses.replace only'\n"
+                "    g = 'abc'.replace('a', 'b')\n"
+                "    os.replace('a', 'b')\n"
+                "    path.replace('b')\n"
+                "    return a, b, c, e, f, g\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import dataclasses\n"
+                "dataclasses.replace(rec)\n")
+            sites = scan_record_derivation(root)
+        self.assertEqual(len(sites), 5)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "dataclasses.replace", None),
+             ("sneaky.py", "go", "copy.deepcopy", None),
+             ("sneaky.py", "go", "object.__setattr__", None),
+             ("sneaky.py", "go", "namedtuple._replace", None)})
+
+    def test_inventory_reports_no_record_derivation_failures(self):
+        inv = build_inventory()
+        self.assertIn("record_derivation_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "record derivation" in f], [])
+
 if __name__ == "__main__":
     unittest.main()
