@@ -2932,5 +2932,70 @@ class TestG7FinalizerHookScan(unittest.TestCase):
              if "finalizer hook" in f], [])
 
 
+class TestG7MonkeypatchScan(unittest.TestCase):
+    """New monkeypatch site must be pinned in KNOWN_MONKEYPATCH."""
+
+    def test_repo_monkeypatch_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_MONKEYPATCH, scan_monkeypatch)
+        sites = scan_monkeypatch()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_MONKEYPATCH))
+        self.assertEqual(len(sites), 11)
+
+    def test_unpinned_monkeypatch_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_monkeypatch
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import builtins\n"
+                "import os as operating\n"
+                "from unittest import mock as um\n"
+                "from unittest.mock import patch as mp\n"
+                "class Gate:\n"
+                "    pass\n"
+                "def go(obj, thing):\n"
+                "    mp.object(Gate, 'check', lambda: True)\n"
+                "    mp.dict(operating.environ, {})\n"
+                "    mp('os.getcwd')\n"
+                "    um.patch.object(Gate, 'check', lambda: True)\n"
+                "    operating.environ = {}\n"
+                "    Gate.check = lambda: True\n"
+                "    builtins.print = lambda *a: None\n"
+                "    setattr(operating, 'x', 1)\n"
+                "    del Gate.check\n"
+                "    obj.attr = 1\n"
+                "    thing.object(obj)\n"
+                "    return 'patch.object only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "from unittest.mock import patch\n"
+                "def t(obj):\n"
+                "    patch.object(obj, 'x', 1)\n")
+            sites = scan_monkeypatch(root)
+        self.assertEqual(len(sites), 9)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "patch.object", None),
+             ("sneaky.py", "go", "patch.dict", None),
+             ("sneaky.py", "go", "patch() call", None),
+             ("sneaky.py", "go", "module attribute assignment", None),
+             ("sneaky.py", "go", "class attribute assignment", None),
+             ("sneaky.py", "go", "builtins attribute assignment", None),
+             ("sneaky.py", "go", "setattr on module", None),
+             ("sneaky.py", "go", "class attribute deletion", None)})
+
+    def test_inventory_reports_no_monkeypatch_failures(self):
+        inv = build_inventory()
+        self.assertIn("monkeypatch_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "monkeypatch" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
