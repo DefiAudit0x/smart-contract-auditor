@@ -7253,6 +7253,160 @@ def scan_sync_primitives(
     return found
 
 
+_LEGACY_DERIVATION = ("legacy non-LBS record derivation; outside "
+                      "six-boundary chain (OPEN-G7)")
+_LBS_DERIVATION = ("LBS-internal record derivation; altered-copy "
+                   "authority unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_RECORD_DERIVATION = {
+    ("agents/llm_client.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("telegram_bot.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("w1/adapters/collection.py", "object.__setattr__"):
+        _LEGACY_DERIVATION,
+    ("w1/adapters/explorer.py", "dataclasses.replace"):
+        _LEGACY_DERIVATION,
+    ("w1/adapters/explorer.py", "object.__setattr__"):
+        _LEGACY_DERIVATION,
+    ("w1/adapters/github.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("w1/api.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("w1/autopoc.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("w1/duties.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("w1/execution.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("w1/hierarchical.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("w1/k13_evidence.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("w1/lbs/consent.py", "dataclasses.replace"): _LBS_DERIVATION,
+    ("w1/lbs/evidence.py", "object.__setattr__"): _LBS_DERIVATION,
+    ("w1/lbs/ingest.py", "dataclasses.replace"): _LBS_DERIVATION,
+    ("w1/lbs/registry.py", "dataclasses.replace"): _LBS_DERIVATION,
+    ("w1/lbs/subset.py", "dataclasses.replace"): _LBS_DERIVATION,
+    ("w1/reconcile.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+    ("w1/store.py", "dataclasses.replace"): _LEGACY_DERIVATION,
+}
+
+_DERIVATION_ATTRS = {
+    "dataclasses": {"replace": "dataclasses.replace"},
+    "copy": {"copy": "copy.copy", "deepcopy": "copy.deepcopy"},
+    "attr": {"evolve": "attrs.evolve"},
+    "attrs": {"evolve": "attrs.evolve"},
+}
+
+
+@dataclass
+class RecordDerivationSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified record derivation
+
+
+def scan_record_derivation(
+        root: Path | None = None) -> List[RecordDerivationSite]:
+    """Flag production frozen-record derivation / mutation sites.
+
+    Prior scans pin monkeypatching of modules/classes and computed
+    attribute access, but none sees the ordinary-looking routes that
+    rewrite a sealed record: ``dataclasses.replace`` (and namedtuple
+    ``_replace`` / attrs ``evolve``) derives an altered copy of a
+    frozen record -- match status, conditional acceptance, consent
+    or registry events -- without any boundary producer re-checking
+    authority, ``object.__setattr__`` mutates a frozen record in
+    place past ``frozen=True``, and ``copy.copy``/``deepcopy``
+    duplicates a sealed object's identity so one copy can be
+    presented while another is changed.  Alias-aware for
+    ``dataclasses``/``copy``/``attr``/``attrs`` imports and
+    from-imports; literal module receivers also count, since an
+    injected global needs no import.  Resolved derivation functions
+    count on reference; ``_replace`` counts on call, since the
+    receiver type is unknown.  String mentions, ``str``/``os``/
+    ``Path`` ``.replace()`` methods, a locally defined ``replace()``
+    with no dataclasses import, and tests do not count.  Direct
+    ``__dict__``/``vars()`` mutation (the introspection scan pins
+    the access), pickle round-trips (deserialization scan),
+    constructor re-invocation with altered fields, computed
+    ``getattr`` names, module aliasing by assignment, shadowing
+    after import, and the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``, ``verification/``)
+    stay blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[RecordDerivationSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: {name} for name in _DERIVATION_ATTRS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _DERIVATION_ATTRS:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    mech = _DERIVATION_ATTRS.get(
+                        node.module or "", {}).get(alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name):
+                if node.value.id == "object" \
+                        and node.attr == "__setattr__":
+                    return "object.__setattr__"
+                for mod, attrs in _DERIVATION_ATTRS.items():
+                    if node.value.id in module_names[mod] \
+                            and node.attr in attrs:
+                        return attrs[node.attr]
+            if isinstance(node, ast.Attribute) \
+                    and node.attr == "__setattr__" \
+                    and isinstance(node.value, ast.Attribute) \
+                    and node.value.attr == "object" \
+                    and isinstance(node.value.value, ast.Name) \
+                    and node.value.value.id == "builtins":
+                return "object.__setattr__"
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(RecordDerivationSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_RECORD_DERIVATION.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr == "_replace":
+                record(qual, "namedtuple._replace", node.lineno)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -7309,6 +7463,7 @@ def build_inventory() -> Dict[str, object]:
     fd_manipulation_sites = scan_fd_manipulation()
     global_state_sites = scan_global_state()
     sync_primitive_sites = scan_sync_primitives()
+    record_derivation_sites = scan_record_derivation()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -7660,6 +7815,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_SYNC_PRIMITIVE pin")
 
+    for s in record_derivation_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified record derivation {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_RECORD_DERIVATION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -7721,6 +7883,7 @@ def build_inventory() -> Dict[str, object]:
         "fd_manipulation_sites": fd_manipulation_sites,
         "global_state_sites": global_state_sites,
         "sync_primitive_sites": sync_primitive_sites,
+        "record_derivation_sites": record_derivation_sites,
     }
 
 
