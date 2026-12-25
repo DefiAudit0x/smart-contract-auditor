@@ -6622,6 +6622,144 @@ def scan_monkeypatch(root: Path | None = None) -> List[MonkeypatchSite]:
     return found
 
 
+_LBS_SEALING_COMPILE = ("LBS-internal sealing identity check; "
+                        "outside six-boundary chain (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_CODE_COMPILE = {
+    ("w1/lbs/sealing.py", "compile() call"): _LBS_SEALING_COMPILE,
+    ("w1/lbs/sealing.py", "types.CodeType"): _LBS_SEALING_COMPILE,
+    ("w1/lbs/sealing.py", "types.FunctionType"): _LBS_SEALING_COMPILE,
+}
+
+_COMPILE_MODULE_ATTRS = {
+    "builtins": {"compile": "builtins.compile"},
+    "codeop": {"compile_command": "codeop.compile_command",
+               "Compile": "codeop.Compile"},
+    "compileall": {"compile_dir": "compileall.compile_dir",
+                   "compile_file": "compileall.compile_file",
+                   "compile_path": "compileall.compile_path"},
+    "types": {"CodeType": "types.CodeType",
+              "FunctionType": "types.FunctionType",
+              "LambdaType": "types.FunctionType"},
+}
+
+
+@dataclass
+class CodeCompileSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified code compile
+
+
+def scan_code_compile(root: Path | None = None) -> List[CodeCompileSite]:
+    """Flag production source-to-code-object compilation routes.
+
+    Prior scans pin dynamic load/exec/eval and deserialization, but
+    none sees the step that manufactures a code object or function
+    in the first place: bare ``compile()``, ``builtins.compile``,
+    ``codeop.compile_command``/``Compile``, ``compileall`` entry
+    points, or references to ``types.CodeType`` /
+    ``types.FunctionType``.  A code object built outside the
+    six-boundary chain can later be handed to a pinned ``exec`` site
+    or swapped for a gate function with no route registration
+    changing.  Alias-aware for ``builtins``/``codeop``/
+    ``compileall``/``types`` imports and from-imports; literal
+    module receivers also count, since an injected global needs no
+    import.  ``re.compile`` and other ``obj.compile()`` methods, a
+    locally shadowed ``compile`` name, string mentions, and tests
+    do not count.  Computed ``getattr`` names, module aliasing by
+    assignment, C-level compilation, and the shared scope
+    exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``) are blind spots;
+    OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[CodeCompileSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: {name} for name in _COMPILE_MODULE_ATTRS}
+        bare_names = {}
+        shadowed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _COMPILE_MODULE_ATTRS:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+                    elif (alias.asname or alias.name.split(".")[0]) \
+                            == "compile":
+                        shadowed = True
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    mech = _COMPILE_MODULE_ATTRS.get(
+                        node.module or "", {}).get(alias.name)
+                    if mech:
+                        bare_names[bound] = mech
+                    elif bound == "compile":
+                        shadowed = True
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                   ast.ClassDef)):
+                if node.name == "compile":
+                    shadowed = True
+                if isinstance(node, (ast.FunctionDef,
+                                     ast.AsyncFunctionDef)):
+                    args = node.args
+                    params = (list(args.posonlyargs) + list(args.args)
+                              + list(args.kwonlyargs)
+                              + [a for a in (args.vararg, args.kwarg) if a])
+                    if any(a.arg == "compile" for a in params):
+                        shadowed = True
+            elif isinstance(node, ast.Name) and node.id == "compile" \
+                    and isinstance(node.ctx, ast.Store):
+                shadowed = True
+            elif isinstance(node, ast.arg) and node.arg == "compile":
+                shadowed = True
+
+        def record(qual, mechanism, line):
+            found.append(CodeCompileSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_CODE_COMPILE.get((rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            elif isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Name) \
+                    and node.func.id == "compile" and not shadowed:
+                record(qual, "compile() call", node.lineno)
+            elif isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name) \
+                    and isinstance(node.ctx, ast.Load):
+                for mod, attrs in _COMPILE_MODULE_ATTRS.items():
+                    if node.value.id in module_names[mod] \
+                            and node.attr in attrs:
+                        record(qual, attrs[node.attr], node.lineno)
+            elif isinstance(node, ast.Name) and node.id in bare_names \
+                    and isinstance(node.ctx, ast.Load):
+                record(qual, bare_names[node.id], node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -6673,6 +6811,7 @@ def build_inventory() -> Dict[str, object]:
     execution_hook_sites = scan_execution_hooks()
     finalizer_hook_sites = scan_finalizer_hooks()
     monkeypatch_sites = scan_monkeypatch()
+    code_compile_sites = scan_code_compile()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -6989,6 +7128,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_MONKEYPATCH pin")
 
+    for s in code_compile_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified code compile {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_CODE_COMPILE pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -7045,6 +7191,7 @@ def build_inventory() -> Dict[str, object]:
         "execution_hook_sites": execution_hook_sites,
         "finalizer_hook_sites": finalizer_hook_sites,
         "monkeypatch_sites": monkeypatch_sites,
+        "code_compile_sites": code_compile_sites,
     }
 
 
