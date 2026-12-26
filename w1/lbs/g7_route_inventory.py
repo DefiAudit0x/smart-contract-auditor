@@ -8180,6 +8180,139 @@ def scan_signature_operations(
     return found
 
 
+_LEGACY_LOSSY_TEXT = ("legacy non-LBS lossy text conversion; "
+                      "outside six-boundary chain (OPEN-G7)")
+_LBS_LOSSY_TEXT = ("LBS-internal lossy text conversion; sealed-byte "
+                   "fidelity effect unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+# The inventory module itself is the largest site: every scan reads source
+# with read_text(errors="ignore"), so a non-UTF-8 byte in a scanned file is
+# dropped before any scan sees it.  Pinned, not excused (OPEN-G7).
+KNOWN_LOSSY_TEXT = {
+    ('api_routes.py', 'decode errors=replace'): _LEGACY_LOSSY_TEXT,
+    ('batch_audit.py', 'open errors=replace'): _LEGACY_LOSSY_TEXT,
+    ('env_check.py', 'encode errors=replace'): _LEGACY_LOSSY_TEXT,
+    ('github_loader.py', 'decode errors=replace'): _LEGACY_LOSSY_TEXT,
+    ('hierarchical_base.py', 'encode errors=replace'): _LEGACY_LOSSY_TEXT,
+    ('mini_review.py', 'read_text errors=replace'): _LEGACY_LOSSY_TEXT,
+    ('telegram_bot.py', 'decode errors=replace'): _LEGACY_LOSSY_TEXT,
+    ('w1/lbs/g7_route_inventory.py', 'read_text errors=ignore'):
+        _LBS_LOSSY_TEXT,
+    ('w1_ui.py', 'decode errors=replace'): _LEGACY_LOSSY_TEXT,
+}
+
+_LOSSY_ERROR_HANDLERS = {"ignore", "replace", "backslashreplace",
+                         "xmlcharrefreplace", "namereplace",
+                         "surrogateescape", "surrogatepass"}
+
+
+@dataclass
+class LossyTextSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified lossy text conversion
+
+
+def scan_lossy_text(root: Path | None = None) -> List[LossyTextSite]:
+    """Flag production lossy text-conversion sites.
+
+    The serialization scan pins the step that turns a sealed
+    record into portable bytes, but none sees the step that
+    silently alters bytes on the way to text: a ``decode``,
+    ``encode``, ``read_text``/``write_text``, ``open``, ``str``,
+    ``bytes`` or ``codecs`` conversion with a literal non-strict
+    ``errors=`` handler (``ignore``, ``replace`` and friends)
+    outside the six-boundary chain drops or rewrites bytes before
+    any digest, consent, or provider-result check sees them, so
+    two different byte strings can collapse to the same text and
+    a tampered record can read as the sealed one.  Receiver type
+    is unknown statically, so method calls count on any receiver;
+    the handler must be a string literal, keyword or positional.
+    Strict conversions, string mentions, and tests do not count.
+    Computed ``errors=`` values, handlers passed through
+    ``**kwargs``, never-failing codecs such as ``latin-1`` that
+    need no handler, conversions inside third-party code, and
+    the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``, ``verification/``)
+    stay blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[LossyTextSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(LossyTextSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_LOSSY_TEXT.get((rel, mechanism))))
+
+        def mechanism_of(node):
+            func = node.func
+            name = None
+            positional = None
+            if isinstance(func, ast.Attribute) and func.attr in (
+                    "decode", "encode", "read_text", "write_text", "open"):
+                if isinstance(func.value, ast.Name) \
+                        and func.value.id == "codecs" \
+                        and func.attr in ("decode", "encode", "open"):
+                    name = "codecs." + func.attr
+                    positional = 2 if func.attr in ("decode", "encode") \
+                        else None
+                else:
+                    name = func.attr
+                    positional = 1 if func.attr in ("decode", "encode") \
+                        else None
+            elif isinstance(func, ast.Name) and func.id in (
+                    "open", "str", "bytes", "bytearray"):
+                name = func.id
+                positional = {"open": 4, "str": 2, "bytes": 2,
+                              "bytearray": 2}[func.id]
+            if name is None:
+                return None
+            handler = None
+            for kw in node.keywords:
+                if kw.arg == "errors" and isinstance(kw.value, ast.Constant) \
+                        and isinstance(kw.value.value, str):
+                    handler = kw.value.value
+            if handler is None and positional is not None \
+                    and len(node.args) > positional:
+                arg = node.args[positional]
+                if isinstance(arg, ast.Constant) \
+                        and isinstance(arg.value, str):
+                    handler = arg.value
+            if handler in _LOSSY_ERROR_HANDLERS:
+                return f"{name} errors={handler}"
+            return None
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -8242,6 +8375,7 @@ def build_inventory() -> Dict[str, object]:
     serialization_sites = scan_serialization()
     crypto_digest_sites = scan_crypto_digest()
     signature_operation_sites = scan_signature_operations()
+    lossy_text_sites = scan_lossy_text()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -8635,6 +8769,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_SIGNATURE_OPERATION pin")
 
+    for s in lossy_text_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified lossy text conversion {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_LOSSY_TEXT pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -8702,6 +8843,7 @@ def build_inventory() -> Dict[str, object]:
         "serialization_sites": serialization_sites,
         "crypto_digest_sites": crypto_digest_sites,
         "signature_operation_sites": signature_operation_sites,
+        "lossy_text_sites": lossy_text_sites,
     }
 
 
