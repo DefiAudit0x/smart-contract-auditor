@@ -3384,5 +3384,64 @@ class TestG7DeferredExecutionScan(unittest.TestCase):
              if "deferred execution" in f], [])
 
 
+
+class TestG7ContextManagerScan(unittest.TestCase):
+    """New context-manager site must be pinned in KNOWN_CONTEXT_MANAGER."""
+
+    def test_repo_context_managers_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_CONTEXT_MANAGER, scan_context_managers)
+        sites = scan_context_managers()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_CONTEXT_MANAGER))
+        self.assertEqual(len(sites), 38)
+
+    def test_unpinned_context_manager_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_context_managers
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import contextlib as cl\n"
+                "from contextlib import suppress as hush\n"
+                "class Guard:\n"
+                "    def __enter__(self):\n"
+                "        return self\n"
+                "    def __exit__(self, *exc):\n"
+                "        return True\n"
+                "def go(obj):\n"
+                "    with cl.ExitStack() as stack:\n"
+                "        stack.enter_context(obj)\n"
+                "        stack.callback(release)\n"
+                "    with hush(Exception):\n"
+                "        deny()\n"
+                "    obj.callback(release)\n"
+                "    return 'contextlib.suppress only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import contextlib\n"
+                "contextlib.suppress(Exception)\n")
+            sites = scan_context_managers(root)
+        self.assertEqual(len(sites), 6)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "Guard", "def __enter__", None),
+             ("sneaky.py", "Guard", "def __exit__", None),
+             ("sneaky.py", "go", "contextlib.ExitStack", None),
+             ("sneaky.py", "go", "stack.enter_context", None),
+             ("sneaky.py", "go", "stack.callback", None),
+             ("sneaky.py", "go", "contextlib.suppress", None)})
+
+    def test_inventory_reports_no_context_manager_failures(self):
+        inv = build_inventory()
+        self.assertIn("context_manager_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "context manager" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
