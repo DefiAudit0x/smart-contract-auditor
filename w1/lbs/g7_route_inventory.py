@@ -8067,6 +8067,119 @@ def scan_crypto_digest(
     return found
 
 
+_LEGACY_SIGNATURE_OPERATION = ("legacy non-LBS signature operation; "
+                               "outside six-boundary chain (OPEN-G7)")
+_LBS_SIGNATURE_OPERATION = ("LBS-internal signature operation; seal/"
+                            "evidence authority effect unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_SIGNATURE_OPERATION = {
+    ('auto_poc.py', 'verify() call'): _LEGACY_SIGNATURE_OPERATION,
+    ('w1/autopoc.py', 'def verify'): _LEGACY_SIGNATURE_OPERATION,
+    ('w1/lbs/admission.py', 'def verify'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/admission.py', 'sign() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/admission.py', 'verify() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/anchors.py', 'def verify'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/canonical.py', 'sign() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/canonical.py', 'verify() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/ed25519.py', 'def sign'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/ed25519.py', 'def verify'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/gates.py', 'verify() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/instance.py', 'def verify'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/provenance.py', 'sign() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/provenance.py', 'verify() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/provision_instance.py', 'def sign'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/provision_instance.py', 'def verify'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/provision_instance.py', 'sign() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/provision_instance.py', 'verify() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/receiver.py', 'verify() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/recovery.py', 'def verify'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/recovery.py', 'sign() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/recovery.py', 'verify() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/rolekeys.py', 'def sign'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/rolekeys.py', 'def verify'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/rolekeys.py', 'sign() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/rolekeys.py', 'verify() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/sealing.py', 'def verify'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/sealing.py', 'verify() call'): _LBS_SIGNATURE_OPERATION,
+    ('w1/lbs/tickets.py', 'def verify'): _LBS_SIGNATURE_OPERATION,
+}
+
+
+@dataclass
+class SignatureOperationSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified signature operation
+
+
+def scan_signature_operations(
+        root: Path | None = None) -> List[SignatureOperationSite]:
+    """Flag production sign/verify operation sites.
+
+    The crypto-digest scan pins the hashes and MACs that feed a
+    seal, but none sees the operation that mints or blesses it:
+    a ``.sign()`` call, a ``.verify()`` call, a bare from-imported
+    ``sign()``/``verify()``, or a ``def sign``/``def verify``
+    definition outside the six-boundary chain can forge a seal,
+    consent record, or provider result identity, or accept one
+    that no boundary producer ever checked, with no route
+    registration changing.  Receiver type is unknown statically,
+    so method calls count on any receiver.  String mentions and
+    tests do not count.  Computed ``getattr`` names, operations
+    reached through a stored callable or a differently named
+    wrapper, third-party key objects whose methods are not named
+    sign/verify, hand-rolled verification arithmetic, and the
+    shared scope exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``) stay blind spots;
+    OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[SignatureOperationSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line):
+            found.append(SignatureOperationSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_SIGNATURE_OPERATION.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name in ("sign", "verify"):
+                    record(qual, "def " + node.name, node.lineno)
+                qual = qual + (node.name,)
+            elif isinstance(node, ast.ClassDef):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Attribute) \
+                        and func.attr in ("sign", "verify"):
+                    record(qual, func.attr + "() call", node.lineno)
+                elif isinstance(func, ast.Name) \
+                        and func.id in ("sign", "verify"):
+                    record(qual, func.id + "() call", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -8128,6 +8241,7 @@ def build_inventory() -> Dict[str, object]:
     context_manager_sites = scan_context_managers()
     serialization_sites = scan_serialization()
     crypto_digest_sites = scan_crypto_digest()
+    signature_operation_sites = scan_signature_operations()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -8514,6 +8628,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_CRYPTO_DIGEST pin")
 
+    for s in signature_operation_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified signature operation {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_SIGNATURE_OPERATION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -8580,6 +8701,7 @@ def build_inventory() -> Dict[str, object]:
         "context_manager_sites": context_manager_sites,
         "serialization_sites": serialization_sites,
         "crypto_digest_sites": crypto_digest_sites,
+        "signature_operation_sites": signature_operation_sites,
     }
 
 
