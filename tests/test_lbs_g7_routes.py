@@ -3493,5 +3493,56 @@ class TestG7SerializationScan(unittest.TestCase):
              if "serialization" in f], [])
 
 
+
+class TestG7CryptoDigestScan(unittest.TestCase):
+    """New crypto-digest site must be pinned in KNOWN_CRYPTO_DIGEST."""
+
+    def test_repo_crypto_digest_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_CRYPTO_DIGEST, scan_crypto_digest)
+        sites = scan_crypto_digest()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_CRYPTO_DIGEST))
+        self.assertEqual(len(sites), 46)
+
+    def test_unpinned_crypto_digest_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_crypto_digest
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import hashlib as hl\n"
+                "import hmac\n"
+                "from secrets import compare_digest\n"
+                "def go(record, key, tag):\n"
+                "    a = hl.sha256(record).hexdigest()\n"
+                "    b = hmac.new(key, record, hl.sha512).hexdigest()\n"
+                "    c = compare_digest(b, tag)\n"
+                "    d = hl.md5(record).hexdigest()\n"
+                "    return 'hashlib.sha256 only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import hashlib\n"
+                "hashlib.sha256(b'x')\n")
+            sites = scan_crypto_digest(root)
+        self.assertEqual(len(sites), 4)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "hashlib.sha256", None),
+             ("sneaky.py", "go", "hmac.new", None),
+             ("sneaky.py", "go", "hashlib.sha512", None),
+             ("sneaky.py", "go", "secrets.compare_digest", None)})
+
+    def test_inventory_reports_no_crypto_digest_failures(self):
+        inv = build_inventory()
+        self.assertIn("crypto_digest_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "crypto digest" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
