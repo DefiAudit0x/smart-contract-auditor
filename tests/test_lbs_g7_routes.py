@@ -3594,5 +3594,56 @@ class TestG7SignatureOperationScan(unittest.TestCase):
              if "signature operation" in f], [])
 
 
+class TestG7LossyTextScan(unittest.TestCase):
+    """New lossy text-conversion site must be pinned in
+    KNOWN_LOSSY_TEXT."""
+
+    def test_repo_lossy_text_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_LOSSY_TEXT, scan_lossy_text)
+        sites = scan_lossy_text()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_LOSSY_TEXT))
+        self.assertEqual(len(sites), 73)
+
+    def test_unpinned_lossy_text_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_lossy_text
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import codecs\n"
+                "def go(raw, path, handler):\n"
+                "    a = raw.decode('utf-8', 'ignore')\n"
+                "    b = path.read_text(errors='replace')\n"
+                "    c = codecs.decode(raw, 'utf-8', 'backslashreplace')\n"
+                "    d = raw.decode('utf-8', 'strict')\n"
+                "    e = raw.decode('utf-8')\n"
+                "    f = raw.decode('utf-8', handler)\n"
+                "    return 'raw.decode(errors=ignore) only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def go(raw):\n"
+                "    raw.decode('utf-8', 'ignore')\n")
+            sites = scan_lossy_text(root)
+        self.assertEqual(len(sites), 3)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "decode errors=ignore", None),
+             ("sneaky.py", "go", "read_text errors=replace", None),
+             ("sneaky.py", "go", "codecs.decode errors=backslashreplace",
+              None)})
+
+    def test_inventory_reports_no_lossy_text_failures(self):
+        inv = build_inventory()
+        self.assertIn("lossy_text_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "lossy text" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
