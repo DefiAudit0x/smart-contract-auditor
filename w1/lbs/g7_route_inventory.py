@@ -7924,6 +7924,148 @@ def scan_serialization(
         visit(tree, ())
     return found
 
+_LEGACY_CRYPTO_DIGEST = ("legacy non-LBS crypto digest; outside "
+                         "six-boundary chain (OPEN-G7)")
+_LBS_CRYPTO_DIGEST = ("LBS-internal crypto digest; seal/evidence "
+                      "authority effect unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_CRYPTO_DIGEST = {
+    ('_shared.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+    ('_shared.py', 'hmac.compare_digest'): _LEGACY_CRYPTO_DIGEST,
+    ('agents/cache.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+    ('analyzers/malware_scanner.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+    ('api_mode.py', 'hmac.compare_digest'): _LEGACY_CRYPTO_DIGEST,
+    ('audit_service.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+    ('auth.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+    ('chain_monitor.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+    ('hierarchical_base.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+    ('security_headers.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+    ('vector_kb.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+    ('w1/lbs/anchor_remote.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/b2_binding.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/canonical.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/ed25519.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/ed25519.py', 'hashlib.sha512'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/evidence.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/ingest.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/ingest.py', 'hmac.compare_digest'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/ingest.py', 'hmac.new'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/instance.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/provision_instance.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/receiver.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/sealing_worker.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/service_anchor.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/service_spec.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/lbs/stage_consent.py', 'hashlib.sha256'): _LBS_CRYPTO_DIGEST,
+    ('w1/snapshot.py', 'hashlib.sha256'): _LEGACY_CRYPTO_DIGEST,
+}
+
+_CRYPTO_DIGEST_ATTRS = {
+    "hashlib": {name: "hashlib." + name for name in (
+        "sha224", "sha256", "sha384", "sha512", "sha512_224",
+        "sha512_256", "sha3_224", "sha3_256", "sha3_384", "sha3_512",
+        "shake_128", "shake_256", "blake2b", "blake2s",
+        "pbkdf2_hmac", "scrypt")},
+    "hmac": {"new": "hmac.new", "digest": "hmac.digest",
+             "compare_digest": "hmac.compare_digest"},
+    "secrets": {"compare_digest": "secrets.compare_digest"},
+}
+
+
+@dataclass
+class CryptoDigestSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified crypto digest
+
+
+def scan_crypto_digest(
+        root: Path | None = None) -> List[CryptoDigestSite]:
+    """Flag production strong-digest / MAC / compare sites.
+
+    The weak-hash scan pins ``md5``/``sha1``, but none sees the
+    strong primitives that actually mint or check seals: a
+    ``hashlib`` SHA-2/SHA-3/BLAKE2 digest, an ``hmac`` tag, or a
+    constant-time ``compare_digest`` outside the six-boundary
+    chain can forge or bless a seal, consent record, or provider
+    result identity with no route registration changing.
+    Alias-aware for ``hashlib``/``hmac``/``secrets`` imports and
+    from-imports; literal module receivers also count, since an
+    injected global needs no import.  Weak hashes (pinned by the
+    weak-hash scan), string mentions, and tests do not count.
+    ``hashlib.new`` with a computed name, third-party crypto
+    (``cryptography``/``Crypto`` sign/verify), hand-rolled
+    digests, computed ``getattr`` names, module aliasing by
+    assignment, shadowing after import, and the shared scope
+    exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``) stay blind spots;
+    OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[CryptoDigestSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: name for name in _CRYPTO_DIGEST_ATTRS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _CRYPTO_DIGEST_ATTRS:
+                        module_names[alias.asname or alias.name] = \
+                            alias.name
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module in _CRYPTO_DIGEST_ATTRS:
+                for alias in node.names:
+                    mech = _CRYPTO_DIGEST_ATTRS[node.module].get(
+                        alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name) \
+                    and node.value.id in module_names:
+                return _CRYPTO_DIGEST_ATTRS[
+                    module_names[node.value.id]].get(node.attr)
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(CryptoDigestSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_CRYPTO_DIGEST.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
 
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
@@ -7985,6 +8127,7 @@ def build_inventory() -> Dict[str, object]:
     deferred_execution_sites = scan_deferred_execution()
     context_manager_sites = scan_context_managers()
     serialization_sites = scan_serialization()
+    crypto_digest_sites = scan_crypto_digest()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -8364,6 +8507,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_SERIALIZATION pin")
 
+    for s in crypto_digest_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified crypto digest {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_CRYPTO_DIGEST pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -8429,6 +8579,7 @@ def build_inventory() -> Dict[str, object]:
         "deferred_execution_sites": deferred_execution_sites,
         "context_manager_sites": context_manager_sites,
         "serialization_sites": serialization_sites,
+        "crypto_digest_sites": crypto_digest_sites,
     }
 
 
