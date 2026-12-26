@@ -7749,6 +7749,182 @@ def scan_context_managers(
     return found
 
 
+_LEGACY_SERIALIZATION = ("legacy non-LBS serialization; outside "
+                         "six-boundary chain (OPEN-G7)")
+_LBS_SERIALIZATION = ("LBS-internal serialization; release "
+                      "authority effect unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_SERIALIZATION = {
+    ('agents/llm_client.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('agents/pattern_learner.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('api_mode.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('api_routes.py', 'dataclasses.asdict'): _LEGACY_SERIALIZATION,
+    ('api_routes.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('audit_service.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('batch_audit.py', 'json.dump'): _LEGACY_SERIALIZATION,
+    ('chain_monitor.py', 'json.dump'): _LEGACY_SERIALIZATION,
+    ('custom_rules.py', 'json.dump'): _LEGACY_SERIALIZATION,
+    ('diff_audit.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('hierarchical_audit.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('hierarchical_base.py', 'json.dump'): _LEGACY_SERIALIZATION,
+    ('hierarchical_base.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('main.py', 'json.dump'): _LEGACY_SERIALIZATION,
+    ('main.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('mcp_integration.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('project_detector.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('sarif_export.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('sbom.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('security_headers.py', 'base64.b64encode'): _LEGACY_SERIALIZATION,
+    ('telegram_bot.py', 'json.dump'): _LEGACY_SERIALIZATION,
+    ('telegram_bot.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/acceptance.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/adapters/batch_service.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/api.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/autopoc.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/cli.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/duties.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/hierarchical.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/k13_evidence.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/lbs/anchor_process.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/lbs/b2_binding.py', 'base64.b64encode'): _LBS_SERIALIZATION,
+    ('w1/lbs/b2_binding.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/lbs/canonical.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/lbs/evidence.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/lbs/provision_instance.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/lbs/registry.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/lbs/sealing_worker.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/lbs/store.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/lbs/verifier.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/lbs/wiring.py', 'json.dumps'): _LBS_SERIALIZATION,
+    ('w1/snapshot.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/store.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1/transport.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+    ('w1_ui.py', 'json.dumps'): _LEGACY_SERIALIZATION,
+}
+
+_SERIALIZATION_ATTRS = {
+    "json": {"dump": "json.dump", "dumps": "json.dumps"},
+    "pickle": {"dump": "pickle.dump", "dumps": "pickle.dumps"},
+    "marshal": {"dump": "marshal.dump", "dumps": "marshal.dumps"},
+    "yaml": {"dump": "yaml.dump", "safe_dump": "yaml.safe_dump",
+             "dump_all": "yaml.dump_all",
+             "safe_dump_all": "yaml.safe_dump_all"},
+    "toml": {"dump": "toml.dump", "dumps": "toml.dumps"},
+    "tomli_w": {"dump": "tomli_w.dump", "dumps": "tomli_w.dumps"},
+    "base64": {"b64encode": "base64.b64encode",
+               "urlsafe_b64encode": "base64.urlsafe_b64encode",
+               "standard_b64encode": "base64.standard_b64encode",
+               "b32encode": "base64.b32encode",
+               "b16encode": "base64.b16encode",
+               "a85encode": "base64.a85encode",
+               "b85encode": "base64.b85encode",
+               "encodebytes": "base64.encodebytes"},
+    "binascii": {"hexlify": "binascii.hexlify",
+                 "b2a_hex": "binascii.b2a_hex",
+                 "b2a_base64": "binascii.b2a_base64"},
+    "dataclasses": {"asdict": "dataclasses.asdict"},
+    "attr": {"asdict": "attr.asdict"},
+    "attrs": {"asdict": "attrs.asdict"},
+}
+
+
+@dataclass
+class SerializationSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified serialization
+
+
+def scan_serialization(
+        root: Path | None = None) -> List[SerializationSite]:
+    """Flag production record-to-text/bytes encoder sites.
+
+    Prior scans pin output callers, console/logging/HTTP output,
+    and deserialization (bytes back into objects), but none sees
+    the encoding step itself: ``json``/``pickle``/``marshal``/
+    ``yaml``/``toml`` ``dump``/``dumps``, ``base64``/``binascii``
+    encoders, and ``dataclasses``/``attrs`` ``asdict`` turn a
+    sealed record, consent event, or provider result into a
+    portable string or byte blob that any later write, log, or
+    send can carry outside the six-boundary delivery chain, with
+    no route registration changing.  Alias-aware for encoder
+    module imports and from-imports; literal module receivers
+    also count, since an injected global needs no import.
+    Decoders (``loads``/``b64decode``), ``str``/``repr`` mentions
+    in strings, and tests do not count.  Custom encoders,
+    f-string/``format`` rendering of a record, ``.encode()`` on
+    an already-built string, computed ``getattr`` names, module
+    aliasing by assignment, shadowing after import, and the
+    shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``, ``verification/``)
+    stay blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[SerializationSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: name for name in _SERIALIZATION_ATTRS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _SERIALIZATION_ATTRS:
+                        module_names[alias.asname or alias.name] = \
+                            alias.name
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module in _SERIALIZATION_ATTRS:
+                for alias in node.names:
+                    mech = _SERIALIZATION_ATTRS[node.module].get(
+                        alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name) \
+                    and node.value.id in module_names:
+                return _SERIALIZATION_ATTRS[
+                    module_names[node.value.id]].get(node.attr)
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(SerializationSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_SERIALIZATION.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -7808,6 +7984,7 @@ def build_inventory() -> Dict[str, object]:
     record_derivation_sites = scan_record_derivation()
     deferred_execution_sites = scan_deferred_execution()
     context_manager_sites = scan_context_managers()
+    serialization_sites = scan_serialization()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -8180,6 +8357,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_CONTEXT_MANAGER pin")
 
+    for s in serialization_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified serialization {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_SERIALIZATION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -8244,6 +8428,7 @@ def build_inventory() -> Dict[str, object]:
         "record_derivation_sites": record_derivation_sites,
         "deferred_execution_sites": deferred_execution_sites,
         "context_manager_sites": context_manager_sites,
+        "serialization_sites": serialization_sites,
     }
 
 
