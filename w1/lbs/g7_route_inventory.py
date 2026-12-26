@@ -7552,6 +7552,203 @@ def scan_deferred_execution(
     return found
 
 
+_LEGACY_CONTEXT_MANAGER = ("legacy non-LBS context manager; outside "
+                           "six-boundary chain (OPEN-G7)")
+_LBS_CONTEXT_MANAGER = ("LBS-internal context manager; entry/exit "
+                        "authority effect unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_CONTEXT_MANAGER = {
+    ('agents/llm_client.py', 'contextlib.contextmanager'): _LEGACY_CONTEXT_MANAGER,
+    ('agents/pattern_learner.py', 'contextlib.contextmanager'): _LEGACY_CONTEXT_MANAGER,
+    ('cli_display.py', 'contextlib.contextmanager'): _LEGACY_CONTEXT_MANAGER,
+    ('usage_stats.py', 'def __enter__'): _LEGACY_CONTEXT_MANAGER,
+    ('usage_stats.py', 'def __exit__'): _LEGACY_CONTEXT_MANAGER,
+    ('w1/k13_evidence.py', 'contextlib.ExitStack'): _LEGACY_CONTEXT_MANAGER,
+    ('w1/k13_evidence.py', 'contextlib.contextmanager'): _LEGACY_CONTEXT_MANAGER,
+    ('w1/k13_evidence.py', 'stack.callback'): _LEGACY_CONTEXT_MANAGER,
+    ('w1/k13_evidence.py', 'stack.enter_context'): _LEGACY_CONTEXT_MANAGER,
+    ('w1/lbs/anchor_process.py', 'def __enter__'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/anchor_process.py', 'def __exit__'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/anchor_remote.py', 'contextlib.contextmanager'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/instance.py', 'def __enter__'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/instance.py', 'def __exit__'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/provenance.py', 'contextlib.contextmanager'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/receiver.py', 'contextlib.contextmanager'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/recovery.py', 'contextlib.contextmanager'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/registration.py', 'contextlib.contextmanager'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/rolekeys.py', 'contextlib.contextmanager'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/sealing.py', 'def __enter__'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/sealing.py', 'def __exit__'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/store.py', 'contextlib.contextmanager'): _LBS_CONTEXT_MANAGER,
+    ('w1/store.py', 'contextlib.contextmanager'): _LEGACY_CONTEXT_MANAGER,
+    ('w1/transport.py', 'def __enter__'): _LEGACY_CONTEXT_MANAGER,
+    ('w1/transport.py', 'def __exit__'): _LEGACY_CONTEXT_MANAGER,
+}
+
+_CONTEXTLIB_ATTRS = {
+    "contextmanager": "contextlib.contextmanager",
+    "asynccontextmanager": "contextlib.asynccontextmanager",
+    "ExitStack": "contextlib.ExitStack",
+    "AsyncExitStack": "contextlib.AsyncExitStack",
+    "suppress": "contextlib.suppress",
+    "redirect_stdout": "contextlib.redirect_stdout",
+    "redirect_stderr": "contextlib.redirect_stderr",
+    "chdir": "contextlib.chdir",
+    "closing": "contextlib.closing",
+    "aclosing": "contextlib.aclosing",
+    "nullcontext": "contextlib.nullcontext",
+}
+_CM_PROTOCOL_DEFS = {"__enter__", "__exit__", "__aenter__", "__aexit__"}
+_CM_ENTER_METHODS = {
+    "enter_context": "stack.enter_context",
+    "enter_async_context": "stack.enter_async_context",
+}
+_CM_CALLBACK_METHODS = {
+    "callback": "stack.callback",
+    "push_async_callback": "stack.push_async_callback",
+}
+
+
+@dataclass
+class ContextManagerSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified context manager
+
+
+def scan_context_managers(
+        root: Path | None = None) -> List[ContextManagerSite]:
+    """Flag production context-manager entry/exit sites.
+
+    Prior scans pin deferred execution and finalizer hooks, but
+    none sees implicit entry/exit control flow: ``contextlib``
+    ``contextmanager``/``asynccontextmanager`` factories,
+    ``ExitStack``/``AsyncExitStack`` with ``enter_context`` and
+    ``callback`` registration, ``suppress`` (exception swallowing),
+    ``redirect_stdout``/``redirect_stderr`` (output rerouting),
+    ``chdir``/``closing``/``aclosing``/``nullcontext``, and class
+    definitions of the ``__enter__``/``__exit__`` protocol.  Entry
+    can acquire or grant, exit can suppress a denial or failure
+    exception by returning true, and a stack callback can defer
+    release cleanup past expiry, revocation, or emergency stop,
+    none of it visible as a route registration.  Alias-aware for
+    ``contextlib`` imports and from-imports; literal module
+    receivers also count, since an injected global needs no
+    import.  ``enter_context`` counts on any receiver, since the
+    name is distinctive; ``callback``/``push_async_callback``
+    count only on a receiver tracked to an ``ExitStack``
+    construction or literally named ``stack``/``exit_stack``,
+    since the bare names are common.  String mentions and tests
+    do not count.  Bare ``with`` on an untracked manager, whether
+    an ``__exit__`` actually suppresses, computed ``getattr``
+    names, module aliasing by assignment, shadowing after import,
+    and the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``, ``verification/``)
+    stay blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[ContextManagerSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {"contextlib"}
+        bare_names = {}
+        stack_names = {"stack", "exit_stack"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "contextlib":
+                        module_names.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module == "contextlib":
+                for alias in node.names:
+                    mech = _CONTEXTLIB_ATTRS.get(alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name) \
+                    and node.value.id in module_names:
+                return _CONTEXTLIB_ATTRS.get(node.attr)
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        # Track names bound to an ExitStack construction (plain
+        # assignment or ``with ... as name``) so callback
+        # registration on them counts; bare callback is common.
+        for node in ast.walk(tree):
+            value = targets = None
+            if isinstance(node, ast.Assign):
+                value, targets = node.value, node.targets
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    if item.optional_vars is not None and isinstance(
+                            item.context_expr, ast.Call) and mechanism_of(
+                            item.context_expr.func) in (
+                            "contextlib.ExitStack",
+                            "contextlib.AsyncExitStack"):
+                        if isinstance(item.optional_vars, ast.Name):
+                            stack_names.add(item.optional_vars.id)
+                continue
+            if isinstance(value, ast.Call) and mechanism_of(
+                    value.func) in ("contextlib.ExitStack",
+                                    "contextlib.AsyncExitStack"):
+                for target in targets or ():
+                    if isinstance(target, ast.Name):
+                        stack_names.add(target.id)
+
+        def record(qual, mechanism, line):
+            found.append(ContextManagerSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_CONTEXT_MANAGER.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                if isinstance(node, (ast.FunctionDef,
+                                     ast.AsyncFunctionDef)) \
+                        and node.name in _CM_PROTOCOL_DEFS:
+                    record(qual, "def " + node.name, node.lineno)
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute):
+                attr = node.func.attr
+                if attr in _CM_ENTER_METHODS:
+                    record(qual, _CM_ENTER_METHODS[attr], node.lineno)
+                elif attr in _CM_CALLBACK_METHODS:
+                    recv = node.func.value
+                    if isinstance(recv, ast.Name) \
+                            and recv.id in stack_names:
+                        record(qual, _CM_CALLBACK_METHODS[attr],
+                               node.lineno)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -7610,6 +7807,7 @@ def build_inventory() -> Dict[str, object]:
     sync_primitive_sites = scan_sync_primitives()
     record_derivation_sites = scan_record_derivation()
     deferred_execution_sites = scan_deferred_execution()
+    context_manager_sites = scan_context_managers()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -7975,6 +8173,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_DEFERRED_EXECUTION pin")
 
+    for s in context_manager_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified context manager {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_CONTEXT_MANAGER pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -8038,6 +8243,7 @@ def build_inventory() -> Dict[str, object]:
         "sync_primitive_sites": sync_primitive_sites,
         "record_derivation_sites": record_derivation_sites,
         "deferred_execution_sites": deferred_execution_sites,
+        "context_manager_sites": context_manager_sites,
     }
 
 
