@@ -3443,5 +3443,55 @@ class TestG7ContextManagerScan(unittest.TestCase):
              if "context manager" in f], [])
 
 
+class TestG7SerializationScan(unittest.TestCase):
+    """New serialization site must be pinned in KNOWN_SERIALIZATION."""
+
+    def test_repo_serialization_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_SERIALIZATION, scan_serialization)
+        sites = scan_serialization()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_SERIALIZATION))
+        self.assertEqual(len(sites), 116)
+
+    def test_unpinned_serialization_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_serialization
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import json as js\n"
+                "import base64\n"
+                "from dataclasses import asdict\n"
+                "def go(record):\n"
+                "    a = js.dumps(record)\n"
+                "    b = base64.b64encode(a.encode())\n"
+                "    c = asdict(record)\n"
+                "    d = js.loads(a)\n"
+                "    e = base64.b64decode(b)\n"
+                "    return 'json.dumps only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import json\n"
+                "json.dumps({})\n")
+            sites = scan_serialization(root)
+        self.assertEqual(len(sites), 3)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "json.dumps", None),
+             ("sneaky.py", "go", "base64.b64encode", None),
+             ("sneaky.py", "go", "dataclasses.asdict", None)})
+
+    def test_inventory_reports_no_serialization_failures(self):
+        inv = build_inventory()
+        self.assertIn("serialization_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "serialization" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
