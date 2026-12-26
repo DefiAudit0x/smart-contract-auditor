@@ -3544,5 +3544,55 @@ class TestG7CryptoDigestScan(unittest.TestCase):
              if "crypto digest" in f], [])
 
 
+
+class TestG7SignatureOperationScan(unittest.TestCase):
+    """New signature-operation site must be pinned in
+    KNOWN_SIGNATURE_OPERATION."""
+
+    def test_repo_signature_operations_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_SIGNATURE_OPERATION, scan_signature_operations)
+        sites = scan_signature_operations()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_SIGNATURE_OPERATION))
+        self.assertEqual(len(sites), 43)
+
+    def test_unpinned_signature_operation_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_signature_operations
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "from ed import sign\n"
+                "class Keys:\n"
+                "    def verify(self, message, signature):\n"
+                "        return True\n"
+                "def go(keys, record):\n"
+                "    a = keys.sign(record)\n"
+                "    b = sign(record)\n"
+                "    c = keys.check(record)\n"
+                "    return 'keys.verify only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def go(keys):\n"
+                "    keys.sign(b'x')\n")
+            sites = scan_signature_operations(root)
+        self.assertEqual(len(sites), 3)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "Keys", "def verify", None),
+             ("sneaky.py", "go", "sign() call", None)})
+
+    def test_inventory_reports_no_signature_operation_failures(self):
+        inv = build_inventory()
+        self.assertIn("signature_operation_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "signature operation" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
