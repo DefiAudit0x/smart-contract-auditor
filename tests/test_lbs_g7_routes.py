@@ -3330,5 +3330,59 @@ class TestG7RecordDerivationScan(unittest.TestCase):
             [f for f in inv["boundary_order_failures"]
              if "record derivation" in f], [])
 
+class TestG7DeferredExecutionScan(unittest.TestCase):
+    """New deferred-execution site must be pinned in KNOWN_DEFERRED_EXECUTION."""
+
+    def test_repo_deferred_execution_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_DEFERRED_EXECUTION, scan_deferred_execution)
+        sites = scan_deferred_execution()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_DEFERRED_EXECUTION))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_deferred_execution_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_deferred_execution
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import threading as t\n"
+                "import sched\n"
+                "from threading import Timer as Later\n"
+                "def go(loop, fut, queue):\n"
+                "    t.Timer(60, release)\n"
+                "    Later(60, release)\n"
+                "    loop.call_later(60, release)\n"
+                "    fut.add_done_callback(release)\n"
+                "    timer = sched.scheduler()\n"
+                "    timer.enter(60, 1, release)\n"
+                "    queue.enter(60)\n"
+                "    return 'threading.Timer only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import threading\n"
+                "threading.Timer(1, f)\n")
+            sites = scan_deferred_execution(root)
+        self.assertEqual(len(sites), 6)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "threading.Timer", None),
+             ("sneaky.py", "go", "loop.call_later", None),
+             ("sneaky.py", "go", "future.add_done_callback", None),
+             ("sneaky.py", "go", "sched.scheduler", None),
+             ("sneaky.py", "go", "sched.enter", None)})
+
+    def test_inventory_reports_no_deferred_execution_failures(self):
+        inv = build_inventory()
+        self.assertIn("deferred_execution_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "deferred execution" in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()

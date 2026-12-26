@@ -7406,6 +7406,151 @@ def scan_record_derivation(
         visit(tree, ())
     return found
 
+_LEGACY_DEFERRED = ("legacy non-LBS deferred execution; outside "
+                    "six-boundary chain (OPEN-G7)")
+_LBS_DEFERRED = ("LBS-internal deferred execution; fire-time authority "
+                 "recheck unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_DEFERRED_EXECUTION = {}
+
+_DEFERRED_ATTRS = {
+    "threading": {"Timer": "threading.Timer"},
+    "sched": {"scheduler": "sched.scheduler"},
+}
+_DEFERRED_METHODS = {
+    "call_later": "loop.call_later",
+    "call_at": "loop.call_at",
+    "call_soon": "loop.call_soon",
+    "call_soon_threadsafe": "loop.call_soon_threadsafe",
+    "add_done_callback": "future.add_done_callback",
+    "enter": "sched.enter",
+    "enterabs": "sched.enterabs",
+}
+
+
+@dataclass
+class DeferredExecutionSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified deferred execution
+
+
+def scan_deferred_execution(
+        root: Path | None = None) -> List[DeferredExecutionSite]:
+    """Flag production deferred-execution registration sites.
+
+    Prior scans pin background dispatch (executors/threads/tasks)
+    and sync primitives (queues), but none sees work registered to
+    fire later on a timer or completion callback:
+    ``threading.Timer``, asyncio-style ``loop.call_later`` /
+    ``call_at`` / ``call_soon`` / ``call_soon_threadsafe``,
+    ``add_done_callback`` on futures/tasks, and ``sched.scheduler``
+    ``enter``/``enterabs``.  A callback registered while a permit
+    or consent is valid can fire after expiry, revocation, or
+    emergency stop, carrying provider work or release output with
+    no boundary producer re-checking authority at fire time.
+    Alias-aware for ``threading``/``sched`` imports and
+    from-imports; literal module receivers also count, since an
+    injected global needs no import.  Receiver methods count on
+    call, since the receiver type is unknown; ``enter``/``enterabs``
+    count only on a receiver tracked to a ``sched.scheduler``
+    construction or literally named ``scheduler``/``sched``, since
+    the bare names are common.  String mentions and tests do not
+    count.  Executor submit/map (background-dispatch scan), queue
+    workers (sync-primitive scan), inline ``time.sleep`` delay,
+    external cron/systemd timers, computed ``getattr`` names,
+    module aliasing by assignment, shadowing after import, and the
+    shared scope exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``) stay blind spots;
+    OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[DeferredExecutionSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: {name} for name in _DEFERRED_ATTRS}
+        bare_names = {}
+        scheduler_names = {"scheduler", "sched"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _DEFERRED_ATTRS:
+                        module_names[alias.name].add(
+                            alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    mech = _DEFERRED_ATTRS.get(
+                        node.module or "", {}).get(alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name):
+                for mod, attrs in _DEFERRED_ATTRS.items():
+                    if node.value.id in module_names[mod] \
+                            and node.attr in attrs:
+                        return attrs[node.attr]
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        # Track names bound to a sched.scheduler construction so
+        # enter/enterabs on them count; bare enter is too common.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) \
+                    and isinstance(node.value, ast.Call) \
+                    and mechanism_of(node.value.func) == "sched.scheduler":
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        scheduler_names.add(target.id)
+
+        def record(qual, mechanism, line):
+            found.append(DeferredExecutionSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_DEFERRED_EXECUTION.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr in _DEFERRED_METHODS:
+                mech = _DEFERRED_METHODS[node.func.attr]
+                if mech.startswith("sched."):
+                    recv = node.func.value
+                    if isinstance(recv, ast.Name) \
+                            and recv.id in scheduler_names:
+                        record(qual, mech, node.lineno)
+                else:
+                    record(qual, mech, node.lineno)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
 
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
@@ -7464,6 +7609,7 @@ def build_inventory() -> Dict[str, object]:
     global_state_sites = scan_global_state()
     sync_primitive_sites = scan_sync_primitives()
     record_derivation_sites = scan_record_derivation()
+    deferred_execution_sites = scan_deferred_execution()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -7822,6 +7968,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_RECORD_DERIVATION pin")
 
+    for s in deferred_execution_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified deferred execution {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_DEFERRED_EXECUTION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -7884,6 +8037,7 @@ def build_inventory() -> Dict[str, object]:
         "global_state_sites": global_state_sites,
         "sync_primitive_sites": sync_primitive_sites,
         "record_derivation_sites": record_derivation_sites,
+        "deferred_execution_sites": deferred_execution_sites,
     }
 
 
