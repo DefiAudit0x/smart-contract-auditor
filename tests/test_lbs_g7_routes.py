@@ -3605,7 +3605,7 @@ class TestG7LossyTextScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_LOSSY_TEXT))
-        self.assertEqual(len(sites), 74)
+        self.assertEqual(len(sites), 75)
 
     def test_unpinned_lossy_text_detected_safe_ignored(self):
         import tempfile
@@ -3697,6 +3697,57 @@ class TestG7ByteDecodingScan(unittest.TestCase):
         self.assertEqual(
             [f for f in inv["boundary_order_failures"]
              if "byte decoding" in f], [])
+
+
+class TestG7JsonDecodingScan(unittest.TestCase):
+    """New JSON decoding site must be pinned in KNOWN_JSON_DECODING."""
+
+    def test_repo_json_decoding_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_JSON_DECODING, scan_json_decoding)
+        sites = scan_json_decoding()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_JSON_DECODING))
+        self.assertEqual(len(sites), 77)
+
+    def test_unpinned_json_decoding_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_json_decoding
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import json as js\n"
+                "from json import loads\n"
+                "def go(text, fh, obj):\n"
+                "    a = js.loads(text)\n"
+                "    b = loads(text)\n"
+                "    c = json.load(fh)\n"
+                "    d = json.JSONDecoder()\n"
+                "    e = js.dumps(obj)\n"
+                "    f = obj.json()\n"
+                "    return 'json.loads only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import json\n"
+                "def go(text):\n"
+                "    json.loads(text)\n")
+            sites = scan_json_decoding(root)
+        self.assertEqual(len(sites), 4)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "json.loads", None),
+             ("sneaky.py", "go", "json.load", None),
+             ("sneaky.py", "go", "json.JSONDecoder", None)})
+
+    def test_inventory_reports_no_json_decoding_failures(self):
+        inv = build_inventory()
+        self.assertIn("json_decoding_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "JSON decoding" in f], [])
 
 if __name__ == "__main__":
     unittest.main()
