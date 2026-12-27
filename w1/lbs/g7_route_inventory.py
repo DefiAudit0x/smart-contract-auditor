@@ -8464,6 +8464,170 @@ def scan_byte_decoding(
     return found
 
 
+_LEGACY_JSON_DECODING = ("legacy non-LBS JSON decoding; outside "
+                         "six-boundary chain (OPEN-G7)")
+_LBS_JSON_DECODING = ("LBS-internal JSON decoding; sealed-record "
+                      "reconstruction authority unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_JSON_DECODING = {
+    ('agents/llm_client.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('agents/pattern_learner.py', 'json.JSONDecoder'): _LEGACY_JSON_DECODING,
+    ('agents/pattern_learner.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('agents/pattern_learner.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('analyzers/malware_scanner.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('api_routes.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('chain_loader.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('chain_monitor.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('config.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('custom_rules.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('external_analyzers.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('gas_profiler.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('hierarchical_base.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('main.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('mcp_integration.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('mini_review.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('sbom.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('telegram_bot.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('telegram_bot.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('w1/acceptance.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('w1/adapters/batch_service.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('w1/autopoc.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('w1/duties.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('w1/hierarchical.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('w1/k13_evidence.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('w1/lbs/admission.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/anchor_process.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/anchor_remote.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/b2_binding.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/canonical.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/evidence.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/g6_schemas.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/gates.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/instance.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/receiver.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/recovery.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/registration.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/rolekeys.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/sealing.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/service.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/service_spec.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/tickets.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/lbs/wiring.py', 'json.loads'): _LBS_JSON_DECODING,
+    ('w1/store.py', 'json.load'): _LEGACY_JSON_DECODING,
+    ('w1/store.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('w1/transport.py', 'json.loads'): _LEGACY_JSON_DECODING,
+    ('w1_ui.py', 'json.loads'): _LEGACY_JSON_DECODING,
+}
+
+_JSON_DECODING_ATTRS = {
+    module: {"load": module + ".load", "loads": module + ".loads"}
+    for module in ("json", "ujson", "orjson", "rapidjson", "simplejson")
+}
+_JSON_DECODING_ATTRS["json"]["JSONDecoder"] = "json.JSONDecoder"
+
+
+@dataclass
+class JsonDecodingSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified JSON decoding
+
+
+def scan_json_decoding(
+        root: Path | None = None) -> List[JsonDecodingSite]:
+    """Flag production JSON text-to-record decoder sites.
+
+    The serialization scan pins the step that turns a sealed
+    record into portable text and the byte-decoding scan pins
+    portable text back into bytes, but none sees the record
+    reconstruction itself: ``json.load``/``loads`` (and the
+    ujson/orjson/rapidjson/simplejson equivalents, plus
+    ``json.JSONDecoder``) turn portable text back into the
+    object a seal, consent record, or provider-result identity
+    is then checked against, outside the six-boundary chain.
+    The stdlib parser accepts duplicate keys (last wins),
+    ``NaN``/``Infinity`` literals, and deep nesting, so
+    distinct texts can collapse onto the same object and a
+    tampered text can parse as the sealed record with no route
+    registration changing.  Alias-aware for decoder module
+    imports and from-imports; a literal module receiver also
+    counts, since an injected or shadowed global needs no
+    import.  Encoders (``dump``/``dumps``), string mentions,
+    and tests do not count.  Computed ``getattr`` names, module
+    aliasing by assignment, decoder callables stored or passed
+    as values, response ``.json()`` methods, framework body
+    parsers, and the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``,
+    ``verification/``) stay blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[JsonDecodingSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: name for name in _JSON_DECODING_ATTRS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _JSON_DECODING_ATTRS:
+                        module_names[alias.asname or alias.name] = \
+                            alias.name
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module in _JSON_DECODING_ATTRS:
+                for alias in node.names:
+                    mech = _JSON_DECODING_ATTRS[node.module].get(
+                        alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name):
+                receiver = node.value.id
+                if receiver in module_names:
+                    return _JSON_DECODING_ATTRS[
+                        module_names[receiver]].get(node.attr)
+                return None
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(JsonDecodingSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_JSON_DECODING.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -8528,6 +8692,7 @@ def build_inventory() -> Dict[str, object]:
     signature_operation_sites = scan_signature_operations()
     lossy_text_sites = scan_lossy_text()
     byte_decoding_sites = scan_byte_decoding()
+    json_decoding_sites = scan_json_decoding()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -8935,6 +9100,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_BYTE_DECODING pin")
 
+    for s in json_decoding_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified JSON decoding {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_JSON_DECODING pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -9004,6 +9176,7 @@ def build_inventory() -> Dict[str, object]:
         "signature_operation_sites": signature_operation_sites,
         "lossy_text_sites": lossy_text_sites,
         "byte_decoding_sites": byte_decoding_sites,
+        "json_decoding_sites": json_decoding_sites,
     }
 
 
