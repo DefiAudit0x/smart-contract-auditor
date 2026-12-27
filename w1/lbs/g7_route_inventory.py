@@ -9937,6 +9937,334 @@ def scan_literal_index_bounds(
 
 
 
+# ---------------------------------------------------------------------------
+# Astra batch 2 (2026-12-27): ten structural AST scans in one slice.
+# Pinning records each surface; it does not close G7.  Q6 stays FAIL.
+# Shared blind spots: computed getattr names, aliasing by assignment,
+# stored/passed callables, values held in variables, third-party
+# equivalents, and the shared scope exclusions (web_ui.py,
+# static_analysis/, knowledge_base/, verification/) stay OPEN-G7.
+# ---------------------------------------------------------------------------
+
+TupleAssertSite = _batch_site_class("TupleAssertSite")
+BoolExceptSelectorSite = _batch_site_class("BoolExceptSelectorSite")
+InvalidLiteralRaiseSite = _batch_site_class("InvalidLiteralRaiseSite")
+ZeroDivisorSite = _batch_site_class("ZeroDivisorSite")
+NegativeShiftSite = _batch_site_class("NegativeShiftSite")
+TextBytesConcatSite = _batch_site_class("TextBytesConcatSite")
+NoncallableLiteralSite = _batch_site_class("NoncallableLiteralSite")
+NoniterableLoopSite = _batch_site_class("NoniterableLoopSite")
+NoncontainerMembershipSite = _batch_site_class("NoncontainerMembershipSite")
+FinallyReturnSite = _batch_site_class("FinallyReturnSite")
+
+KNOWN_TUPLE_ASSERT = {
+}
+KNOWN_BOOL_EXCEPT_SELECTOR = {
+}
+KNOWN_INVALID_LITERAL_RAISE = {
+}
+KNOWN_ZERO_DIVISOR = {
+}
+KNOWN_NEGATIVE_SHIFT = {
+}
+KNOWN_TEXT_BYTES_CONCAT = {
+}
+KNOWN_NONCALLABLE_LITERAL = {
+}
+KNOWN_NONITERABLE_LOOP = {
+}
+KNOWN_NONCONTAINER_MEMBERSHIP = {
+}
+KNOWN_FINALLY_RETURN = {
+}
+
+
+def _primitive_literal(node):
+    """True for str/bytes/number/bool/None/Ellipsis literal constants."""
+    return isinstance(node, ast.Constant) and type(node.value) in (
+        str, bytes, int, float, complex, bool, type(None),
+        type(Ellipsis))
+
+
+def _numeric_literal(node):
+    """Return signed int/float literal value, or None if not literal."""
+    if isinstance(node, ast.Constant) \
+            and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.UnaryOp) \
+            and isinstance(node.op, (ast.UAdd, ast.USub)):
+        inner = _numeric_literal(node.operand)
+        if inner is not None:
+            return -inner if isinstance(node.op, ast.USub) else inner
+    return None
+
+
+def _noniterable_scalar(node):
+    """True for numeric/bool/None/Ellipsis literals (not str/bytes)."""
+    if isinstance(node, ast.Constant):
+        return type(node.value) in (int, float, complex, bool,
+                                    type(None), type(Ellipsis))
+    return _numeric_literal(node) is not None
+
+
+def scan_tuple_assert(root: Path | None = None) -> List[TupleAssertSite]:
+    """Flag assert of a nonempty tuple literal.
+
+    assert (ok, "msg") asserts a nonempty tuple, which is
+    always truthy, so the sealed check never fails.  Tuple
+    tests with at least one non-starred element count;
+    assert ok, "msg", empty/starred-only tuples, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Assert) \
+                    and isinstance(node.test, ast.Tuple) \
+                    and any(not isinstance(e, ast.Starred)
+                            for e in node.test.elts):
+                record(qual, "assert of nonempty tuple", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TUPLE_ASSERT,
+                           TupleAssertSite, collect)
+
+
+def scan_bool_except_selector(
+        root: Path | None = None) -> List[BoolExceptSelectorSite]:
+    """Flag except selectors joined by or.
+
+    except ValueError or TypeError evaluates the Boolean
+    expression and keeps one operand, so the other sealed
+    failure escapes uncaught.  BoolOp-or handler types with
+    name/attribute operands count; tuple selectors, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.ExceptHandler) \
+                    and isinstance(node.type, ast.BoolOp) \
+                    and isinstance(node.type.op, ast.Or) \
+                    and len(node.type.values) >= 2 \
+                    and all(isinstance(v, (ast.Name, ast.Attribute))
+                            for v in node.type.values):
+                record(qual, "except selector joined by or", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_BOOL_EXCEPT_SELECTOR,
+                           BoolExceptSelectorSite, collect)
+
+
+def scan_invalid_literal_raise(
+        root: Path | None = None) -> List[InvalidLiteralRaiseSite]:
+    """Flag raising a primitive literal.
+
+    raise "failed" raises TypeError instead of the intended
+    sealed failure.  Primitive literal raise operands count;
+    bare reraise, exception instances/classes, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Raise) and node.exc is not None \
+                    and (_primitive_literal(node.exc)
+                         or _numeric_literal(node.exc) is not None):
+                record(qual, "raise of primitive literal", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_INVALID_LITERAL_RAISE,
+                           InvalidLiteralRaiseSite, collect)
+
+
+def scan_zero_divisor(root: Path | None = None) -> List[ZeroDivisorSite]:
+    """Flag literal division/modulo by literal zero.
+
+    A numeric literal divided by literal zero raises
+    instead of producing a sealed value.  Div/FloorDiv/Mod
+    with numeric literal operands and zero divisor count;
+    variable operands, augmented assignment, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.BinOp) \
+                    and isinstance(node.op, (ast.Div, ast.FloorDiv,
+                                             ast.Mod)) \
+                    and _numeric_literal(node.left) is not None:
+                divisor = _numeric_literal(node.right)
+                if divisor is not None and divisor == 0:
+                    record(qual, "literal zero divisor", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ZERO_DIVISOR,
+                           ZeroDivisorSite, collect)
+
+
+def scan_negative_shift(
+        root: Path | None = None) -> List[NegativeShiftSite]:
+    """Flag literal negative shift counts.
+
+    Integer shifts require a nonnegative count, so a
+    negative literal raises instead of deriving a sealed
+    mask.  Integer literal shifted by a negative integer
+    literal counts; -0, variable counts, string mentions,
+    and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.BinOp) \
+                    and isinstance(node.op, (ast.LShift, ast.RShift)) \
+                    and _literal_int(node.left) is not None:
+                count = _literal_int(node.right)
+                if count is not None and count < 0:
+                    record(qual, "negative literal shift", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_NEGATIVE_SHIFT,
+                           NegativeShiftSite, collect)
+
+
+def scan_text_bytes_concat(
+        root: Path | None = None) -> List[TextBytesConcatSite]:
+    """Flag str literal concatenated with bytes literal.
+
+    Python 3 does not implicitly join text and bytes, so
+    the sealed payload construction raises at the encoding
+    boundary.  Direct str+bytes or bytes+str literal pairs
+    count; same-type pairs, variables, string mentions,
+    and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def const_type(node):
+            if isinstance(node, ast.Constant) \
+                    and type(node.value) in (str, bytes):
+                return type(node.value)
+            return None
+
+        def check(node, qual):
+            if isinstance(node, ast.BinOp) \
+                    and isinstance(node.op, ast.Add):
+                pair = {const_type(node.left), const_type(node.right)}
+                if pair == {str, bytes}:
+                    record(qual, "str/bytes literal concatenation",
+                           node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TEXT_BYTES_CONCAT,
+                           TextBytesConcatSite, collect)
+
+
+def scan_noncallable_literal(
+        root: Path | None = None) -> List[NoncallableLiteralSite]:
+    """Flag calling a primitive literal.
+
+    2(value) or None() raises TypeError instead of invoking
+    a sealed step.  Primitive literal callees count; name,
+    attribute, subscript, and call-result callees, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Call) \
+                    and _primitive_literal(node.func):
+                record(qual, "call of primitive literal", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_NONCALLABLE_LITERAL,
+                           NoncallableLiteralSite, collect)
+
+
+def scan_noniterable_loop(
+        root: Path | None = None) -> List[NoniterableLoopSite]:
+    """Flag for loops over non-iterable scalar literals.
+
+    for item in 10 raises instead of iterating sealed
+    records.  Numeric/bool/None/Ellipsis literal iterators
+    count; str/bytes iterators, variables, comprehensions,
+    string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.For) \
+                    and _noniterable_scalar(node.iter):
+                record(qual, "loop over non-iterable literal",
+                       node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_NONITERABLE_LOOP,
+                           NoniterableLoopSite, collect)
+
+
+def scan_noncontainer_membership(
+        root: Path | None = None) -> List[NoncontainerMembershipSite]:
+    """Flag membership tests against scalar literals.
+
+    value in None raises instead of answering the sealed
+    membership question.  In/NotIn comparators that are
+    non-iterable scalar literals count, including chained
+    comparisons; container literals, variables, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Compare):
+                for op, comparator in zip(node.ops, node.comparators,
+                                          strict=True):
+                    if isinstance(op, (ast.In, ast.NotIn)) \
+                            and _noniterable_scalar(comparator):
+                        record(qual,
+                               "membership in non-container literal",
+                               node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_NONCONTAINER_MEMBERSHIP,
+                           NoncontainerMembershipSite, collect)
+
+
+def scan_finally_return(
+        root: Path | None = None) -> List[FinallyReturnSite]:
+    """Flag return statements inside finally suites.
+
+    A return in finally overrides a pending return value
+    and suppresses a propagating sealed failure.  Returns
+    nested in control flow inside finalbody count once
+    each; returns inside nested functions/classes defined
+    in finally, string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def scan_suite(stmts, qual):
+            for stmt in stmts:
+                if isinstance(stmt, ast.Return):
+                    record(qual, "return in finally", stmt.lineno)
+                    continue
+                if isinstance(stmt, (ast.FunctionDef,
+                                     ast.AsyncFunctionDef,
+                                     ast.ClassDef)):
+                    continue
+                for child in ast.iter_child_nodes(stmt):
+                    if isinstance(child, ast.stmt):
+                        scan_suite([child], qual)
+
+        def check(node, qual):
+            try_types = (ast.Try,) + ((ast.TryStar,)
+                                      if hasattr(ast, "TryStar") else ())
+            if isinstance(node, try_types) and node.finalbody:
+                scan_suite(node.finalbody, qual)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_FINALLY_RETURN,
+                           FinallyReturnSite, collect)
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -10018,6 +10346,16 @@ def build_inventory() -> Dict[str, object]:
     property_arity_sites = scan_property_arity()
     unreachable_tail_sites = scan_unreachable_tail()
     literal_index_bounds_sites = scan_literal_index_bounds()
+    tuple_assert_sites = scan_tuple_assert()
+    bool_except_selector_sites = scan_bool_except_selector()
+    invalid_literal_raise_sites = scan_invalid_literal_raise()
+    zero_divisor_sites = scan_zero_divisor()
+    negative_shift_sites = scan_negative_shift()
+    text_bytes_concat_sites = scan_text_bytes_concat()
+    noncallable_literal_sites = scan_noncallable_literal()
+    noniterable_loop_sites = scan_noniterable_loop()
+    noncontainer_membership_sites = scan_noncontainer_membership()
+    finally_return_sites = scan_finally_return()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -10544,6 +10882,66 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_LITERAL_INDEX_BOUNDS pin")
 
+    for s in tuple_assert_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified tuple assert {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_TUPLE_ASSERT pin")
+
+    for s in bool_except_selector_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified bool except selector {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_BOOL_EXCEPT_SELECTOR pin")
+
+    for s in invalid_literal_raise_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified invalid literal raise {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_INVALID_LITERAL_RAISE pin")
+
+    for s in zero_divisor_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified zero divisor {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_ZERO_DIVISOR pin")
+
+    for s in negative_shift_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified negative shift {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_NEGATIVE_SHIFT pin")
+
+    for s in text_bytes_concat_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified text bytes concat {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_TEXT_BYTES_CONCAT pin")
+
+    for s in noncallable_literal_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified noncallable literal {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_NONCALLABLE_LITERAL pin")
+
+    for s in noniterable_loop_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified noniterable loop {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_NONITERABLE_LOOP pin")
+
+    for s in noncontainer_membership_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified noncontainer membership {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_NONCONTAINER_MEMBERSHIP pin")
+
+    for s in finally_return_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified finally return {s.path}:{s.line} "
+                f"via {s.mechanism} outside KNOWN_FINALLY_RETURN pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -10630,6 +11028,16 @@ def build_inventory() -> Dict[str, object]:
         "property_arity_sites": property_arity_sites,
         "unreachable_tail_sites": unreachable_tail_sites,
         "literal_index_bounds_sites": literal_index_bounds_sites,
+        "tuple_assert_sites": tuple_assert_sites,
+        "bool_except_selector_sites": bool_except_selector_sites,
+        "invalid_literal_raise_sites": invalid_literal_raise_sites,
+        "zero_divisor_sites": zero_divisor_sites,
+        "negative_shift_sites": negative_shift_sites,
+        "text_bytes_concat_sites": text_bytes_concat_sites,
+        "noncallable_literal_sites": noncallable_literal_sites,
+        "noniterable_loop_sites": noniterable_loop_sites,
+        "noncontainer_membership_sites": noncontainer_membership_sites,
+        "finally_return_sites": finally_return_sites,
     }
 
 
