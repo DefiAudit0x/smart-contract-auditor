@@ -9084,6 +9084,124 @@ def scan_boolean_coercion(
         visit(tree, ())
     return found
 
+_LEGACY_IDENTITY_HASH = ("legacy non-LBS identity hash; outside "
+                         "six-boundary chain (OPEN-G7)")
+_LBS_IDENTITY_HASH = ("LBS-internal identity hash; identity "
+                      "authority unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_IDENTITY_HASH = {
+    ("telegram_bot.py", "id()"): _LEGACY_IDENTITY_HASH,
+}
+
+_IDENTITY_HASH_BARE = {"hash": "hash()", "id": "id()"}
+_IDENTITY_HASH_ATTRS = {"hash": "builtins.hash()",
+                        "id": "builtins.id()"}
+
+
+@dataclass
+class IdentityHashSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified identity hash
+
+
+def scan_identity_hash(
+        root: Path | None = None) -> List[IdentityHashSite]:
+    """Flag production builtin identity/hash call sites.
+
+    The digest scans pin cryptographic hashing, but none sees
+    the builtin shortcut: bare ``hash()``/``id()`` and
+    ``builtins.hash()``/``builtins.id()`` derive an identity
+    value outside the six-boundary chain.  Neither is a seal
+    identity: ``hash()`` is randomized per process for
+    str/bytes and collision-prone for every type, and ``id()``
+    is a memory address the allocator reuses after the object
+    dies, so distinct sealed values can share one checked
+    identity, or one value can change identity across a
+    restart, with no route registration changing.  Alias-aware
+    for ``builtins`` imports and from-imports; a literal
+    ``builtins`` receiver also counts.  Locally shadowed
+    ``hash``/``id`` definitions, attribute forms such as
+    ``obj.hash()``, string mentions, and tests do not count.
+    Computed ``getattr`` names, module aliasing by assignment,
+    identity callables stored or passed as values,
+    ``__hash__`` definitions, dict/set membership hashing,
+    and the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``,
+    ``verification/``) stay blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[IdentityHashSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        shadowed = set()
+        module_names = {"builtins"}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef,
+                                 ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        shadowed.add(target.id)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "builtins":
+                        module_names.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module == "builtins":
+                for alias in node.names:
+                    mech = _IDENTITY_HASH_ATTRS.get(alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name) \
+                    and node.value.id in module_names:
+                return _IDENTITY_HASH_ATTRS.get(node.attr)
+            if isinstance(node, ast.Name):
+                if node.id in bare_names:
+                    return bare_names[node.id]
+                if node.id not in shadowed:
+                    return _IDENTITY_HASH_BARE.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(IdentityHashSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_IDENTITY_HASH.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mech = mechanism_of(node.func)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
 
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
@@ -9153,6 +9271,7 @@ def build_inventory() -> Dict[str, object]:
     numeric_coercion_sites = scan_numeric_coercion()
     string_coercion_sites = scan_string_coercion()
     boolean_coercion_sites = scan_boolean_coercion()
+    identity_hash_sites = scan_identity_hash()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -9588,6 +9707,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_BOOLEAN_COERCION pin")
 
+    for s in identity_hash_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified identity hash {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_IDENTITY_HASH pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -9661,6 +9787,7 @@ def build_inventory() -> Dict[str, object]:
         "numeric_coercion_sites": numeric_coercion_sites,
         "string_coercion_sites": string_coercion_sites,
         "boolean_coercion_sites": boolean_coercion_sites,
+        "identity_hash_sites": identity_hash_sites,
     }
 
 
