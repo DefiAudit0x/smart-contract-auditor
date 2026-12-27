@@ -3605,7 +3605,7 @@ class TestG7LossyTextScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_LOSSY_TEXT))
-        self.assertEqual(len(sites), 73)
+        self.assertEqual(len(sites), 74)
 
     def test_unpinned_lossy_text_detected_safe_ignored(self):
         import tempfile
@@ -3644,6 +3644,59 @@ class TestG7LossyTextScan(unittest.TestCase):
             [f for f in inv["boundary_order_failures"]
              if "lossy text" in f], [])
 
+
+
+class TestG7ByteDecodingScan(unittest.TestCase):
+    """New byte-decoding site must be pinned in KNOWN_BYTE_DECODING."""
+
+    def test_repo_byte_decoding_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_BYTE_DECODING, scan_byte_decoding)
+        sites = scan_byte_decoding()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_BYTE_DECODING))
+        self.assertEqual(len(sites), 22)
+
+    def test_unpinned_byte_decoding_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_byte_decoding
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import base64 as b64\n"
+                "from binascii import unhexlify\n"
+                "def go(text, raw):\n"
+                "    a = b64.b64decode(text)\n"
+                "    b = unhexlify(text)\n"
+                "    c = bytes.fromhex(text)\n"
+                "    d = int.from_bytes(raw, 'little')\n"
+                "    e = codecs.decode(text, 'hex')\n"
+                "    f = b64.b64encode(raw)\n"
+                "    g = raw.hex()\n"
+                "    return 'bytes.fromhex only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def go(text):\n"
+                "    bytes.fromhex(text)\n")
+            sites = scan_byte_decoding(root)
+        self.assertEqual(len(sites), 5)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "base64.b64decode", None),
+             ("sneaky.py", "go", "binascii.unhexlify", None),
+             ("sneaky.py", "go", "bytes.fromhex", None),
+             ("sneaky.py", "go", "int.from_bytes", None),
+             ("sneaky.py", "go", "codecs.decode", None)})
+
+    def test_inventory_reports_no_byte_decoding_failures(self):
+        inv = build_inventory()
+        self.assertIn("byte_decoding_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "byte decoding" in f], [])
 
 if __name__ == "__main__":
     unittest.main()
