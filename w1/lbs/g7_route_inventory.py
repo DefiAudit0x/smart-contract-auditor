@@ -9312,6 +9312,631 @@ def scan_operator_comparison(
     return found
 
 
+# ---------------------------------------------------------------------------
+# Astra queue batch (2026-12-27): eleven structural AST scans in one slice.
+# Pinning records each surface; it does not close G7.  Q6 stays FAIL.
+# Shared blind spots for every scan below: computed getattr names, aliasing
+# by assignment, stored/passed callables, third-party equivalents, and the
+# shared scope exclusions (web_ui.py, static_analysis/, knowledge_base/,
+# verification/) stay OPEN-G7.
+# ---------------------------------------------------------------------------
+
+_BATCH_SKIP_DIRS = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                    "scripts", "static", "templates", "plugins", "deploy",
+                    "knowledge_base", "verification"}
+
+
+def _batch_files(base):
+    return [fp for fp in sorted(base.rglob("*.py"))
+            if not (set(fp.relative_to(base).parts) & _BATCH_SKIP_DIRS)
+            and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+
+
+def _batch_shadowed(tree):
+    shadowed = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)):
+            shadowed.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    shadowed.add(target.id)
+        elif isinstance(node, ast.arg):
+            shadowed.add(node.arg)
+    return shadowed
+
+
+def _batch_builtins_names(tree, wanted):
+    """Return (module_names, bare_names) for builtins imports of wanted."""
+    module_names = {"builtins"}
+    bare_names = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "builtins":
+                    module_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                and node.module == "builtins":
+            for alias in node.names:
+                if alias.name in wanted:
+                    bare_names[alias.asname or alias.name] = alias.name
+    return module_names, bare_names
+
+
+def _run_batch_scan(root, known, site_cls, collect):
+    base = root if root is not None else REPO_ROOT
+    found = []
+    for fp in _batch_files(base):
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+
+        def record(qual, mechanism, line, rel=rel):
+            found.append(site_cls(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=known.get((rel, mechanism))))
+
+        def visit(node, qual, check):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            check(node, qual)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual, check)
+
+        collect(tree, record, visit)
+    return found
+
+
+def _batch_site_class(name):
+    return dataclass(type(name, (), {
+        "__annotations__": {"path": "str", "qualname": "str",
+                            "mechanism": "str", "line": "int",
+                            "classification": "str | None"}}))
+
+
+ZipTruncationSite = _batch_site_class("ZipTruncationSite")
+MutableDefaultSite = _batch_site_class("MutableDefaultSite")
+SequenceRepeatSite = _batch_site_class("SequenceRepeatSite")
+DuplicateDictKeySite = _batch_site_class("DuplicateDictKeySite")
+GeneratorLenSite = _batch_site_class("GeneratorLenSite")
+ZeroSliceStepSite = _batch_site_class("ZeroSliceStepSite")
+UnpackAritySite = _batch_site_class("UnpackAritySite")
+MutatorResultCaptureSite = _batch_site_class("MutatorResultCaptureSite")
+PropertyAritySite = _batch_site_class("PropertyAritySite")
+UnreachableTailSite = _batch_site_class("UnreachableTailSite")
+LiteralIndexBoundsSite = _batch_site_class("LiteralIndexBoundsSite")
+
+_LEGACY_BATCH = "legacy non-LBS site; outside six-boundary chain (OPEN-G7)"
+_LBS_BATCH = "LBS-internal site; authority unproven (OPEN-G7)"
+
+# (relative path, mechanism) -> classification.  Exact pins of today's tree;
+# filled from the first scan run of this batch.
+KNOWN_ZIP_TRUNCATION = {
+    ("analyzers/reentrancy_evidence.py", "zip() without strict=True"): _LEGACY_BATCH,
+    ("mini_review.py", "zip() without strict=True"): _LEGACY_BATCH,
+    ("w1/lbs/b2_binding.py", "zip() without strict=True"): _LBS_BATCH,
+    ("w1/lbs/canonical.py", "zip() without strict=True"): _LBS_BATCH,
+    ("w1/lbs/consent.py", "zip() without strict=True"): _LBS_BATCH,
+    ("w1/lbs/g7_route_inventory.py", "zip() without strict=True"): _LBS_BATCH,
+    ("w1/lbs/service.py", "zip() without strict=True"): _LBS_BATCH,
+    ("w1/lbs/service_anchor.py", "zip() without strict=True"): _LBS_BATCH,
+    ("w1/lbs/subset.py", "zip() without strict=True"): _LBS_BATCH,
+    ("w1/lbs/verifier.py", "zip() without strict=True"): _LBS_BATCH,
+    ("w1/models.py", "zip() without strict=True"): _LEGACY_BATCH,
+    ("w1/reconcile.py", "zip() without strict=True"): _LEGACY_BATCH,
+}
+KNOWN_MUTABLE_DEFAULT = {
+}
+KNOWN_SEQUENCE_REPEAT = {
+}
+KNOWN_DUPLICATE_DICT_KEY = {
+}
+KNOWN_GENERATOR_LEN = {
+}
+KNOWN_ZERO_SLICE_STEP = {
+}
+KNOWN_UNPACK_ARITY = {
+}
+KNOWN_MUTATOR_RESULT_CAPTURE = {
+}
+KNOWN_PROPERTY_ARITY = {
+}
+KNOWN_UNREACHABLE_TAIL = {
+}
+KNOWN_LITERAL_INDEX_BOUNDS = {
+}
+
+
+def scan_zip_truncation(root: Path | None = None) -> List[ZipTruncationSite]:
+    """Flag zip() calls without strict=True.
+
+    zip silently discards unmatched elements when iterable
+    lengths differ, so sealed record alignment can lose tail
+    entries with no route registration changing.  Bare and
+    builtins zip with at least two arguments (or a starred
+    argument) and no literal strict=True count; strict=True,
+    single-argument zip, shadowed zip, string mentions, and
+    tests do not.  Intentionally shortest-length iteration
+    is pinned, not excused.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        shadowed = _batch_shadowed(tree)
+        module_names, bare_names = _batch_builtins_names(tree, {"zip"})
+
+        def is_zip(func):
+            if isinstance(func, ast.Attribute) \
+                    and isinstance(func.value, ast.Name) \
+                    and func.value.id in module_names:
+                return func.attr == "zip"
+            if isinstance(func, ast.Name):
+                if func.id in bare_names:
+                    return True
+                return func.id == "zip" and "zip" not in shadowed
+            return False
+
+        def check(node, qual):
+            if not isinstance(node, ast.Call) or not is_zip(node.func):
+                return
+            starred = any(isinstance(a, ast.Starred) for a in node.args)
+            if len(node.args) < 2 and not starred:
+                return
+            strict = any(kw.arg == "strict"
+                         and isinstance(kw.value, ast.Constant)
+                         and kw.value.value is True
+                         for kw in node.keywords)
+            if not strict:
+                record(qual, "zip() without strict=True", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ZIP_TRUNCATION,
+                           ZipTruncationSite, collect)
+
+
+_MUTABLE_CTORS = {"list", "dict", "set", "bytearray"}
+
+
+def _is_mutable_expr(node, shadowed):
+    if isinstance(node, (ast.List, ast.Dict, ast.Set, ast.ListComp,
+                         ast.DictComp, ast.SetComp)):
+        return True
+    return isinstance(node, ast.Call) \
+        and isinstance(node.func, ast.Name) \
+        and node.func.id in _MUTABLE_CTORS \
+        and node.func.id not in shadowed
+
+
+def scan_mutable_default(
+        root: Path | None = None) -> List[MutableDefaultSite]:
+    """Flag mutable function default arguments.
+
+    A mutable default retains modifications across calls, so
+    state from one sealed run can leak into the next with no
+    route registration changing.  List/dict/set literals and
+    comprehensions and list/dict/set/bytearray constructor
+    defaults count; None defaults, shadowed constructors,
+    string mentions, and tests do not.  Intentional caches
+    are pinned, not excused.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        shadowed = _batch_shadowed(tree)
+
+        def check(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.Lambda)):
+                defaults = list(node.args.defaults) + [
+                    d for d in node.args.kw_defaults if d is not None]
+                for default in defaults:
+                    if _is_mutable_expr(default, shadowed):
+                        record(qual, "mutable default argument",
+                               default.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_MUTABLE_DEFAULT,
+                           MutableDefaultSite, collect)
+
+
+def scan_sequence_repeat(
+        root: Path | None = None) -> List[SequenceRepeatSite]:
+    """Flag sequence multiplication replicating mutable elements.
+
+    [[]] * n replicates one reference, so mutating one row
+    mutates every row of a sealed record set with no route
+    registration changing.  A list/tuple literal containing
+    a direct mutable element multiplied by anything except
+    literal 0 or 1 counts; comprehensions building fresh
+    elements, string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        shadowed = _batch_shadowed(tree)
+
+        def has_mutable(node):
+            return isinstance(node, (ast.List, ast.Tuple)) and any(
+                _is_mutable_expr(elt, shadowed) for elt in node.elts)
+
+        def is_zero_or_one(node):
+            return isinstance(node, ast.Constant) \
+                and type(node.value) is int and node.value in (0, 1)
+
+        def check(node, qual):
+            if isinstance(node, ast.BinOp) \
+                    and isinstance(node.op, ast.Mult):
+                if (has_mutable(node.left)
+                        and not is_zero_or_one(node.right)) or \
+                        (has_mutable(node.right)
+                         and not is_zero_or_one(node.left)):
+                    record(qual, "mutable sequence repeat", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SEQUENCE_REPEAT,
+                           SequenceRepeatSite, collect)
+
+
+def scan_duplicate_dict_key(
+        root: Path | None = None) -> List[DuplicateDictKeySite]:
+    """Flag duplicate literal keys in dict literals.
+
+    A repeated key silently replaces the earlier value, so a
+    sealed mapping can lose an entry at construction with no
+    route registration changing.  Exact-type literal keys
+    (str/bytes/int/bool/None) repeated in one dict count;
+    unpacking entries, computed keys, string mentions, and
+    tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Dict):
+                seen = set()
+                for key in node.keys:
+                    if key is None or not isinstance(key, ast.Constant):
+                        continue
+                    if type(key.value) not in (str, bytes, int, bool,
+                                               type(None)):
+                        continue
+                    marker = (type(key.value).__name__, key.value)
+                    if marker in seen:
+                        record(qual, "duplicate literal dict key",
+                               key.lineno)
+                    seen.add(marker)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DUPLICATE_DICT_KEY,
+                           DuplicateDictKeySite, collect)
+
+
+def scan_generator_len(
+        root: Path | None = None) -> List[GeneratorLenSite]:
+    """Flag len() applied directly to a generator expression.
+
+    Generators have no sized protocol, so the call raises
+    instead of measuring a sealed collection.  Bare and
+    builtins len with one generator-expression argument
+    count; len of a list comprehension, shadowed len, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        shadowed = _batch_shadowed(tree)
+        module_names, bare_names = _batch_builtins_names(tree, {"len"})
+
+        def is_len(func):
+            if isinstance(func, ast.Attribute) \
+                    and isinstance(func.value, ast.Name) \
+                    and func.value.id in module_names:
+                return func.attr == "len"
+            if isinstance(func, ast.Name):
+                if func.id in bare_names:
+                    return True
+                return func.id == "len" and "len" not in shadowed
+            return False
+
+        def check(node, qual):
+            if isinstance(node, ast.Call) and is_len(node.func) \
+                    and len(node.args) == 1 and not node.keywords \
+                    and isinstance(node.args[0], ast.GeneratorExp):
+                record(qual, "len() of generator expression", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_GENERATOR_LEN,
+                           GeneratorLenSite, collect)
+
+
+def _is_zero_step(node):
+    if isinstance(node, ast.Constant):
+        return type(node.value) is int and node.value == 0
+    if isinstance(node, ast.UnaryOp) \
+            and isinstance(node.op, (ast.UAdd, ast.USub)):
+        return _is_zero_step(node.operand)
+    return False
+
+
+def scan_zero_slice_step(
+        root: Path | None = None) -> List[ZeroSliceStepSite]:
+    """Flag literal zero slice steps.
+
+    Standard sequences reject a zero step, so the slice
+    raises instead of selecting sealed records.  Slice
+    literals and slice() calls with a literal zero third
+    argument count; nonzero steps, variable steps, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        shadowed = _batch_shadowed(tree)
+        module_names, bare_names = _batch_builtins_names(tree, {"slice"})
+
+        def is_slice_ctor(func):
+            if isinstance(func, ast.Attribute) \
+                    and isinstance(func.value, ast.Name) \
+                    and func.value.id in module_names:
+                return func.attr == "slice"
+            if isinstance(func, ast.Name):
+                if func.id in bare_names:
+                    return True
+                return func.id == "slice" and "slice" not in shadowed
+            return False
+
+        def check(node, qual):
+            if isinstance(node, ast.Slice) and node.step is not None \
+                    and _is_zero_step(node.step):
+                record(qual, "zero slice step", node.lineno)
+            elif isinstance(node, ast.Call) and is_slice_ctor(node.func) \
+                    and len(node.args) == 3 \
+                    and _is_zero_step(node.args[2]):
+                record(qual, "slice() zero step", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ZERO_SLICE_STEP,
+                           ZeroSliceStepSite, collect)
+
+
+def scan_unpack_arity(
+        root: Path | None = None) -> List[UnpackAritySite]:
+    """Flag literal unpacking arity mismatches.
+
+    Fixed-length unpacking with the wrong cardinality raises
+    instead of binding sealed fields.  Tuple/list targets
+    assigned tuple/list literals of incompatible length
+    count, including one starred target with too few source
+    elements; starred sources, variable sources, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check_pair(target, value, qual, line):
+            if not isinstance(target, (ast.Tuple, ast.List)) \
+                    or not isinstance(value, (ast.Tuple, ast.List)):
+                return
+            if any(isinstance(e, ast.Starred) for e in value.elts):
+                return
+            starred = [e for e in target.elts
+                       if isinstance(e, ast.Starred)]
+            if not starred and len(value.elts) != len(target.elts):
+                record(qual, "unpack arity mismatch", line)
+                return
+            if len(starred) == 1 \
+                    and len(value.elts) < len(target.elts) - 1:
+                record(qual, "unpack arity mismatch", line)
+                return
+            if not starred:
+                for sub_t, sub_v in zip(target.elts, value.elts, strict=True):
+                    check_pair(sub_t, sub_v, qual, line)
+
+        def check(node, qual):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    check_pair(target, node.value, qual, node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_UNPACK_ARITY,
+                           UnpackAritySite, collect)
+
+
+_MUTATOR_METHODS = {
+    "list": {"append", "extend", "insert", "remove", "reverse", "sort",
+             "clear"},
+    "dict": {"update", "clear"},
+    "set": {"add", "discard", "remove", "update", "clear",
+            "difference_update", "intersection_update",
+            "symmetric_difference_update"},
+}
+
+
+def scan_mutator_result_capture(
+        root: Path | None = None) -> List[MutatorResultCaptureSite]:
+    """Flag capturing the None result of in-place mutators.
+
+    list/dict/set mutators return None, so capturing or
+    returning the result silently replaces a sealed
+    collection with None.  Assignment, annotated assignment,
+    walrus, and return of a mutator call on a literal
+    receiver count; standalone calls, variable receivers,
+    string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def mutator_of(value):
+            if not isinstance(value, ast.Call) \
+                    or not isinstance(value.func, ast.Attribute):
+                return None
+            receiver = value.func.value
+            if isinstance(receiver, (ast.List, ast.ListComp)):
+                kind = "list"
+            elif isinstance(receiver, (ast.Dict, ast.DictComp)):
+                kind = "dict"
+            elif isinstance(receiver, (ast.Set, ast.SetComp)):
+                kind = "set"
+            else:
+                return None
+            if value.func.attr in _MUTATOR_METHODS[kind]:
+                return kind + "." + value.func.attr + "() result captured"
+            return None
+
+        def check(node, qual):
+            if isinstance(node, (ast.Assign, ast.AnnAssign,
+                                 ast.NamedExpr, ast.Return)) \
+                    and node.value is not None:
+                mech = mutator_of(node.value)
+                if mech:
+                    record(qual, mech, node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_MUTATOR_RESULT_CAPTURE,
+                           MutatorResultCaptureSite, collect)
+
+
+def scan_property_arity(
+        root: Path | None = None) -> List[PropertyAritySite]:
+    """Flag property accessor arity mismatches.
+
+    Property getters/deleters take one positional argument
+    and setters two; a wrong signature raises on access to
+    a sealed attribute.  Direct class-body accessors with
+    incompatible positional capacity or required keyword-only
+    parameters count; correct accessors, string mentions,
+    and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if not isinstance(node, ast.ClassDef):
+                return
+            for item in node.body:
+                if not isinstance(item, ast.FunctionDef):
+                    continue
+                expected = None
+                for deco in item.decorator_list:
+                    if isinstance(deco, ast.Name) and deco.id == "property":
+                        expected = 1
+                    elif isinstance(deco, ast.Attribute) \
+                            and isinstance(deco.value, ast.Name) \
+                            and deco.value.id == item.name:
+                        if deco.attr in ("getter", "deleter"):
+                            expected = 1
+                        elif deco.attr == "setter":
+                            expected = 2
+                if expected is None:
+                    continue
+                args = item.args
+                positional = len(args.posonlyargs) + len(args.args)
+                required = positional - len(args.defaults)
+                required_kwonly = any(d is None for d in args.kw_defaults)
+                if required > expected or required_kwonly or (
+                        args.vararg is None and positional < expected):
+                    record(qual + (item.name,),
+                           "property accessor arity mismatch",
+                           item.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PROPERTY_ARITY,
+                           PropertyAritySite, collect)
+
+
+def scan_unreachable_tail(
+        root: Path | None = None) -> List[UnreachableTailSite]:
+    """Flag statements after unconditional termination.
+
+    A statement after return/raise/break/continue in the
+    same suite never runs, so a sealed-record step placed
+    there silently does nothing.  The first statement after
+    the terminator in each suite counts once; conditional
+    termination, string mentions, and tests do not.  OPEN-G7.
+    """
+    suite_types = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                   ast.ClassDef, ast.If, ast.For, ast.AsyncFor, ast.While,
+                   ast.With, ast.AsyncWith, ast.Try, ast.ExceptHandler)
+    if hasattr(ast, "TryStar"):
+        suite_types = suite_types + (ast.TryStar,)
+    if hasattr(ast, "match_case"):
+        suite_types = suite_types + (ast.match_case,)
+
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if not isinstance(node, suite_types):
+                return
+            suites = [node.body]
+            if isinstance(node, (ast.If, ast.For, ast.AsyncFor,
+                                 ast.While, ast.Try)):
+                suites.append(node.orelse)
+            if isinstance(node, ast.Try):
+                suites.append(node.finalbody)
+            if hasattr(ast, "TryStar") and isinstance(node, ast.TryStar):
+                suites.append(node.orelse)
+                suites.append(node.finalbody)
+            for suite in suites:
+                if not isinstance(suite, list) or not suite:
+                    continue
+                if not all(isinstance(s, ast.stmt) for s in suite):
+                    continue
+                for index, stmt in enumerate(suite):
+                    if isinstance(stmt, (ast.Return, ast.Raise,
+                                         ast.Break, ast.Continue)):
+                        if index + 1 < len(suite):
+                            record(qual, "unreachable statement",
+                                   suite[index + 1].lineno)
+                        break
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_UNREACHABLE_TAIL,
+                           UnreachableTailSite, collect)
+
+
+def _literal_int(node):
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.UnaryOp) \
+            and isinstance(node.op, (ast.UAdd, ast.USub)):
+        inner = _literal_int(node.operand)
+        if inner is not None:
+            return -inner if isinstance(node.op, ast.USub) else inner
+    return None
+
+
+def scan_literal_index_bounds(
+        root: Path | None = None) -> List[LiteralIndexBoundsSite]:
+    """Flag out-of-bounds literal sequence indexing.
+
+    Indexing a literal sequence outside its length raises
+    instead of selecting a sealed element.  List/tuple and
+    str/bytes literals indexed by a literal integer outside
+    range count; in-range, variable, slice, string-mention,
+    and test forms do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if not isinstance(node, ast.Subscript) \
+                    or not isinstance(node.ctx, ast.Load):
+                return
+            receiver = node.value
+            if isinstance(receiver, (ast.List, ast.Tuple)) \
+                    and not any(isinstance(e, ast.Starred)
+                                for e in receiver.elts):
+                size = len(receiver.elts)
+            elif isinstance(receiver, ast.Constant) \
+                    and type(receiver.value) in (str, bytes):
+                size = len(receiver.value)
+            else:
+                return
+            index = _literal_int(node.slice)
+            if index is not None and (index < -size or index >= size):
+                record(qual, "literal index out of bounds", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_LITERAL_INDEX_BOUNDS,
+                           LiteralIndexBoundsSite, collect)
+
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -9382,6 +10007,17 @@ def build_inventory() -> Dict[str, object]:
     boolean_coercion_sites = scan_boolean_coercion()
     identity_hash_sites = scan_identity_hash()
     operator_comparison_sites = scan_operator_comparison()
+    zip_truncation_sites = scan_zip_truncation()
+    mutable_default_sites = scan_mutable_default()
+    sequence_repeat_sites = scan_sequence_repeat()
+    duplicate_dict_key_sites = scan_duplicate_dict_key()
+    generator_len_sites = scan_generator_len()
+    zero_slice_step_sites = scan_zero_slice_step()
+    unpack_arity_sites = scan_unpack_arity()
+    mutator_result_capture_sites = scan_mutator_result_capture()
+    property_arity_sites = scan_property_arity()
+    unreachable_tail_sites = scan_unreachable_tail()
+    literal_index_bounds_sites = scan_literal_index_bounds()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -9831,6 +10467,83 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_OPERATOR_COMPARISON pin")
 
+    for s in zip_truncation_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified zip truncation {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_ZIP_TRUNCATION pin")
+
+    for s in mutable_default_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified mutable default {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_MUTABLE_DEFAULT pin")
+
+    for s in sequence_repeat_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified sequence repeat {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_SEQUENCE_REPEAT pin")
+
+    for s in duplicate_dict_key_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified duplicate dict key {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_DUPLICATE_DICT_KEY pin")
+
+    for s in generator_len_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified generator len {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_GENERATOR_LEN pin")
+
+    for s in zero_slice_step_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified zero slice step {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_ZERO_SLICE_STEP pin")
+
+    for s in unpack_arity_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified unpack arity {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_UNPACK_ARITY pin")
+
+    for s in mutator_result_capture_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified mutator result capture {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_MUTATOR_RESULT_CAPTURE pin")
+
+    for s in property_arity_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified property arity {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_PROPERTY_ARITY pin")
+
+    for s in unreachable_tail_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified unreachable tail {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_UNREACHABLE_TAIL pin")
+
+    for s in literal_index_bounds_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified literal index bounds {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_LITERAL_INDEX_BOUNDS pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -9906,6 +10619,17 @@ def build_inventory() -> Dict[str, object]:
         "boolean_coercion_sites": boolean_coercion_sites,
         "identity_hash_sites": identity_hash_sites,
         "operator_comparison_sites": operator_comparison_sites,
+        "zip_truncation_sites": zip_truncation_sites,
+        "mutable_default_sites": mutable_default_sites,
+        "sequence_repeat_sites": sequence_repeat_sites,
+        "duplicate_dict_key_sites": duplicate_dict_key_sites,
+        "generator_len_sites": generator_len_sites,
+        "zero_slice_step_sites": zero_slice_step_sites,
+        "unpack_arity_sites": unpack_arity_sites,
+        "mutator_result_capture_sites": mutator_result_capture_sites,
+        "property_arity_sites": property_arity_sites,
+        "unreachable_tail_sites": unreachable_tail_sites,
+        "literal_index_bounds_sites": literal_index_bounds_sites,
     }
 
 
