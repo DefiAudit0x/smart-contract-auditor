@@ -4314,5 +4314,278 @@ class TestG7AstraBatchInventory(unittest.TestCase):
                  if substr in f], [])
 
 
+class TestG7TupleAssertScan(unittest.TestCase):
+    """New tuple_assert site must be pinned in KNOWN_TUPLE_ASSERT."""
+
+    def test_repo_tuple_assert_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_TUPLE_ASSERT, scan_tuple_assert
+        sites = scan_tuple_assert()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_TUPLE_ASSERT))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_tuple_assert_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_tuple_assert
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text("def go(ok):\n    assert (ok, 'failed')\n    assert (ok,)\n    assert ok, 'failed'\n    return 'assert (ok,) only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("def go(ok):\n    assert (ok, 'failed')\n    assert (ok,)\n    assert ok, 'failed'\n    return 'assert (ok,) only'\n")
+            sites = scan_tuple_assert(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'assert of nonempty tuple'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7BoolExceptSelectorScan(unittest.TestCase):
+    """New bool_except_selector site must be pinned in KNOWN_BOOL_EXCEPT_SELECTOR."""
+
+    def test_repo_bool_except_selector_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_BOOL_EXCEPT_SELECTOR, scan_bool_except_selector
+        sites = scan_bool_except_selector()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_BOOL_EXCEPT_SELECTOR))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_bool_except_selector_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_bool_except_selector
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def go():\n    try:\n        pass\n    except ValueError or TypeError:\n        pass\n    try:\n        pass\n    except pkg.Error or RuntimeError:\n        pass\n    try:\n        pass\n    except (ValueError, TypeError):\n        pass\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def go():\n    try:\n        pass\n    except ValueError or TypeError:\n        pass\n    try:\n        pass\n    except pkg.Error or RuntimeError:\n        pass\n    try:\n        pass\n    except (ValueError, TypeError):\n        pass\n')
+            sites = scan_bool_except_selector(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'except selector joined by or'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7InvalidLiteralRaiseScan(unittest.TestCase):
+    """New invalid_literal_raise site must be pinned in KNOWN_INVALID_LITERAL_RAISE."""
+
+    def test_repo_invalid_literal_raise_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_INVALID_LITERAL_RAISE, scan_invalid_literal_raise
+        sites = scan_invalid_literal_raise()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_INVALID_LITERAL_RAISE))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_invalid_literal_raise_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_invalid_literal_raise
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text("def go():\n    raise 'failed'\ndef h():\n    raise None\ndef i():\n    raise ValueError('failed') from None\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("def go():\n    raise 'failed'\ndef h():\n    raise None\ndef i():\n    raise ValueError('failed') from None\n")
+            sites = scan_invalid_literal_raise(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'raise of primitive literal'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7ZeroDivisorScan(unittest.TestCase):
+    """New zero_divisor site must be pinned in KNOWN_ZERO_DIVISOR."""
+
+    def test_repo_zero_divisor_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_ZERO_DIVISOR, scan_zero_divisor
+        sites = scan_zero_divisor()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_ZERO_DIVISOR))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_zero_divisor_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_zero_divisor
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text("def go():\n    a = 12 / 0\n    b = 8 % -0.0\n    c = 12 // 2\n    return 'x = 1 / 0 only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("def go():\n    a = 12 / 0\n    b = 8 % -0.0\n    c = 12 // 2\n    return 'x = 1 / 0 only'\n")
+            sites = scan_zero_divisor(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'literal zero divisor'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7NegativeShiftScan(unittest.TestCase):
+    """New negative_shift site must be pinned in KNOWN_NEGATIVE_SHIFT."""
+
+    def test_repo_negative_shift_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_NEGATIVE_SHIFT, scan_negative_shift
+        sites = scan_negative_shift()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_NEGATIVE_SHIFT))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_negative_shift_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_negative_shift
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text("def go():\n    a = 1 << -1\n    b = 16 >> -3\n    c = 1 << -0\n    return 'x = 1 << -1 only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("def go():\n    a = 1 << -1\n    b = 16 >> -3\n    c = 1 << -0\n    return 'x = 1 << -1 only'\n")
+            sites = scan_negative_shift(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'negative literal shift'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7TextBytesConcatScan(unittest.TestCase):
+    """New text_bytes_concat site must be pinned in KNOWN_TEXT_BYTES_CONCAT."""
+
+    def test_repo_text_bytes_concat_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_TEXT_BYTES_CONCAT, scan_text_bytes_concat
+        sites = scan_text_bytes_concat()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_TEXT_BYTES_CONCAT))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_text_bytes_concat_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_text_bytes_concat
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text("def go():\n    a = 'abc' + b'def'\n    b = b'abc' + 'def'\n    c = b'abc' + b'def'\n    return 'only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("def go():\n    a = 'abc' + b'def'\n    b = b'abc' + 'def'\n    c = b'abc' + b'def'\n    return 'only'\n")
+            sites = scan_text_bytes_concat(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'str/bytes literal concatenation'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7NoncallableLiteralScan(unittest.TestCase):
+    """New noncallable_literal site must be pinned in KNOWN_NONCALLABLE_LITERAL."""
+
+    def test_repo_noncallable_literal_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_NONCALLABLE_LITERAL, scan_noncallable_literal
+        sites = scan_noncallable_literal()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_NONCALLABLE_LITERAL))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_noncallable_literal_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_noncallable_literal
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text("def go(value, factory):\n    a = 2(value)\n    b = None()\n    c = factory(value)\n    return '2(value) only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("def go(value, factory):\n    a = 2(value)\n    b = None()\n    c = factory(value)\n    return '2(value) only'\n")
+            sites = scan_noncallable_literal(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'call of primitive literal'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7NoniterableLoopScan(unittest.TestCase):
+    """New noniterable_loop site must be pinned in KNOWN_NONITERABLE_LOOP."""
+
+    def test_repo_noniterable_loop_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_NONITERABLE_LOOP, scan_noniterable_loop
+        sites = scan_noniterable_loop()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_NONITERABLE_LOOP))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_noniterable_loop_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_noniterable_loop
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text("def go():\n    for a in 10:\n        pass\n    for b in None:\n        pass\n    for c in 'abc':\n        pass\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("def go():\n    for a in 10:\n        pass\n    for b in None:\n        pass\n    for c in 'abc':\n        pass\n")
+            sites = scan_noniterable_loop(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'loop over non-iterable literal'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7NoncontainerMembershipScan(unittest.TestCase):
+    """New noncontainer_membership site must be pinned in KNOWN_NONCONTAINER_MEMBERSHIP."""
+
+    def test_repo_noncontainer_membership_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_NONCONTAINER_MEMBERSHIP, scan_noncontainer_membership
+        sites = scan_noncontainer_membership()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_NONCONTAINER_MEMBERSHIP))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_noncontainer_membership_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_noncontainer_membership
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text("def go(x):\n    a = x in 42\n    b = x not in None\n    c = x in (1, 2, 3)\n    return 'x in 42 only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("def go(x):\n    a = x in 42\n    b = x not in None\n    c = x in (1, 2, 3)\n    return 'x in 42 only'\n")
+            sites = scan_noncontainer_membership(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'membership in non-container literal'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7FinallyReturnScan(unittest.TestCase):
+    """New finally_return site must be pinned in KNOWN_FINALLY_RETURN."""
+
+    def test_repo_finally_return_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_FINALLY_RETURN, scan_finally_return
+        sites = scan_finally_return()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_FINALLY_RETURN))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_finally_return_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_finally_return
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def f():\n    try:\n        return 1\n    finally:\n        return 2\ndef g(flag):\n    try:\n        pass\n    finally:\n        if flag:\n            return None\ndef h():\n    try:\n        pass\n    finally:\n        def cleanup():\n            return None\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def f():\n    try:\n        return 1\n    finally:\n        return 2\ndef g(flag):\n    try:\n        pass\n    finally:\n        if flag:\n            return None\ndef h():\n    try:\n        pass\n    finally:\n        def cleanup():\n            return None\n')
+            sites = scan_finally_return(root)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual({s.mechanism for s in sites}, {'return in finally'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7AstraBatch2Inventory(unittest.TestCase):
+    """All ten Astra batch-2 scans report through build_inventory."""
+
+    def test_inventory_reports_no_batch2_failures(self):
+        inv = build_inventory()
+        for key in ['tuple_assert', 'bool_except_selector', 'invalid_literal_raise', 'zero_divisor', 'negative_shift', 'text_bytes_concat', 'noncallable_literal', 'noniterable_loop', 'noncontainer_membership', 'finally_return']:
+            self.assertIn(key + "_sites", inv)
+        for substr in ['tuple assert', 'bool except selector', 'invalid literal raise', 'zero divisor', 'negative shift', 'text bytes concat', 'noncallable literal', 'noniterable loop', 'noncontainer membership', 'finally return']:
+            self.assertEqual(
+                [f for f in inv["boundary_order_failures"]
+                 if substr in f], [])
+
+
 if __name__ == "__main__":
     unittest.main()
