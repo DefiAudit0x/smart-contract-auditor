@@ -8313,6 +8313,157 @@ def scan_lossy_text(root: Path | None = None) -> List[LossyTextSite]:
     return found
 
 
+_LEGACY_BYTE_DECODING = ("legacy non-LBS byte decoding; outside "
+                         "six-boundary chain (OPEN-G7)")
+_LBS_BYTE_DECODING = ("LBS-internal byte decoding; sealed-byte "
+                      "reconstruction authority unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_BYTE_DECODING = {
+    ('analyzers/malware_scanner.py', 'bytes.fromhex'): _LEGACY_BYTE_DECODING,
+    ('bytecode_analyzer.py', 'bytes.fromhex'): _LEGACY_BYTE_DECODING,
+    ('w1/lbs/admission.py', 'bytes.fromhex'): _LBS_BYTE_DECODING,
+    ('w1/lbs/anchor_process.py', 'bytes.fromhex'): _LBS_BYTE_DECODING,
+    ('w1/lbs/canonical.py', 'bytes.fromhex'): _LBS_BYTE_DECODING,
+    ('w1/lbs/ed25519.py', 'bytes.fromhex'): _LBS_BYTE_DECODING,
+    ('w1/lbs/ed25519.py', 'int.from_bytes'): _LBS_BYTE_DECODING,
+    ('w1/lbs/instance.py', 'bytes.fromhex'): _LBS_BYTE_DECODING,
+    ('w1/lbs/rolekeys.py', 'bytes.fromhex'): _LBS_BYTE_DECODING,
+    ('w1/lbs/service.py', 'base64.b64decode'): _LBS_BYTE_DECODING,
+    ('w1/lbs/store.py', 'bytes.fromhex'): _LBS_BYTE_DECODING,
+    ('w1/lbs/verifier.py', 'bytes.fromhex'): _LBS_BYTE_DECODING,
+    ('w1/store.py', 'bytes.fromhex'): _LEGACY_BYTE_DECODING,
+}
+
+_BYTE_DECODING_ATTRS = {
+    "base64": {"b64decode": "base64.b64decode",
+               "urlsafe_b64decode": "base64.urlsafe_b64decode",
+               "standard_b64decode": "base64.standard_b64decode",
+               "b32decode": "base64.b32decode",
+               "b16decode": "base64.b16decode",
+               "a85decode": "base64.a85decode",
+               "b85decode": "base64.b85decode",
+               "decodebytes": "base64.decodebytes"},
+    "binascii": {"unhexlify": "binascii.unhexlify",
+                 "a2b_hex": "binascii.a2b_hex",
+                 "a2b_base64": "binascii.a2b_base64",
+                 "a2b_qp": "binascii.a2b_qp",
+                 "a2b_uu": "binascii.a2b_uu"},
+    "codecs": {"decode": "codecs.decode"},
+}
+
+# Literal builtin receivers: mechanism keyed by (receiver, attribute).
+_BYTE_DECODING_BUILTINS = {
+    ("bytes", "fromhex"): "bytes.fromhex",
+    ("bytearray", "fromhex"): "bytearray.fromhex",
+    ("int", "from_bytes"): "int.from_bytes",
+}
+
+
+@dataclass
+class ByteDecodingSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified byte decoding
+
+
+def scan_byte_decoding(
+        root: Path | None = None) -> List[ByteDecodingSite]:
+    """Flag production portable-text-to-bytes decoder sites.
+
+    The serialization scan pins the step that turns a sealed
+    record into portable text and explicitly leaves decoders
+    uncounted, and the lossy-text scan pins non-strict text
+    handlers, but none sees the reconstruction step itself:
+    ``base64``/``binascii``/``codecs`` decoders,
+    ``bytes.fromhex``/``bytearray.fromhex``, and
+    ``int.from_bytes`` turn portable text back into the exact
+    bytes a seal, consent record, or provider-result identity
+    is checked against, outside the six-boundary chain.  A
+    lenient decoder (``b64decode`` without ``validate=True``
+    discards non-alphabet characters, ``fromhex`` ignores
+    whitespace) can collapse distinct encodings onto the same
+    bytes, so a tampered encoding can reconstruct as the sealed
+    one with no route registration changing.  Alias-aware for
+    decoder module imports and from-imports; literal module and
+    builtin receivers also count, since an injected or shadowed
+    global needs no import.  Encoders (``b64encode``,
+    ``hexlify``, ``.hex()``), string mentions, and tests do not
+    count.  Computed ``getattr`` names, module aliasing by
+    assignment, decoder callables stored or passed as values,
+    ``fromhex``/``from_bytes`` reached through a subclass or
+    variable, third-party decoders, and the shared scope
+    exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``) stay blind spots;
+    OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[ByteDecodingSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: name for name in _BYTE_DECODING_ATTRS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _BYTE_DECODING_ATTRS:
+                        module_names[alias.asname or alias.name] = \
+                            alias.name
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module in _BYTE_DECODING_ATTRS:
+                for alias in node.names:
+                    mech = _BYTE_DECODING_ATTRS[node.module].get(
+                        alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name):
+                receiver = node.value.id
+                if receiver in module_names:
+                    return _BYTE_DECODING_ATTRS[
+                        module_names[receiver]].get(node.attr)
+                return _BYTE_DECODING_BUILTINS.get((receiver, node.attr))
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(ByteDecodingSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_BYTE_DECODING.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, (ast.Attribute, ast.Name)) \
+                    and isinstance(node.ctx, ast.Load):
+                mech = mechanism_of(node)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -8376,6 +8527,7 @@ def build_inventory() -> Dict[str, object]:
     crypto_digest_sites = scan_crypto_digest()
     signature_operation_sites = scan_signature_operations()
     lossy_text_sites = scan_lossy_text()
+    byte_decoding_sites = scan_byte_decoding()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -8776,6 +8928,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_LOSSY_TEXT pin")
 
+    for s in byte_decoding_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified byte decoding {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_BYTE_DECODING pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -8844,6 +9003,7 @@ def build_inventory() -> Dict[str, object]:
         "crypto_digest_sites": crypto_digest_sites,
         "signature_operation_sites": signature_operation_sites,
         "lossy_text_sites": lossy_text_sites,
+        "byte_decoding_sites": byte_decoding_sites,
     }
 
 
