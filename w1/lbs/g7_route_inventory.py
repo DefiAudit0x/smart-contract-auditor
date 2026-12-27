@@ -8972,6 +8972,118 @@ def scan_string_coercion(
         visit(tree, ())
     return found
 
+_LEGACY_BOOLEAN_COERCION = ("legacy non-LBS boolean coercion; outside "
+                            "six-boundary chain (OPEN-G7)")
+_LBS_BOOLEAN_COERCION = ("LBS-internal boolean coercion; flag "
+                         "authority unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_BOOLEAN_COERCION = {}
+
+_BOOLEAN_COERCION_ATTRS = {
+    "builtins": {"bool": "builtins.bool()"},
+    "operator": {"truth": "operator.truth()"},
+}
+
+
+@dataclass
+class BooleanCoercionSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified boolean coercion
+
+
+def scan_boolean_coercion(
+        root: Path | None = None) -> List[BooleanCoercionSite]:
+    """Flag production truthiness-coercion call sites.
+
+    Astra design (Xingchi GPT-6.3, 2026-12-27), non-overlapping
+    part only: bare ``bool()`` is already pinned by the
+    numeric-coercion scan, so this scan covers the two routes
+    that bypass that pin, ``builtins.bool()`` and
+    ``operator.truth()``, alias-aware for imports and
+    from-imports; a literal module receiver also counts, since
+    an injected or shadowed global needs no import.  Truthiness
+    coercion is lossy: ``builtins.bool("false")`` is True and
+    ``operator.truth`` collapses every non-empty value onto the
+    same flag a consent, expiry, or provider-result check then
+    trusts, outside the six-boundary chain, so distinct sealed
+    values can collapse onto the same checked flag with no
+    route registration changing.  Bare ``bool()`` (numeric
+    scan), attribute forms such as ``obj.truth()``, string
+    mentions, and tests do not count.  Computed ``getattr``
+    names, module aliasing by assignment, coercion callables
+    stored or passed as values, implicit truthiness in
+    conditionals, third-party casts, and the shared scope
+    exclusions (``web_ui.py``, ``static_analysis/``,
+    ``knowledge_base/``, ``verification/``) stay blind spots;
+    OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[BooleanCoercionSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {name: name for name in _BOOLEAN_COERCION_ATTRS}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _BOOLEAN_COERCION_ATTRS:
+                        module_names[alias.asname or alias.name] = \
+                            alias.name
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module in _BOOLEAN_COERCION_ATTRS:
+                for alias in node.names:
+                    mech = _BOOLEAN_COERCION_ATTRS[node.module].get(
+                        alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name):
+                receiver = node.value.id
+                if receiver in module_names:
+                    return _BOOLEAN_COERCION_ATTRS[
+                        module_names[receiver]].get(node.attr)
+                return None
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(BooleanCoercionSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_BOOLEAN_COERCION.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mech = mechanism_of(node.func)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
 
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
@@ -9040,6 +9152,7 @@ def build_inventory() -> Dict[str, object]:
     json_decoding_sites = scan_json_decoding()
     numeric_coercion_sites = scan_numeric_coercion()
     string_coercion_sites = scan_string_coercion()
+    boolean_coercion_sites = scan_boolean_coercion()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -9468,6 +9581,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_STRING_COERCION pin")
 
+    for s in boolean_coercion_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified boolean coercion {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_BOOLEAN_COERCION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -9540,6 +9660,7 @@ def build_inventory() -> Dict[str, object]:
         "json_decoding_sites": json_decoding_sites,
         "numeric_coercion_sites": numeric_coercion_sites,
         "string_coercion_sites": string_coercion_sites,
+        "boolean_coercion_sites": boolean_coercion_sites,
     }
 
 

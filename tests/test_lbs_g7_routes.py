@@ -3605,7 +3605,7 @@ class TestG7LossyTextScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_LOSSY_TEXT))
-        self.assertEqual(len(sites), 77)
+        self.assertEqual(len(sites), 78)
 
     def test_unpinned_lossy_text_detected_safe_ignored(self):
         import tempfile
@@ -3857,6 +3857,57 @@ class TestG7StringCoercionScan(unittest.TestCase):
         self.assertEqual(
             [f for f in inv["boundary_order_failures"]
              if "string coercion" in f], [])
+
+class TestG7BooleanCoercionScan(unittest.TestCase):
+    """New boolean coercion site must be pinned in
+    KNOWN_BOOLEAN_COERCION. Bare bool() stays with numeric scan."""
+
+    def test_repo_boolean_coercion_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_BOOLEAN_COERCION, scan_boolean_coercion)
+        sites = scan_boolean_coercion()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_BOOLEAN_COERCION))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_boolean_coercion_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_boolean_coercion
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import builtins\n"
+                "import operator as op\n"
+                "from operator import truth\n"
+                "def go(value, obj):\n"
+                "    a = builtins.bool(value)\n"
+                "    b = op.truth(value)\n"
+                "    c = truth(value)\n"
+                "    d = bool(value)\n"
+                "    e = obj.truth(value)\n"
+                "    return 'operator.truth(value) only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import operator\n"
+                "def go(value):\n"
+                "    operator.truth(value)\n")
+            sites = scan_boolean_coercion(root)
+        self.assertEqual(len(sites), 3)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "builtins.bool()", None),
+             ("sneaky.py", "go", "operator.truth()", None)})
+
+    def test_inventory_reports_no_boolean_coercion_failures(self):
+        inv = build_inventory()
+        self.assertIn("boolean_coercion_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "boolean coercion" in f], [])
+
 
 if __name__ == "__main__":
     unittest.main()
