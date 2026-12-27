@@ -3605,7 +3605,7 @@ class TestG7LossyTextScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_LOSSY_TEXT))
-        self.assertEqual(len(sites), 79)
+        self.assertEqual(len(sites), 80)
 
     def test_unpinned_lossy_text_detected_safe_ignored(self):
         import tempfile
@@ -3963,6 +3963,56 @@ class TestG7IdentityHashScan(unittest.TestCase):
         self.assertEqual(
             [f for f in inv["boundary_order_failures"]
              if "identity hash" in f], [])
+
+
+class TestG7OperatorComparisonScan(unittest.TestCase):
+    """New operator comparison site must be pinned in
+    KNOWN_OPERATOR_COMPARISON."""
+
+    def test_repo_operator_comparison_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_OPERATOR_COMPARISON, scan_operator_comparison)
+        sites = scan_operator_comparison()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_OPERATOR_COMPARISON))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_operator_comparison_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_operator_comparison
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import operator as op\n"
+                "from operator import eq as oeq\n"
+                "def go(a, b, obj):\n"
+                "    x = op.eq(a, b)\n"
+                "    y = oeq(a, b)\n"
+                "    z = operator.contains(a, b)\n"
+                "    w = obj.eq(a, b)\n"
+                "    v = a == b\n"
+                "    return 'operator.eq(a, b) only'\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "import operator\n"
+                "def go(a, b):\n"
+                "    return operator.eq(a, b)\n")
+            sites = scan_operator_comparison(root)
+        self.assertEqual(len(sites), 3)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "operator.eq()", None),
+             ("sneaky.py", "go", "operator.contains()", None)})
+
+    def test_inventory_reports_no_operator_comparison_failures(self):
+        inv = build_inventory()
+        self.assertIn("operator_comparison_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "operator comparison" in f], [])
 
 if __name__ == "__main__":
     unittest.main()
