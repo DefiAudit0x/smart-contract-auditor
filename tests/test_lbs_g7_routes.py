@@ -3605,7 +3605,7 @@ class TestG7LossyTextScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_LOSSY_TEXT))
-        self.assertEqual(len(sites), 75)
+        self.assertEqual(len(sites), 76)
 
     def test_unpinned_lossy_text_detected_safe_ignored(self):
         import tempfile
@@ -3748,6 +3748,63 @@ class TestG7JsonDecodingScan(unittest.TestCase):
         self.assertEqual(
             [f for f in inv["boundary_order_failures"]
              if "JSON decoding" in f], [])
+
+
+class TestG7NumericCoercionScan(unittest.TestCase):
+    """New numeric coercion site must be pinned in KNOWN_NUMERIC_COERCION."""
+
+    def test_repo_numeric_coercion_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_NUMERIC_COERCION, scan_numeric_coercion)
+        sites = scan_numeric_coercion()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_NUMERIC_COERCION))
+        self.assertEqual(len(sites), 105)
+
+    def test_unpinned_numeric_coercion_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_numeric_coercion
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import decimal as dec\n"
+                "from fractions import Fraction\n"
+                "def go(value, obj):\n"
+                "    a = int(value)\n"
+                "    b = float(value)\n"
+                "    c = bool(value)\n"
+                "    d = dec.Decimal(value)\n"
+                "    e = Fraction(value)\n"
+                "    f = obj.int(value)\n"
+                "    return 'int(value) only'\n")
+            (root / "shadowed.py").write_text(
+                "def int(value):\n"
+                "    return value\n"
+                "def go(value):\n"
+                "    return int(value)\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def go(value):\n"
+                "    int(value)\n")
+            sites = scan_numeric_coercion(root)
+        self.assertEqual(len(sites), 5)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "int()", None),
+             ("sneaky.py", "go", "float()", None),
+             ("sneaky.py", "go", "bool()", None),
+             ("sneaky.py", "go", "decimal.Decimal", None),
+             ("sneaky.py", "go", "fractions.Fraction", None)})
+
+    def test_inventory_reports_no_numeric_coercion_failures(self):
+        inv = build_inventory()
+        self.assertIn("numeric_coercion_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "numeric coercion" in f], [])
 
 if __name__ == "__main__":
     unittest.main()
