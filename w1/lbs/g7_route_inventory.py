@@ -8821,6 +8821,158 @@ def scan_numeric_coercion(
     return found
 
 
+_LEGACY_STRING_COERCION = ("legacy non-LBS string coercion; outside "
+                           "six-boundary chain (OPEN-G7)")
+_LBS_STRING_COERCION = ("LBS-internal string coercion; rendered-text "
+                        "authority unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_STRING_COERCION = {
+    ('_shared.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('agents/llm_client.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('agents/pattern_learner.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('agents/validation.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('analyzers/base.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('api_mode.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('api_routes.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('audit_service.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('auth.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('batch_audit.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('cli_display.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('config.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('cvss_scorer.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('diff_audit.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('env_check.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('external_analyzers.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('gas_analysis.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('gas_profiler.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('gate_validator.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('hackerone_report.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('inheritance_graph.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('main.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('mini_review.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('orchestrator.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('proof_generator.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('sarif_export.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('security_utils.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('telegram_bot.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('w1/adapters/archive.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('w1/adapters/batch_service.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('w1/api.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('w1/autopoc.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('w1/cli.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('w1/consent.py', 'repr()'): _LEGACY_STRING_COERCION,
+    ('w1/duties.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('w1/hierarchical.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('w1/k13_evidence.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('w1/lbs/admission.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/anchor_process.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/anchor_remote.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/b2_binding.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/consent.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/delivery.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/g7_route_inventory.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/gates.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/instance.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/outcomes.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/probes.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/provision_instance.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/registration.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/sealing.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/service.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/store.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/lbs/verifier.py', 'str()'): _LBS_STRING_COERCION,
+    ('w1/store.py', 'repr()'): _LEGACY_STRING_COERCION,
+    ('w1_ui.py', 'str()'): _LEGACY_STRING_COERCION,
+    ('webhook_notifier.py', 'str()'): _LEGACY_STRING_COERCION,
+}
+
+_STRING_COERCION_BARE = {"str": "str()", "repr": "repr()",
+                         "format": "format()"}
+
+
+@dataclass
+class StringCoercionSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified string coercion
+
+
+def scan_string_coercion(
+        root: Path | None = None) -> List[StringCoercionSite]:
+    """Flag production value-to-text rendering call sites.
+
+    The numeric-coercion scan pins parsed values becoming the
+    numbers and flags a check trusts, but none sees the
+    rendering step: bare ``str``/``repr``/``format`` calls turn
+    values into the text a seal digest input, consent record,
+    log line, or provider payload then carries, outside the
+    six-boundary chain.  Rendering is lossy and type-erasing:
+    ``str(1)`` equals ``str("1")``, ``repr`` can expose object
+    internals or a default address, and ``format`` with a spec
+    silently rounds or truncates, so distinct typed values can
+    collapse onto the same checked text with no route
+    registration changing.  Locally shadowed
+    ``str``/``repr``/``format`` definitions, attribute forms
+    such as ``obj.str()`` and ``'x'.format()``, string
+    mentions, and tests do not count.  F-strings,
+    percent-formatting, the ``str.format`` method,
+    ``__str__``/``__repr__`` definitions, computed ``getattr``
+    names, rendering callables stored or passed as values, and
+    the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``,
+    ``verification/``) stay blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[StringCoercionSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef,
+                                 ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        shadowed.add(target.id)
+
+        def record(qual, mechanism, line):
+            found.append(StringCoercionSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_STRING_COERCION.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Name) \
+                    and node.func.id not in shadowed:
+                mech = _STRING_COERCION_BARE.get(node.func.id)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -8887,6 +9039,7 @@ def build_inventory() -> Dict[str, object]:
     byte_decoding_sites = scan_byte_decoding()
     json_decoding_sites = scan_json_decoding()
     numeric_coercion_sites = scan_numeric_coercion()
+    string_coercion_sites = scan_string_coercion()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -9308,6 +9461,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_NUMERIC_COERCION pin")
 
+    for s in string_coercion_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified string coercion {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_STRING_COERCION pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -9379,6 +9539,7 @@ def build_inventory() -> Dict[str, object]:
         "byte_decoding_sites": byte_decoding_sites,
         "json_decoding_sites": json_decoding_sites,
         "numeric_coercion_sites": numeric_coercion_sites,
+        "string_coercion_sites": string_coercion_sites,
     }
 
 

@@ -3605,7 +3605,7 @@ class TestG7LossyTextScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_LOSSY_TEXT))
-        self.assertEqual(len(sites), 76)
+        self.assertEqual(len(sites), 77)
 
     def test_unpinned_lossy_text_detected_safe_ignored(self):
         import tempfile
@@ -3805,6 +3805,58 @@ class TestG7NumericCoercionScan(unittest.TestCase):
         self.assertEqual(
             [f for f in inv["boundary_order_failures"]
              if "numeric coercion" in f], [])
+
+
+class TestG7StringCoercionScan(unittest.TestCase):
+    """New string coercion site must be pinned in KNOWN_STRING_COERCION."""
+
+    def test_repo_string_coercion_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_STRING_COERCION, scan_string_coercion)
+        sites = scan_string_coercion()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_STRING_COERCION))
+        self.assertEqual(len(sites), 258)
+
+    def test_unpinned_string_coercion_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_string_coercion
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "def go(value, obj):\n"
+                "    a = str(value)\n"
+                "    b = repr(value)\n"
+                "    c = format(value, '.2f')\n"
+                "    d = obj.str(value)\n"
+                "    e = '{}'.format(value)\n"
+                "    return 'str(value) only'\n")
+            (root / "shadowed.py").write_text(
+                "def str(value):\n"
+                "    return value\n"
+                "def go(value):\n"
+                "    return str(value)\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def go(value):\n"
+                "    str(value)\n")
+            sites = scan_string_coercion(root)
+        self.assertEqual(len(sites), 3)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "str()", None),
+             ("sneaky.py", "go", "repr()", None),
+             ("sneaky.py", "go", "format()", None)})
+
+    def test_inventory_reports_no_string_coercion_failures(self):
+        inv = build_inventory()
+        self.assertIn("string_coercion_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "string coercion" in f], [])
 
 if __name__ == "__main__":
     unittest.main()
