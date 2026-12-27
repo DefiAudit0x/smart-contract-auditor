@@ -3605,7 +3605,7 @@ class TestG7LossyTextScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_LOSSY_TEXT))
-        self.assertEqual(len(sites), 78)
+        self.assertEqual(len(sites), 79)
 
     def test_unpinned_lossy_text_detected_safe_ignored(self):
         import tempfile
@@ -3908,6 +3908,61 @@ class TestG7BooleanCoercionScan(unittest.TestCase):
             [f for f in inv["boundary_order_failures"]
              if "boolean coercion" in f], [])
 
+
+
+class TestG7IdentityHashScan(unittest.TestCase):
+    """New identity hash site must be pinned in
+    KNOWN_IDENTITY_HASH."""
+
+    def test_repo_identity_hash_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import (
+            KNOWN_IDENTITY_HASH, scan_identity_hash)
+        sites = scan_identity_hash()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_IDENTITY_HASH))
+        self.assertEqual(len(sites), 1)
+
+    def test_unpinned_identity_hash_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_identity_hash
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text(
+                "import builtins as b\n"
+                "from builtins import hash as bh\n"
+                "def go(value, obj):\n"
+                "    a = hash(value)\n"
+                "    c = id(value)\n"
+                "    d = b.hash(value)\n"
+                "    e = bh(value)\n"
+                "    f = obj.hash(value)\n"
+                "    return 'hash(value) only'\n")
+            (root / "shadow.py").write_text(
+                "def hash(value):\n"
+                "    return 0\n"
+                "def go(value):\n"
+                "    return hash(value)\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def go(value):\n"
+                "    return hash(value)\n")
+            sites = scan_identity_hash(root)
+        self.assertEqual(len(sites), 4)
+        self.assertEqual(
+            {(s.path, s.qualname, s.mechanism, s.classification)
+             for s in sites},
+            {("sneaky.py", "go", "hash()", None),
+             ("sneaky.py", "go", "id()", None),
+             ("sneaky.py", "go", "builtins.hash()", None)})
+
+    def test_inventory_reports_no_identity_hash_failures(self):
+        inv = build_inventory()
+        self.assertIn("identity_hash_sites", inv)
+        self.assertEqual(
+            [f for f in inv["boundary_order_failures"]
+             if "identity hash" in f], [])
 
 if __name__ == "__main__":
     unittest.main()
