@@ -9202,6 +9202,115 @@ def scan_identity_hash(
         visit(tree, ())
     return found
 
+_LEGACY_OPERATOR_COMPARISON = ("legacy non-LBS operator comparison; "
+                               "outside six-boundary chain (OPEN-G7)")
+_LBS_OPERATOR_COMPARISON = ("LBS-internal operator comparison; "
+                            "comparison authority unproven (OPEN-G7)")
+
+# (relative path, mechanism) -> classification.  Exact pin of today's tree.
+KNOWN_OPERATOR_COMPARISON = {
+}
+
+_OPERATOR_COMPARISON_ATTRS = {
+    "eq": "operator.eq()", "ne": "operator.ne()",
+    "lt": "operator.lt()", "le": "operator.le()",
+    "gt": "operator.gt()", "ge": "operator.ge()",
+    "is_": "operator.is_()", "is_not": "operator.is_not()",
+    "contains": "operator.contains()",
+}
+
+
+@dataclass
+class OperatorComparisonSite:
+    path: str
+    qualname: str
+    mechanism: str
+    line: int
+    classification: str | None  # None = unclassified operator comparison
+
+
+def scan_operator_comparison(
+        root: Path | None = None) -> List[OperatorComparisonSite]:
+    """Flag production operator-module comparison call sites.
+
+    The signature and digest scans pin seal verification, but
+    none sees the comparison shortcut: ``operator.eq``/``ne``/
+    ``lt``/``le``/``gt``/``ge``/``is_``/``is_not``/``contains``
+    decide equality, ordering, identity, or membership
+    outside the six-boundary chain.  A comparison callable
+    can be stored, passed, or swapped where a literal ``==``
+    cannot, so a checked digest, expiry, or subset decision
+    can silently change semantics (identity for equality,
+    containment for membership in a sealed set) with no route
+    registration changing.  Alias-aware for ``operator``
+    imports and from-imports; a literal ``operator`` receiver
+    also counts.  Literal comparison operators, attribute
+    forms such as ``obj.eq()``, string mentions, and tests
+    do not count.  Computed ``getattr`` names, module
+    aliasing by assignment, comparison callables stored or
+    passed as values, ``__eq__``/``__lt__`` definitions, and
+    the shared scope exclusions (``web_ui.py``,
+    ``static_analysis/``, ``knowledge_base/``,
+    ``verification/``) stay blind spots; OPEN-G7.
+    """
+    base = root if root is not None else REPO_ROOT
+    found: List[OperatorComparisonSite] = []
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+    for fp in files:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            tree = ast.parse(fp.read_text(errors="ignore"))
+        except Exception:
+            continue
+        module_names = {"operator"}
+        bare_names = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "operator":
+                        module_names.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module == "operator":
+                for alias in node.names:
+                    mech = _OPERATOR_COMPARISON_ATTRS.get(alias.name)
+                    if mech:
+                        bare_names[alias.asname or alias.name] = mech
+
+        def mechanism_of(node):
+            if isinstance(node, ast.Attribute) \
+                    and isinstance(node.value, ast.Name) \
+                    and node.value.id in module_names:
+                return _OPERATOR_COMPARISON_ATTRS.get(node.attr)
+            if isinstance(node, ast.Name):
+                return bare_names.get(node.id)
+            return None
+
+        def record(qual, mechanism, line):
+            found.append(OperatorComparisonSite(
+                path=rel, qualname=".".join(qual) or "<module>",
+                mechanism=mechanism, line=line,
+                classification=KNOWN_OPERATOR_COMPARISON.get(
+                    (rel, mechanism))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            if isinstance(node, ast.Call):
+                mech = mechanism_of(node.func)
+                if mech:
+                    record(qual, mech, node.lineno)
+            for child in ast.iter_child_nodes(node):
+                visit(child, qual)
+
+        visit(tree, ())
+    return found
+
 
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
@@ -9272,6 +9381,7 @@ def build_inventory() -> Dict[str, object]:
     string_coercion_sites = scan_string_coercion()
     boolean_coercion_sites = scan_boolean_coercion()
     identity_hash_sites = scan_identity_hash()
+    operator_comparison_sites = scan_operator_comparison()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -9714,6 +9824,13 @@ def build_inventory() -> Dict[str, object]:
                 f"via {s.mechanism} "
                 f"outside KNOWN_IDENTITY_HASH pin")
 
+    for s in operator_comparison_sites:
+        if s.classification is None:
+            failures.append(
+                f"  unclassified operator comparison {s.path}:{s.line} "
+                f"via {s.mechanism} "
+                f"outside KNOWN_OPERATOR_COMPARISON pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -9788,6 +9905,7 @@ def build_inventory() -> Dict[str, object]:
         "string_coercion_sites": string_coercion_sites,
         "boolean_coercion_sites": boolean_coercion_sites,
         "identity_hash_sites": identity_hash_sites,
+        "operator_comparison_sites": operator_comparison_sites,
     }
 
 
