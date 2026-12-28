@@ -10657,6 +10657,741 @@ def scan_identical_conditional_branches(
                            IdenticalConditionalBranchesSite, collect)
 
 
+# ---------------------------------------------------------------------------
+# Astra batches 4+5 (2026-12-28): twenty API-contract AST scans, one slice.
+# Pinning records each surface; it does not close G7.  Q6 stays FAIL.
+# Shared blind spots: values held in variables beyond the narrow local
+# tracking named per scan, aliasing by assignment, dynamic construction,
+# third-party equivalents, and the shared scope exclusions (web_ui.py,
+# static_analysis/, knowledge_base/, verification/) stay OPEN-G7.
+# ---------------------------------------------------------------------------
+
+JsonHookSite = _batch_site_class("JsonHookSite")
+SqlFactorySite = _batch_site_class("SqlFactorySite")
+TimeAmpmSite = _batch_site_class("TimeAmpmSite")
+RxShapeSite = _batch_site_class("RxShapeSite")
+LogExtraSite = _batch_site_class("LogExtraSite")
+ProcTextSite = _batch_site_class("ProcTextSite")
+PathGlobSite = _batch_site_class("PathGlobSite")
+TempReturnSite = _batch_site_class("TempReturnSite")
+CopyTreeSite = _batch_site_class("CopyTreeSite")
+TestRegexSite = _batch_site_class("TestRegexSite")
+DcOrderSite = _batch_site_class("DcOrderSite")
+QueryFirstSite = _batch_site_class("QueryFirstSite")
+MockResetSite = _batch_site_class("MockResetSite")
+CsvSpillSite = _batch_site_class("CsvSpillSite")
+BufferPinSite = _batch_site_class("BufferPinSite")
+DecStepSite = _batch_site_class("DecStepSite")
+QuantileEndSite = _batch_site_class("QuantileEndSite")
+PoolChunkSite = _batch_site_class("PoolChunkSite")
+CalWeekSite = _batch_site_class("CalWeekSite")
+ZipStrictDiscardedSite = _batch_site_class("ZipStrictDiscardedSite")
+
+KNOWN_JSON_HOOK = {
+}
+KNOWN_SQL_FACTORY = {
+}
+KNOWN_TIME_AMPM = {
+}
+KNOWN_RX_SHAPE = {
+}
+KNOWN_LOG_EXTRA = {
+}
+KNOWN_PROC_TEXT = {
+}
+KNOWN_PATH_GLOB = {
+}
+KNOWN_TEMP_RETURN = {
+}
+KNOWN_COPY_TREE = {
+}
+KNOWN_TEST_REGEX = {
+}
+KNOWN_DC_ORDER = {
+}
+KNOWN_QUERY_FIRST = {
+}
+KNOWN_MOCK_RESET = {
+}
+KNOWN_CSV_SPILL = {
+}
+KNOWN_BUFFER_PIN = {
+}
+KNOWN_DEC_STEP = {
+}
+KNOWN_QUANTILE_END = {
+}
+KNOWN_POOL_CHUNK = {
+}
+KNOWN_CAL_WEEK = {
+}
+KNOWN_ZIP_STRICT_DISCARDED = {
+}
+
+
+def _kw(call, name):
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    return None
+
+
+def _const_str(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _const_bool(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        return node.value
+    return None
+
+
+def _attr_call(node, attrs):
+    return isinstance(node, ast.Call) \
+        and isinstance(node.func, ast.Attribute) \
+        and node.func.attr in attrs
+
+
+def scan_json_hook(root: Path | None = None) -> List[JsonHookSite]:
+    """Flag json decode with both object hooks set.
+
+    object_pairs_hook takes precedence, so a competing
+    object_hook is silently bypassed and sealed records decode
+    through the wrong conversion.  load/loads calls carrying
+    both keywords count; either hook alone, string mentions,
+    and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("load", "loads")) \
+                    and _kw(node, "object_hook") is not None \
+                    and _kw(node, "object_pairs_hook") is not None:
+                record(qual, "json object_hook bypassed by pairs hook",
+                       node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_JSON_HOOK, JsonHookSite, collect)
+
+
+def scan_sql_factory(root: Path | None = None) -> List[SqlFactorySite]:
+    """Flag row_factory set after a cursor was created.
+
+    Cursors snapshot the connection row_factory at creation,
+    so assigning it afterwards leaves sealed rows as plain
+    tuples.  A same-function .cursor() call on a name followed
+    by <name>.row_factory assignment counts; assigning before
+    any cursor, string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def walk(node, qual, cursored):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+                cursored = set()
+            if _attr_call(node, ("cursor",)) \
+                    and isinstance(node.func.value, ast.Name):
+                cursored.add(node.func.value.id)
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Attribute) \
+                            and target.attr == "row_factory" \
+                            and isinstance(target.value, ast.Name) \
+                            and target.value.id in cursored:
+                        record(qual, "row_factory set after cursor",
+                               node.lineno)
+            for child in ast.iter_child_nodes(node):
+                walk(child, qual, cursored)
+
+        walk(tree, (), set())
+
+    return _run_batch_scan(root, KNOWN_SQL_FACTORY, SqlFactorySite, collect)
+
+
+def scan_time_ampm(root: Path | None = None) -> List[TimeAmpmSite]:
+    """Flag strptime %I format with no AM/PM directive.
+
+    A 12-hour field without %p parses PM times as AM, shifting
+    sealed timestamps by twelve hours.  strptime calls whose
+    literal format contains %I but neither %p nor %P count;
+    formats carrying %p, 24-hour %H, string mentions, and
+    tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("strptime",)) and len(node.args) >= 2:
+                fmt = _const_str(node.args[1])
+                if fmt is not None and "%I" in fmt \
+                        and "%p" not in fmt and "%P" not in fmt:
+                    record(qual, "strptime %I without %p", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TIME_AMPM, TimeAmpmSite, collect)
+
+
+def _capture_groups(pattern):
+    groups = 0
+    i = 0
+    in_class = False
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "(" and not in_class:
+            rest = pattern[i + 1:i + 3]
+            if rest.startswith("?P<"):
+                groups += 1
+            elif not rest.startswith("?"):
+                groups += 1
+        i += 1
+    return groups
+
+
+def scan_rx_shape(root: Path | None = None) -> List[RxShapeSite]:
+    """Flag join over multi-group findall results.
+
+    findall with two or more capture groups returns tuples,
+    so joining them as strings raises or corrupts sealed
+    text.  join() directly over a findall call whose literal
+    pattern has at least two capture groups counts; one-group
+    patterns, string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("join",)) and node.args:
+                inner = node.args[0]
+                if _attr_call(inner, ("findall",)) and inner.args:
+                    pattern = _const_str(inner.args[0])
+                    if pattern is not None \
+                            and _capture_groups(pattern) >= 2:
+                        record(qual, "join over multi-group findall",
+                               node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_RX_SHAPE, RxShapeSite, collect)
+
+
+_LOG_RESERVED = {"name", "msg", "args", "levelname", "levelno", "pathname",
+                 "filename", "module", "exc_info", "exc_text", "stack_info",
+                 "lineno", "funcName", "created", "msecs", "relativeCreated",
+                 "thread", "threadName", "processName", "process", "message",
+                 "asctime", "taskName"}
+
+
+def scan_log_extra(root: Path | None = None) -> List[LogExtraSite]:
+    """Flag logging extra keys colliding with reserved fields.
+
+    An extra dict key matching a LogRecord attribute raises
+    KeyError at emit time, losing the sealed log line.  Log
+    calls whose extra= literal dict carries a reserved key
+    count; ordinary keys, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("debug", "info", "warning", "warn",
+                                 "error", "exception", "critical", "log")):
+                extra = _kw(node, "extra")
+                if isinstance(extra, ast.Dict):
+                    for key in extra.keys:
+                        name = _const_str(key) if key is not None else None
+                        if name in _LOG_RESERVED:
+                            record(qual, "logging extra reserved key",
+                                   node.lineno)
+                            return
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_LOG_EXTRA, LogExtraSite, collect)
+
+
+def scan_proc_text(root: Path | None = None) -> List[ProcTextSite]:
+    """Flag decode() on text-mode subprocess output.
+
+    With text=True the output is already str, so a chained
+    decode raises AttributeError on the sealed result path.
+    decode() directly on a run/check_output call carrying
+    literal text=True or universal_newlines=True counts;
+    bytes-mode calls, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("decode",)):
+                inner = node.func.value
+                if _attr_call(inner, ("run", "check_output")) and (
+                        _const_bool(_kw(inner, "text")) is True
+                        or _const_bool(
+                            _kw(inner, "universal_newlines")) is True):
+                    record(qual, "decode on text-mode subprocess output",
+                           node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PROC_TEXT, ProcTextSite, collect)
+
+
+def scan_path_glob(root: Path | None = None) -> List[PathGlobSite]:
+    """Flag absolute patterns passed to Path.glob/rglob.
+
+    Path.glob rejects absolute patterns, so sealed file
+    discovery fails instead of matching.  glob/rglob calls
+    whose literal pattern starts with a slash count; relative
+    patterns, string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("glob", "rglob")) and node.args:
+                pattern = _const_str(node.args[0])
+                if pattern is not None and pattern.startswith("/"):
+                    record(qual, "absolute pattern to Path glob",
+                           node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PATH_GLOB, PathGlobSite, collect)
+
+
+def scan_temp_return(root: Path | None = None) -> List[TempReturnSite]:
+    """Flag returning a TemporaryDirectory path from its with.
+
+    The directory is deleted when the with block exits, so a
+    returned path names nothing by the time sealed code reads
+    it.  A return inside a TemporaryDirectory with block whose
+    value mentions the bound name counts; returns of other
+    values, string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def walk(node, qual, bound):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+                bound = frozenset()
+            if isinstance(node, (ast.With, ast.AsyncWith)):
+                names = set(bound)
+                for item in node.items:
+                    ctx = item.context_expr
+                    fname = ctx.func.attr if isinstance(
+                        ctx, ast.Call) and isinstance(
+                        ctx.func, ast.Attribute) else \
+                        ctx.func.id if isinstance(ctx, ast.Call) \
+                        and isinstance(ctx.func, ast.Name) else None
+                    if fname == "TemporaryDirectory" \
+                            and isinstance(item.optional_vars, ast.Name):
+                        names.add(item.optional_vars.id)
+                for stmt in node.body:
+                    walk(stmt, qual, frozenset(names))
+                return
+            if isinstance(node, ast.Return) and node.value is not None \
+                    and bound:
+                mentioned = {n.id for n in ast.walk(node.value)
+                             if isinstance(n, ast.Name)}
+                if mentioned & bound:
+                    record(qual, "return of temporary directory path",
+                           node.lineno)
+            for child in ast.iter_child_nodes(node):
+                walk(child, qual, bound)
+
+        walk(tree, (), frozenset())
+
+    return _run_batch_scan(root, KNOWN_TEMP_RETURN, TempReturnSite, collect)
+
+
+def scan_copy_tree(root: Path | None = None) -> List[CopyTreeSite]:
+    """Flag copytree into a freshly created temporary directory.
+
+    copytree requires a non-existing destination unless
+    dirs_exist_ok is set, and mkdtemp/TemporaryDirectory
+    destinations already exist.  copytree calls whose second
+    argument is such a call without literal dirs_exist_ok=True
+    count; plain path destinations, string mentions, and
+    tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("copytree",)) and len(node.args) >= 2:
+                dst = node.args[1]
+                fname = None
+                if isinstance(dst, ast.Call):
+                    if isinstance(dst.func, ast.Attribute):
+                        fname = dst.func.attr
+                    elif isinstance(dst.func, ast.Name):
+                        fname = dst.func.id
+                if fname in ("mkdtemp", "TemporaryDirectory") \
+                        and _const_bool(_kw(node, "dirs_exist_ok")) \
+                        is not True:
+                    record(qual, "copytree into existing temp directory",
+                           node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_COPY_TREE, CopyTreeSite, collect)
+
+
+def scan_test_regex(root: Path | None = None) -> List[TestRegexSite]:
+    """Flag regex flags passed as assertRegex message.
+
+    assertRegex(text, pattern, msg) has no flags parameter,
+    so a re flag in third position becomes the failure
+    message and matching stays unflagged.  assertRegex or
+    assertNotRegex with a third positional re attribute or
+    integer literal counts; string messages, string mentions,
+    and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("assertRegex", "assertNotRegex")) \
+                    and len(node.args) >= 3:
+                third = node.args[2]
+                flag_attr = isinstance(third, ast.Attribute) \
+                    and isinstance(third.value, ast.Name) \
+                    and third.value.id == "re"
+                flag_int = isinstance(third, ast.Constant) \
+                    and type(third.value) is int
+                if flag_attr or flag_int:
+                    record(qual, "regex flag as assertRegex message",
+                           node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TEST_REGEX, TestRegexSite, collect)
+
+
+def scan_dc_order(root: Path | None = None) -> List[DcOrderSite]:
+    """Flag dataclass order=True combined with eq=False.
+
+    Ordering methods require eq, so the combination raises
+    ValueError at class creation and the sealed record type
+    never loads.  A dataclass decorator carrying literal
+    order=True and eq=False counts; either setting alone,
+    string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.ClassDef):
+                for dec in node.decorator_list:
+                    if isinstance(dec, ast.Call):
+                        fname = dec.func.attr if isinstance(
+                            dec.func, ast.Attribute) else \
+                            dec.func.id if isinstance(
+                            dec.func, ast.Name) else None
+                        if fname == "dataclass" \
+                                and _const_bool(_kw(dec, "order")) is True \
+                                and _const_bool(_kw(dec, "eq")) is False:
+                            record(qual, "dataclass order without eq",
+                                   node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DC_ORDER, DcOrderSite, collect)
+
+
+def scan_query_first(root: Path | None = None) -> List[QueryFirstSite]:
+    """Flag indexing [0] into an empty get() fallback.
+
+    params.get(key, [])[0] raises IndexError exactly when the
+    sealed parameter is absent, the case the fallback was
+    meant to cover.  A zero subscript directly on a get call
+    whose default is an empty list or tuple counts; nonempty
+    defaults, string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Subscript) \
+                    and isinstance(node.slice, ast.Constant) \
+                    and node.slice.value == 0 \
+                    and type(node.slice.value) is int \
+                    and _attr_call(node.value, ("get",)) \
+                    and len(node.value.args) >= 2:
+                default = node.value.args[1]
+                if isinstance(default, (ast.List, ast.Tuple)) \
+                        and not default.elts:
+                    record(qual, "index into empty get fallback",
+                           node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_QUERY_FIRST, QueryFirstSite, collect)
+
+
+def scan_mock_reset(root: Path | None = None) -> List[MockResetSite]:
+    """Flag reset_mock after a side_effect was assigned.
+
+    reset_mock clears call history but keeps side_effect, so
+    a sealed test double keeps raising or returning the stale
+    effect.  A same-function <name>.side_effect assignment
+    followed by <name>.reset_mock() counts; resets with no
+    prior side_effect, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def walk(node, qual, effected):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+                effected = set()
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Attribute) \
+                            and target.attr == "side_effect" \
+                            and isinstance(target.value, ast.Name):
+                        effected.add(target.value.id)
+            if _attr_call(node, ("reset_mock",)) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id in effected:
+                record(qual, "reset_mock keeps side_effect", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                walk(child, qual, effected)
+
+        walk(tree, (), set())
+
+    return _run_batch_scan(root, KNOWN_MOCK_RESET, MockResetSite, collect)
+
+
+def scan_csv_spill(root: Path | None = None) -> List[CsvSpillSite]:
+    """Flag DictWriter extrasaction ignore.
+
+    extrasaction='ignore' silently discards sealed columns
+    outside fieldnames instead of raising.  DictWriter calls
+    carrying that literal count; the default raise behaviour,
+    string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            fname = None
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute):
+                    fname = node.func.attr
+                elif isinstance(node.func, ast.Name):
+                    fname = node.func.id
+            if fname == "DictWriter" \
+                    and _const_str(_kw(node, "extrasaction")) == "ignore":
+                record(qual, "DictWriter extrasaction ignore", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CSV_SPILL, CsvSpillSite, collect)
+
+
+def scan_buffer_pin(root: Path | None = None) -> List[BufferPinSite]:
+    """Flag closing a stream while a memoryview pins it.
+
+    A live memoryview over a buffer blocks resize and close
+    raises BufferError, or leaves sealed bytes unreadable.
+    A same-function name bound to memoryview(<name>) followed
+    by <name>.close() counts; closing after release or with
+    no view, string mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def walk(node, qual, pinned):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+                pinned = set()
+            if isinstance(node, ast.Assign) \
+                    and isinstance(node.value, ast.Call) \
+                    and isinstance(node.value.func, ast.Name) \
+                    and node.value.func.id == "memoryview" \
+                    and node.value.args \
+                    and isinstance(node.value.args[0], ast.Name):
+                pinned.add(node.value.args[0].id)
+            if _attr_call(node, ("close",)) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id in pinned:
+                record(qual, "close with live memoryview", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                walk(child, qual, pinned)
+
+        walk(tree, (), set())
+
+    return _run_batch_scan(root, KNOWN_BUFFER_PIN, BufferPinSite, collect)
+
+
+def _is_power_of_ten(text):
+    digits = text.replace(".", "").lstrip("+-").lstrip("0")
+    return digits in ("", "1")
+
+
+def scan_dec_step(root: Path | None = None) -> List[DecStepSite]:
+    """Flag quantize to a non-power-of-ten Decimal step.
+
+    quantize rounds to an exponent, not to increments, so
+    Decimal('0.05') does not round sealed amounts to nickels.
+    quantize calls whose argument is a Decimal literal string
+    that is not a power of ten count; exponent forms such as
+    Decimal('0.01'), string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("quantize",)) and node.args:
+                arg = node.args[0]
+                fname = None
+                if isinstance(arg, ast.Call):
+                    if isinstance(arg.func, ast.Attribute):
+                        fname = arg.func.attr
+                    elif isinstance(arg.func, ast.Name):
+                        fname = arg.func.id
+                if fname == "Decimal" and arg.args:
+                    text = _const_str(arg.args[0])
+                    if text is not None and not _is_power_of_ten(text):
+                        record(qual, "quantize to non-exponent step",
+                               node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DEC_STEP, DecStepSite, collect)
+
+
+def scan_quantile_end(root: Path | None = None) -> List[QuantileEndSite]:
+    """Flag indexing the nonexistent last quantile cut point.
+
+    quantiles(data, n=k) returns k-1 cut points, so index
+    k-1 is out of range on the sealed distribution.  A literal
+    subscript equal to n-1 directly on a quantiles call with
+    literal or default n counts; lower indices, string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Subscript) \
+                    and isinstance(node.slice, ast.Constant) \
+                    and type(node.slice.value) is int \
+                    and _attr_call(node.value, ("quantiles",)):
+                n_node = _kw(node.value, "n")
+                n = 4
+                if isinstance(n_node, ast.Constant) \
+                        and type(n_node.value) is int:
+                    n = n_node.value
+                elif n_node is not None:
+                    return
+                if node.slice.value == n - 1:
+                    record(qual, "quantile endpoint index", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_QUANTILE_END, QuantileEndSite,
+                           collect)
+
+
+def scan_pool_chunk(root: Path | None = None) -> List[PoolChunkSite]:
+    """Flag chunksize passed to ThreadPoolExecutor.map.
+
+    Thread pool map ignores chunksize batching, so sealed
+    work is submitted item by item despite the setting.  A
+    map call with a chunksize keyword on a name bound to
+    ThreadPoolExecutor, or directly on its construction,
+    counts; process pools, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        thread_names = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) \
+                    and isinstance(node.value, ast.Call):
+                fname = node.value.func.attr if isinstance(
+                    node.value.func, ast.Attribute) else \
+                    node.value.func.id if isinstance(
+                    node.value.func, ast.Name) else None
+                if fname == "ThreadPoolExecutor":
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            thread_names.add(target.id)
+
+        def check(node, qual):
+            if _attr_call(node, ("map",)) \
+                    and _kw(node, "chunksize") is not None:
+                recv = node.func.value
+                direct = isinstance(recv, ast.Call) and (
+                    (isinstance(recv.func, ast.Attribute)
+                     and recv.func.attr == "ThreadPoolExecutor")
+                    or (isinstance(recv.func, ast.Name)
+                        and recv.func.id == "ThreadPoolExecutor"))
+                named = isinstance(recv, ast.Name) \
+                    and recv.id in thread_names
+                if direct or named:
+                    record(qual, "chunksize on thread pool map",
+                           node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_POOL_CHUNK, PoolChunkSite, collect)
+
+
+def scan_cal_week(root: Path | None = None) -> List[CalWeekSite]:
+    """Flag weekday() compared against impossible values.
+
+    weekday() returns 0-6, so equality with 7 never matches
+    and a sealed Sunday branch is dead.  Comparisons of a
+    weekday() call against literal 7 with == or >=, or above
+    6 with >, count; valid comparisons, string mentions, and
+    tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Compare) and len(node.ops) == 1 \
+                    and _attr_call(node.left, ("weekday",)) \
+                    and isinstance(node.comparators[0], ast.Constant) \
+                    and type(node.comparators[0].value) is int:
+                value = node.comparators[0].value
+                op = node.ops[0]
+                if (isinstance(op, (ast.Eq, ast.GtE)) and value >= 7) \
+                        or (isinstance(op, ast.Gt) and value >= 6):
+                    record(qual, "weekday compared out of range",
+                           node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CAL_WEEK, CalWeekSite, collect)
+
+
+def scan_zip_strict_discarded(
+        root: Path | None = None) -> List[ZipStrictDiscardedSite]:
+    """Flag a discarded zip(strict=True) expression.
+
+    zip is lazy, so an unconsumed strict zip never validates
+    sealed lengths.  A bare expression statement calling zip
+    or builtins.zip with literal strict=True counts; consumed
+    or assigned zips, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        shadowed = _batch_shadowed(tree)
+        module_names, bare_names = _batch_builtins_names(tree, {"zip"})
+
+        def is_zip(func):
+            if isinstance(func, ast.Attribute) \
+                    and isinstance(func.value, ast.Name) \
+                    and func.value.id in module_names:
+                return func.attr == "zip"
+            if isinstance(func, ast.Name):
+                if func.id in bare_names:
+                    return True
+                return func.id == "zip" and "zip" not in shadowed
+            return False
+
+        def check(node, qual):
+            if isinstance(node, ast.Expr) \
+                    and isinstance(node.value, ast.Call) \
+                    and is_zip(node.value.func) \
+                    and _const_bool(_kw(node.value, "strict")) is True:
+                record(qual, "discarded strict zip", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ZIP_STRICT_DISCARDED,
+                           ZipStrictDiscardedSite, collect)
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -10758,6 +11493,26 @@ def build_inventory() -> Dict[str, object]:
     redundant_nested_list_spread_sites = scan_redundant_nested_list_spread()
     wildcard_only_match_sites = scan_wildcard_only_match()
     identical_conditional_branches_sites = scan_identical_conditional_branches()
+    json_hook_sites = scan_json_hook()
+    sql_factory_sites = scan_sql_factory()
+    time_ampm_sites = scan_time_ampm()
+    rx_shape_sites = scan_rx_shape()
+    log_extra_sites = scan_log_extra()
+    proc_text_sites = scan_proc_text()
+    path_glob_sites = scan_path_glob()
+    temp_return_sites = scan_temp_return()
+    copy_tree_sites = scan_copy_tree()
+    test_regex_sites = scan_test_regex()
+    dc_order_sites = scan_dc_order()
+    query_first_sites = scan_query_first()
+    mock_reset_sites = scan_mock_reset()
+    csv_spill_sites = scan_csv_spill()
+    buffer_pin_sites = scan_buffer_pin()
+    dec_step_sites = scan_dec_step()
+    quantile_end_sites = scan_quantile_end()
+    pool_chunk_sites = scan_pool_chunk()
+    cal_week_sites = scan_cal_week()
+    zip_strict_discarded_sites = scan_zip_strict_discarded()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -11368,7 +12123,47 @@ def build_inventory() -> Dict[str, object]:
              "KNOWN_WILDCARD_ONLY_MATCH"),
             (identical_conditional_branches_sites,
              "identical conditional branches",
-             "KNOWN_IDENTICAL_CONDITIONAL_BRANCHES")):
+             "KNOWN_IDENTICAL_CONDITIONAL_BRANCHES"),
+            (json_hook_sites, "json hook",
+             "KNOWN_JSON_HOOK"),
+            (sql_factory_sites, "sql factory",
+             "KNOWN_SQL_FACTORY"),
+            (time_ampm_sites, "time ampm",
+             "KNOWN_TIME_AMPM"),
+            (rx_shape_sites, "rx shape",
+             "KNOWN_RX_SHAPE"),
+            (log_extra_sites, "log extra",
+             "KNOWN_LOG_EXTRA"),
+            (proc_text_sites, "proc text",
+             "KNOWN_PROC_TEXT"),
+            (path_glob_sites, "path glob",
+             "KNOWN_PATH_GLOB"),
+            (temp_return_sites, "temp return",
+             "KNOWN_TEMP_RETURN"),
+            (copy_tree_sites, "copy tree",
+             "KNOWN_COPY_TREE"),
+            (test_regex_sites, "test regex",
+             "KNOWN_TEST_REGEX"),
+            (dc_order_sites, "dc order",
+             "KNOWN_DC_ORDER"),
+            (query_first_sites, "query first",
+             "KNOWN_QUERY_FIRST"),
+            (mock_reset_sites, "mock reset",
+             "KNOWN_MOCK_RESET"),
+            (csv_spill_sites, "csv spill",
+             "KNOWN_CSV_SPILL"),
+            (buffer_pin_sites, "buffer pin",
+             "KNOWN_BUFFER_PIN"),
+            (dec_step_sites, "dec step",
+             "KNOWN_DEC_STEP"),
+            (quantile_end_sites, "quantile end",
+             "KNOWN_QUANTILE_END"),
+            (pool_chunk_sites, "pool chunk",
+             "KNOWN_POOL_CHUNK"),
+            (cal_week_sites, "cal week",
+             "KNOWN_CAL_WEEK"),
+            (zip_strict_discarded_sites, "zip strict discarded",
+             "KNOWN_ZIP_STRICT_DISCARDED")):
         for _s in _sites:
             if _s.classification is None:
                 failures.append(
@@ -11481,6 +12276,26 @@ def build_inventory() -> Dict[str, object]:
         "redundant_nested_list_spread_sites": redundant_nested_list_spread_sites,
         "wildcard_only_match_sites": wildcard_only_match_sites,
         "identical_conditional_branches_sites": identical_conditional_branches_sites,
+        "json_hook_sites": json_hook_sites,
+        "sql_factory_sites": sql_factory_sites,
+        "time_ampm_sites": time_ampm_sites,
+        "rx_shape_sites": rx_shape_sites,
+        "log_extra_sites": log_extra_sites,
+        "proc_text_sites": proc_text_sites,
+        "path_glob_sites": path_glob_sites,
+        "temp_return_sites": temp_return_sites,
+        "copy_tree_sites": copy_tree_sites,
+        "test_regex_sites": test_regex_sites,
+        "dc_order_sites": dc_order_sites,
+        "query_first_sites": query_first_sites,
+        "mock_reset_sites": mock_reset_sites,
+        "csv_spill_sites": csv_spill_sites,
+        "buffer_pin_sites": buffer_pin_sites,
+        "dec_step_sites": dec_step_sites,
+        "quantile_end_sites": quantile_end_sites,
+        "pool_chunk_sites": pool_chunk_sites,
+        "cal_week_sites": cal_week_sites,
+        "zip_strict_discarded_sites": zip_strict_discarded_sites,
     }
 
 
