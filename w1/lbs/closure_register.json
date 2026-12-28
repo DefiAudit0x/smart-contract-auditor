@@ -1,0 +1,395 @@
+{
+  "decisions_pending": [
+    "D-SEALING-AUTHORITY",
+    "D-CONSENT-SEMANTICS",
+    "D-ANCHOR-INFRA",
+    "D-CAPTURE-METHOD",
+    "D-TRUSTED-CLOCK",
+    "D-ROOT-CUSTODY",
+    "D-PRODUCERS",
+    "D-ADOPTION",
+    "D-COMPAT-POLICY",
+    "D-K13-STANDARD"
+  ],
+  "decisions_settled": [
+    "D-RETENTION"
+  ],
+  "gates": [
+    {
+      "gate": "G1",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "G1-1",
+          "owner_decision": "D-SEALING-AUTHORITY",
+          "required_evidence": "independent",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Authorized sealing party/component"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G1-2",
+          "owner_decision": null,
+          "required_evidence": "independent",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Signed independent recompute evidence"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G1-3",
+          "owner_decision": null,
+          "required_evidence": "independent",
+          "status": "LOCALLY_VERIFIED",
+          "title": "Reproducible packaging proof"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G1-4",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "LOCALLY_VERIFIED",
+          "title": "TOCTOU-safe acquisition end to end"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 4,
+      "title": "Sealing authority and reproducible packaging"
+    },
+    {
+      "gate": "G2",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "G2-1",
+          "owner_decision": "D-CONSENT-SEMANTICS",
+          "required_evidence": "live",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Consenting-party identity/authentication"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G2-2",
+          "owner_decision": "D-CONSENT-SEMANTICS",
+          "required_evidence": "independent",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Exact consent schema approval"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G2-3",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "NOT_IMPLEMENTED",
+          "title": "UI/API consent evidence"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G2-4",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "IMPLEMENTED",
+          "title": "Durable fence counter across restarts"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 4,
+      "title": "Consent identity, schema and lifecycle"
+    },
+    {
+      "gate": "G3",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "G3-1",
+          "owner_decision": "D-ANCHOR-INFRA",
+          "required_evidence": "independent",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Independent anchor topology and custody"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G3-2",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Power-loss / fsync evidence on target storage"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G3-3",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "LOCALLY_VERIFIED",
+          "title": "Multi-writer and receiver-ledger crash evidence"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 3,
+      "title": "Independent anchor and durability"
+    },
+    {
+      "gate": "G4",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "G4-1",
+          "owner_decision": "D-CAPTURE-METHOD",
+          "required_evidence": "independent",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Approved capture method"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G4-2",
+          "owner_decision": "D-TRUSTED-CLOCK",
+          "required_evidence": "live",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Trusted clock source"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G4-3",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Live capture evidence"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 3,
+      "title": "Capture provenance and trusted time"
+    },
+    {
+      "gate": "G5",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "G5-1",
+          "owner_decision": "D-ROOT-CUSTODY",
+          "required_evidence": "independent",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Owner root custody arrangement"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G5-2",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "IMPLEMENTED",
+          "title": "Scoped grant issuance"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G5-3",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "IMPLEMENTED",
+          "title": "Rotation/revocation exercise"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G5-4",
+          "owner_decision": null,
+          "required_evidence": "independent",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Independent review"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 4,
+      "title": "Root custody, grants and review"
+    },
+    {
+      "gate": "G6",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "G6-1",
+          "owner_decision": "D-PRODUCERS",
+          "required_evidence": "live",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Authoritative producers"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G6-2",
+          "owner_decision": null,
+          "required_evidence": "independent",
+          "status": "IMPLEMENTED",
+          "title": "Signed envelope implementation"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G6-3",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "LOCALLY_VERIFIED",
+          "title": "Source-object binding"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G6-4",
+          "owner_decision": null,
+          "required_evidence": "independent",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Independent recompute"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 4,
+      "title": "Authority, producers and envelopes"
+    },
+    {
+      "gate": "G7",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "G7-1",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "IMPLEMENTED",
+          "title": "Bypass routes closed"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G7-2",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "IMPLEMENTED",
+          "title": "Release consent and events"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G7-3",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Live delivery evidence"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G7-4",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Output propagation proof"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 4,
+      "title": "Release enforcement and delivery"
+    },
+    {
+      "gate": "G8",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "G8-1",
+          "owner_decision": null,
+          "required_evidence": "independent",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Independent review sign-off on exact spec digest"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G8-2",
+          "owner_decision": "D-ADOPTION",
+          "required_evidence": "independent",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Owner adoption"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 2,
+      "title": "Independent review and adoption"
+    },
+    {
+      "gate": "G9",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "G9-1",
+          "owner_decision": "D-COMPAT-POLICY",
+          "required_evidence": "independent",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Signed compatibility policy"
+        },
+        {
+          "evidence_refs": [],
+          "id": "G9-2",
+          "owner_decision": "D-COMPAT-POLICY",
+          "required_evidence": "independent",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "No-invention review and migration decision"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 2,
+      "title": "Compatibility policy and migration"
+    },
+    {
+      "gate": "K13",
+      "status": "OPEN",
+      "steps": [
+        {
+          "evidence_refs": [],
+          "id": "K13-1",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Qualified provider"
+        },
+        {
+          "evidence_refs": [],
+          "id": "K13-2",
+          "owner_decision": null,
+          "required_evidence": "independent",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Both stages independent MATCH"
+        },
+        {
+          "evidence_refs": [],
+          "id": "K13-3",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Deployment variant qualified"
+        },
+        {
+          "evidence_refs": [],
+          "id": "K13-4",
+          "owner_decision": null,
+          "required_evidence": "live",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
+          "title": "Known submitted subset"
+        },
+        {
+          "evidence_refs": [],
+          "id": "K13-5",
+          "owner_decision": "D-K13-STANDARD",
+          "required_evidence": "independent",
+          "status": "AWAITING_OWNER_DECISION",
+          "title": "Approved contractual boundary standard"
+        }
+      ],
+      "steps_closed": 0,
+      "steps_total": 5,
+      "title": "Provider restriction evidence"
+    }
+  ],
+  "gates_closed": 0,
+  "gates_total": 10,
+  "q6": "GATE FAIL / REQUEST MORE EVIDENCE - DO NOT QUALIFY",
+  "register_problems": [],
+  "steps_closed": 0,
+  "steps_total": 35
+}
