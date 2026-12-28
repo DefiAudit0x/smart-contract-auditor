@@ -10265,6 +10265,398 @@ def scan_finally_return(
                            FinallyReturnSite, collect)
 
 
+
+# ---------------------------------------------------------------------------
+# Astra batch 3 (2026-12-28): ten structural AST scans in one slice.
+# Pinning records each surface; it does not close G7.  Q6 stays FAIL.
+# Shared blind spots: values held in variables, aliasing by assignment,
+# dynamic construction, third-party equivalents, and the shared scope
+# exclusions (web_ui.py, static_analysis/, knowledge_base/,
+# verification/) stay OPEN-G7.
+# ---------------------------------------------------------------------------
+
+RepeatedMethodDefSite = _batch_site_class("RepeatedMethodDefSite")
+RepeatedDestructuringDestSite = _batch_site_class(
+    "RepeatedDestructuringDestSite")
+NestedLoopCursorReuseSite = _batch_site_class("NestedLoopCursorReuseSite")
+MissingListSeparatorSite = _batch_site_class("MissingListSeparatorSite")
+AccidentalSingletonTupleSite = _batch_site_class(
+    "AccidentalSingletonTupleSite")
+RedundantPlaceholderSite = _batch_site_class("RedundantPlaceholderSite")
+ConditionalStaircaseSite = _batch_site_class("ConditionalStaircaseSite")
+RedundantNestedListSpreadSite = _batch_site_class(
+    "RedundantNestedListSpreadSite")
+WildcardOnlyMatchSite = _batch_site_class("WildcardOnlyMatchSite")
+IdenticalConditionalBranchesSite = _batch_site_class(
+    "IdenticalConditionalBranchesSite")
+
+KNOWN_REPEATED_METHOD_DEF = {
+}
+KNOWN_REPEATED_DESTRUCTURING_DEST = {
+}
+KNOWN_NESTED_LOOP_CURSOR_REUSE = {
+}
+KNOWN_MISSING_LIST_SEPARATOR = {
+}
+KNOWN_ACCIDENTAL_SINGLETON_TUPLE = {
+}
+KNOWN_REDUNDANT_PLACEHOLDER = {
+}
+KNOWN_CONDITIONAL_STAIRCASE = {
+}
+KNOWN_REDUNDANT_NESTED_LIST_SPREAD = {
+}
+KNOWN_WILDCARD_ONLY_MATCH = {
+}
+KNOWN_IDENTICAL_CONDITIONAL_BRANCHES = {
+}
+
+
+def _target_names(target):
+    names = []
+    if isinstance(target, ast.Name):
+        names.append(target.id)
+    elif isinstance(target, ast.Starred):
+        names.extend(_target_names(target.value))
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            names.extend(_target_names(elt))
+    return names
+
+
+def scan_repeated_method_def(
+        root: Path | None = None) -> List[RepeatedMethodDefSite]:
+    """Flag a method name defined twice in one class body.
+
+    The later definition silently replaces the earlier one, so
+    a sealed check can vanish without any route changing.
+    Direct FunctionDef/AsyncFunctionDef children of a ClassDef
+    with a repeated name count; property getter/setter/deleter
+    and overload-decorated definitions, string mentions, and
+    tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def exempt(fn):
+            for dec in fn.decorator_list:
+                if isinstance(dec, ast.Attribute) and dec.attr in (
+                        "getter", "setter", "deleter"):
+                    return True
+                name = dec.id if isinstance(dec, ast.Name) else \
+                    dec.attr if isinstance(dec, ast.Attribute) else None
+                if name == "overload":
+                    return True
+            return False
+
+        def check(node, qual):
+            if isinstance(node, ast.ClassDef):
+                seen = set()
+                for stmt in node.body:
+                    if isinstance(stmt, (ast.FunctionDef,
+                                         ast.AsyncFunctionDef)) \
+                            and not exempt(stmt):
+                        if stmt.name in seen:
+                            record(qual, "repeated method definition",
+                                   stmt.lineno)
+                        seen.add(stmt.name)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_REPEATED_METHOD_DEF,
+                           RepeatedMethodDefSite, collect)
+
+
+def scan_repeated_destructuring_dest(
+        root: Path | None = None) -> List[RepeatedDestructuringDestSite]:
+    """Flag a name bound twice in one destructuring target.
+
+    a, a = pair keeps only the second value, silently losing
+    the first sealed field.  Tuple/list targets of Assign and
+    For/AsyncFor with a repeated plain name count; attribute
+    and subscript targets, the conventional _ discard name,
+    string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            targets = []
+            if isinstance(node, ast.Assign):
+                targets = [t for t in node.targets
+                           if isinstance(t, (ast.Tuple, ast.List))]
+            elif isinstance(node, (ast.For, ast.AsyncFor)) \
+                    and isinstance(node.target, (ast.Tuple, ast.List)):
+                targets = [node.target]
+            for target in targets:
+                names = [n for n in _target_names(target) if n != "_"]
+                if len(names) != len(set(names)):
+                    record(qual, "repeated destructuring destination",
+                           node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_REPEATED_DESTRUCTURING_DEST,
+                           RepeatedDestructuringDestSite, collect)
+
+
+def scan_nested_loop_cursor_reuse(
+        root: Path | None = None) -> List[NestedLoopCursorReuseSite]:
+    """Flag an inner loop reusing an outer loop variable.
+
+    for item in a: for item in b: leaves the outer cursor
+    overwritten, so sealed iteration resumes from the wrong
+    element.  For/AsyncFor nested inside another loop (not
+    crossing a function/class boundary) sharing a target name
+    counts; sibling loops, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def walk(node, qual, outer):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+                outer = frozenset()
+            if isinstance(node, (ast.For, ast.AsyncFor)):
+                names = frozenset(_target_names(node.target))
+                if names & outer:
+                    record(qual, "nested loop cursor reuse", node.lineno)
+                outer = outer | names
+            for child in ast.iter_child_nodes(node):
+                walk(child, qual, outer)
+
+        walk(tree, (), frozenset())
+
+    return _run_batch_scan(root, KNOWN_NESTED_LOOP_CURSOR_REUSE,
+                           NestedLoopCursorReuseSite, collect)
+
+
+def scan_missing_list_separator(
+        root: Path | None = None) -> List[MissingListSeparatorSite]:
+    """Flag adjacent string literals inside a list display.
+
+    ["a" "b"] is one merged element, not two, so a sealed
+    entry disappears.  The AST merges adjacent literals, so
+    this scan tokenizes source: two STRING tokens with no
+    comma between them while the innermost bracket is '['
+    count; parenthesized concatenation, string mentions in
+    comments, and tests do not.  OPEN-G7.
+    """
+    import io
+    import tokenize
+    base = root if root is not None else REPO_ROOT
+    found = []
+    for fp in _batch_files(base):
+        rel = fp.relative_to(base).as_posix()
+        try:
+            text = fp.read_text(errors="ignore")
+            tokens = list(tokenize.generate_tokens(
+                io.StringIO(text).readline))
+        except Exception:
+            continue
+        stack = []
+        prev = None
+        for tok in tokens:
+            if tok.type in (tokenize.NL, tokenize.NEWLINE,
+                            tokenize.COMMENT, tokenize.INDENT,
+                            tokenize.DEDENT, tokenize.ENCODING):
+                continue
+            if tok.type == tokenize.OP and tok.string in "([{":
+                stack.append(tok.string)
+            elif tok.type == tokenize.OP and tok.string in ")]}":
+                if stack:
+                    stack.pop()
+            elif tok.type == tokenize.STRING and prev is not None \
+                    and prev.type == tokenize.STRING \
+                    and stack and stack[-1] == "[":
+                found.append(MissingListSeparatorSite(
+                    path=rel, qualname="<module>",
+                    mechanism="adjacent string literals in list",
+                    line=tok.start[0],
+                    classification=KNOWN_MISSING_LIST_SEPARATOR.get(
+                        (rel, "adjacent string literals in list"))))
+            prev = tok
+    return found
+
+
+def scan_accidental_singleton_tuple(
+        root: Path | None = None) -> List[AccidentalSingletonTupleSite]:
+    """Flag a singleton tuple used as a condition.
+
+    if (ok,): tests a nonempty tuple, which is always
+    truthy, so the sealed branch never takes the false path.
+    One-element tuple tests of If/While/IfExp count; plain
+    conditions, tuple asserts (pinned separately), string
+    mentions, and tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, (ast.If, ast.While, ast.IfExp)) \
+                    and isinstance(node.test, ast.Tuple) \
+                    and len(node.test.elts) == 1:
+                record(qual, "singleton tuple condition", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ACCIDENTAL_SINGLETON_TUPLE,
+                           AccidentalSingletonTupleSite, collect)
+
+
+def scan_redundant_placeholder(
+        root: Path | None = None) -> List[RedundantPlaceholderSite]:
+    """Flag pass alongside real statements in one suite.
+
+    A placeholder pass left next to working code signals an
+    unfinished sealed branch.  Pass in a body/orelse/finalbody
+    suite with other statements counts; pass-only suites
+    (swallow scan), string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            for suite in (getattr(node, "body", None),
+                          getattr(node, "orelse", None),
+                          getattr(node, "finalbody", None)):
+                if isinstance(suite, list) and len(suite) > 1:
+                    for stmt in suite:
+                        if isinstance(stmt, ast.Pass):
+                            record(qual, "redundant placeholder pass",
+                                   stmt.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_REDUNDANT_PLACEHOLDER,
+                           RedundantPlaceholderSite, collect)
+
+
+def scan_conditional_staircase(
+        root: Path | None = None) -> List[ConditionalStaircaseSite]:
+    """Flag four-deep sole-statement nested ifs.
+
+    A staircase of ifs each containing only the next if hides
+    which sealed condition actually gates the body.  A chain
+    of at least four If nodes linked by sole-statement bodies
+    with no else counts once at the outermost; elif chains,
+    shallower nesting, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def depth(node):
+            d = 1
+            cur = node
+            while len(cur.body) == 1 \
+                    and isinstance(cur.body[0], ast.If) \
+                    and not cur.orelse:
+                cur = cur.body[0]
+                d += 1
+            return d
+
+        def check(node, qual):
+            if isinstance(node, ast.If) and depth(node) >= 4:
+                record(qual, "conditional staircase", node.lineno)
+
+        # Only the outermost chain head should record: suppress
+        # inner heads by checking parents during a custom walk.
+        def walk(node, qual, in_chain):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+            is_head = isinstance(node, ast.If) and depth(node) >= 4
+            if is_head and not in_chain:
+                record(qual, "conditional staircase", node.lineno)
+            for child in ast.iter_child_nodes(node):
+                child_chain = in_chain or (
+                    isinstance(node, ast.If) and len(node.body) == 1
+                    and child is node.body[0] and not node.orelse)
+                walk(child, qual, child_chain)
+
+        walk(tree, (), False)
+
+    return _run_batch_scan(root, KNOWN_CONDITIONAL_STAIRCASE,
+                           ConditionalStaircaseSite, collect)
+
+
+def scan_redundant_nested_list_spread(
+        root: Path | None = None) -> List[RedundantNestedListSpreadSite]:
+    """Flag spreading a list/tuple literal into a list display.
+
+    [*[a, b], c] builds a throwaway container whose elements
+    could sit directly in the sealed list.  Starred list or
+    tuple literals inside a List display count; spreading a
+    name or call, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.List):
+                for elt in node.elts:
+                    if isinstance(elt, ast.Starred) and isinstance(
+                            elt.value, (ast.List, ast.Tuple)):
+                        record(qual, "nested list spread", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_REDUNDANT_NESTED_LIST_SPREAD,
+                           RedundantNestedListSpreadSite, collect)
+
+
+def scan_wildcard_only_match(
+        root: Path | None = None) -> List[WildcardOnlyMatchSite]:
+    """Flag a match whose only case is the wildcard.
+
+    match x: case _: always runs the same sealed branch, so
+    the subject is never actually discriminated.  A Match
+    with a single unguarded wildcard (or capture) case counts;
+    multi-case matches, guarded cases, string mentions, and
+    tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            match_cls = getattr(ast, "Match", None)
+            if match_cls is not None and isinstance(node, match_cls) \
+                    and len(node.cases) == 1:
+                case = node.cases[0]
+                pattern = case.pattern
+                if case.guard is None and isinstance(
+                        pattern, ast.MatchAs) \
+                        and pattern.pattern is None:
+                    record(qual, "wildcard-only match", node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_WILDCARD_ONLY_MATCH,
+                           WildcardOnlyMatchSite, collect)
+
+
+def scan_identical_conditional_branches(
+        root: Path | None = None) -> List[IdenticalConditionalBranchesSite]:
+    """Flag if/else branches with identical bodies.
+
+    Identical branches mean the sealed condition decides
+    nothing.  If with a non-elif else whose body dumps equal
+    to the if body, and IfExp with equal body/orelse, count;
+    differing branches, elif chains, string mentions, and
+    tests do not.  OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def dump(stmts):
+            return [ast.dump(s) for s in stmts]
+
+        def check(node, qual):
+            if isinstance(node, ast.If) and node.orelse \
+                    and not (len(node.orelse) == 1
+                             and isinstance(node.orelse[0], ast.If)) \
+                    and dump(node.body) == dump(node.orelse):
+                record(qual, "identical conditional branches",
+                       node.lineno)
+            elif isinstance(node, ast.IfExp) \
+                    and ast.dump(node.body) == ast.dump(node.orelse):
+                record(qual, "identical conditional branches",
+                       node.lineno)
+
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_IDENTICAL_CONDITIONAL_BRANCHES,
+                           IdenticalConditionalBranchesSite, collect)
+
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -10356,6 +10748,16 @@ def build_inventory() -> Dict[str, object]:
     noniterable_loop_sites = scan_noniterable_loop()
     noncontainer_membership_sites = scan_noncontainer_membership()
     finally_return_sites = scan_finally_return()
+    repeated_method_def_sites = scan_repeated_method_def()
+    repeated_destructuring_dest_sites = scan_repeated_destructuring_dest()
+    nested_loop_cursor_reuse_sites = scan_nested_loop_cursor_reuse()
+    missing_list_separator_sites = scan_missing_list_separator()
+    accidental_singleton_tuple_sites = scan_accidental_singleton_tuple()
+    redundant_placeholder_sites = scan_redundant_placeholder()
+    conditional_staircase_sites = scan_conditional_staircase()
+    redundant_nested_list_spread_sites = scan_redundant_nested_list_spread()
+    wildcard_only_match_sites = scan_wildcard_only_match()
+    identical_conditional_branches_sites = scan_identical_conditional_branches()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -10942,6 +11344,37 @@ def build_inventory() -> Dict[str, object]:
                 f"  unclassified finally return {s.path}:{s.line} "
                 f"via {s.mechanism} outside KNOWN_FINALLY_RETURN pin")
 
+    for _sites, _label, _pin in (
+            (repeated_method_def_sites, "repeated method def",
+             "KNOWN_REPEATED_METHOD_DEF"),
+            (repeated_destructuring_dest_sites,
+             "repeated destructuring dest",
+             "KNOWN_REPEATED_DESTRUCTURING_DEST"),
+            (nested_loop_cursor_reuse_sites, "nested loop cursor reuse",
+             "KNOWN_NESTED_LOOP_CURSOR_REUSE"),
+            (missing_list_separator_sites, "missing list separator",
+             "KNOWN_MISSING_LIST_SEPARATOR"),
+            (accidental_singleton_tuple_sites,
+             "accidental singleton tuple",
+             "KNOWN_ACCIDENTAL_SINGLETON_TUPLE"),
+            (redundant_placeholder_sites, "redundant placeholder",
+             "KNOWN_REDUNDANT_PLACEHOLDER"),
+            (conditional_staircase_sites, "conditional staircase",
+             "KNOWN_CONDITIONAL_STAIRCASE"),
+            (redundant_nested_list_spread_sites,
+             "redundant nested list spread",
+             "KNOWN_REDUNDANT_NESTED_LIST_SPREAD"),
+            (wildcard_only_match_sites, "wildcard only match",
+             "KNOWN_WILDCARD_ONLY_MATCH"),
+            (identical_conditional_branches_sites,
+             "identical conditional branches",
+             "KNOWN_IDENTICAL_CONDITIONAL_BRANCHES")):
+        for _s in _sites:
+            if _s.classification is None:
+                failures.append(
+                    f"  unclassified {_label} {_s.path}:{_s.line} "
+                    f"{_s.qualname} via {_s.mechanism} outside {_pin} pin")
+
     # Build summary
     return {
         "total_route_entries": len(route_entries),
@@ -11038,6 +11471,16 @@ def build_inventory() -> Dict[str, object]:
         "noniterable_loop_sites": noniterable_loop_sites,
         "noncontainer_membership_sites": noncontainer_membership_sites,
         "finally_return_sites": finally_return_sites,
+        "repeated_method_def_sites": repeated_method_def_sites,
+        "repeated_destructuring_dest_sites": repeated_destructuring_dest_sites,
+        "nested_loop_cursor_reuse_sites": nested_loop_cursor_reuse_sites,
+        "missing_list_separator_sites": missing_list_separator_sites,
+        "accidental_singleton_tuple_sites": accidental_singleton_tuple_sites,
+        "redundant_placeholder_sites": redundant_placeholder_sites,
+        "conditional_staircase_sites": conditional_staircase_sites,
+        "redundant_nested_list_spread_sites": redundant_nested_list_spread_sites,
+        "wildcard_only_match_sites": wildcard_only_match_sites,
+        "identical_conditional_branches_sites": identical_conditional_branches_sites,
     }
 
 
