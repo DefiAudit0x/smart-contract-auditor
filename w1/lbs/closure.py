@@ -203,7 +203,7 @@ def closure_report(gates=GATE_REQUIREMENTS, decisions=DECISION_REGISTER):
                        "evidence_refs": list(s.evidence_refs)}
                       for s in gate.steps],
         })
-    all_closed = bool(gates) and all(r["status"] == CLOSED for r in gate_rows)
+    all_closed = len(gates) > 0 and all(r["status"] == CLOSED for r in gate_rows)
     return {
         "q6": "PASS" if (all_closed and not problems) else Q6_DISPOSITION,
         "gates_total": len(gates),
