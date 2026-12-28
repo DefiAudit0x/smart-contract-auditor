@@ -12734,6 +12734,1252 @@ def scan_runner_closed(root: Path | None = None) -> List[RunnerClosedSite]:
     return _run_batch_scan(root, KNOWN_RUNNER_CLOSED,
                            RunnerClosedSite, collect)
 
+ChainmapWriteSite = _batch_site_class("ChainmapWriteSite")
+PopitemLastTypeSite = _batch_site_class("PopitemLastTypeSite")
+MostCommonNegSite = _batch_site_class("MostCommonNegSite")
+DequeRotateTypeSite = _batch_site_class("DequeRotateTypeSite")
+DefaultdictFactoryValueSite = _batch_site_class("DefaultdictFactoryValueSite")
+NlargestNegSite = _batch_site_class("NlargestNegSite")
+BisectLoHiSite = _batch_site_class("BisectLoHiSite")
+ArrayTypecodeSite = _batch_site_class("ArrayTypecodeSite")
+StructFormatEmptySite = _batch_site_class("StructFormatEmptySite")
+StructRepeatZeroSite = _batch_site_class("StructRepeatZeroSite")
+ReFlagsTypeSite = _batch_site_class("ReFlagsTypeSite")
+PathMatchEmptySite = _batch_site_class("PathMatchEmptySite")
+FnmatchEmptySite = _batch_site_class("FnmatchEmptySite")
+TextwrapWidthSite = _batch_site_class("TextwrapWidthSite")
+TextwrapTabsizeSite = _batch_site_class("TextwrapTabsizeSite")
+MatcherAutojunkTypeSite = _batch_site_class("MatcherAutojunkTypeSite")
+CalendarMonthSite = _batch_site_class("CalendarMonthSite")
+DatetimeLiteralRangeSite = _batch_site_class("DatetimeLiteralRangeSite")
+TimedeltaValueTypeSite = _batch_site_class("TimedeltaValueTypeSite")
+TimezoneOffsetBigSite = _batch_site_class("TimezoneOffsetBigSite")
+DecimalPrecSite = _batch_site_class("DecimalPrecSite")
+FractionZeroDenSite = _batch_site_class("FractionZeroDenSite")
+FactorialNegSite = _batch_site_class("FactorialNegSite")
+SqrtNegSite = _batch_site_class("SqrtNegSite")
+LogNonpositiveSite = _batch_site_class("LogNonpositiveSite")
+RandintInvertedSite = _batch_site_class("RandintInvertedSite")
+ChoiceEmptySite = _batch_site_class("ChoiceEmptySite")
+SampleKBigSite = _batch_site_class("SampleKBigSite")
+MeanEmptySite = _batch_site_class("MeanEmptySite")
+MedianEmptySite = _batch_site_class("MedianEmptySite")
+PermutationsRNegSite = _batch_site_class("PermutationsRNegSite")
+CombinationsRBigSite = _batch_site_class("CombinationsRBigSite")
+GroupbyKeyZeroSite = _batch_site_class("GroupbyKeyZeroSite")
+SortedKeyZeroSite = _batch_site_class("SortedKeyZeroSite")
+MinmaxKeyZeroSite = _batch_site_class("MinmaxKeyZeroSite")
+FilterLambdaZeroSite = _batch_site_class("FilterLambdaZeroSite")
+MapLambdaZeroSite = _batch_site_class("MapLambdaZeroSite")
+LruMaxsizeNegSite = _batch_site_class("LruMaxsizeNegSite")
+LruTypedTypeSite = _batch_site_class("LruTypedTypeSite")
+SuppressNoargsSite = _batch_site_class("SuppressNoargsSite")
+WarningsActionSite = _batch_site_class("WarningsActionSite")
+WarningsCategoryTypeSite = _batch_site_class("WarningsCategoryTypeSite")
+LoggingLevelNameSite = _batch_site_class("LoggingLevelNameSite")
+SetlevelNameSite = _batch_site_class("SetlevelNameSite")
+ChmodModeTypeSite = _batch_site_class("ChmodModeTypeSite")
+UmaskBigSite = _batch_site_class("UmaskBigSite")
+SignalHandlerValueSite = _batch_site_class("SignalHandlerValueSite")
+SubprocessTimeoutNegSite = _batch_site_class("SubprocessTimeoutNegSite")
+PprintWidthSite = _batch_site_class("PprintWidthSite")
+PrettyDepthSite = _batch_site_class("PrettyDepthSite")
+KNOWN_CHAINMAP_WRITE = {
+}
+KNOWN_POPITEM_LAST_TYPE = {
+}
+KNOWN_MOST_COMMON_NEG = {
+}
+KNOWN_DEQUE_ROTATE_TYPE = {
+}
+KNOWN_DEFAULTDICT_FACTORY_VALUE = {
+}
+KNOWN_NLARGEST_NEG = {
+}
+KNOWN_BISECT_LO_HI = {
+}
+KNOWN_ARRAY_TYPECODE = {
+}
+KNOWN_STRUCT_FORMAT_EMPTY = {
+}
+KNOWN_STRUCT_REPEAT_ZERO = {
+}
+KNOWN_RE_FLAGS_TYPE = {
+}
+KNOWN_PATH_MATCH_EMPTY = {
+}
+KNOWN_FNMATCH_EMPTY = {
+}
+KNOWN_TEXTWRAP_WIDTH = {
+}
+KNOWN_TEXTWRAP_TABSIZE = {
+}
+KNOWN_MATCHER_AUTOJUNK_TYPE = {
+}
+KNOWN_CALENDAR_MONTH = {
+}
+KNOWN_DATETIME_LITERAL_RANGE = {
+}
+KNOWN_TIMEDELTA_VALUE_TYPE = {
+}
+KNOWN_TIMEZONE_OFFSET_BIG = {
+}
+KNOWN_DECIMAL_PREC = {
+}
+KNOWN_FRACTION_ZERO_DEN = {
+}
+KNOWN_FACTORIAL_NEG = {
+}
+KNOWN_SQRT_NEG = {
+}
+KNOWN_LOG_NONPOSITIVE = {
+}
+KNOWN_RANDINT_INVERTED = {
+}
+KNOWN_CHOICE_EMPTY = {
+}
+KNOWN_SAMPLE_K_BIG = {
+}
+KNOWN_MEAN_EMPTY = {
+}
+KNOWN_MEDIAN_EMPTY = {
+}
+KNOWN_PERMUTATIONS_R_NEG = {
+}
+KNOWN_COMBINATIONS_R_BIG = {
+}
+KNOWN_GROUPBY_KEY_ZERO = {
+}
+KNOWN_SORTED_KEY_ZERO = {
+}
+KNOWN_MINMAX_KEY_ZERO = {
+}
+KNOWN_FILTER_LAMBDA_ZERO = {
+}
+KNOWN_MAP_LAMBDA_ZERO = {
+}
+KNOWN_LRU_MAXSIZE_NEG = {
+}
+KNOWN_LRU_TYPED_TYPE = {
+}
+KNOWN_SUPPRESS_NOARGS = {
+}
+KNOWN_WARNINGS_ACTION = {
+}
+KNOWN_WARNINGS_CATEGORY_TYPE = {
+}
+KNOWN_LOGGING_LEVEL_NAME = {
+}
+KNOWN_SETLEVEL_NAME = {
+}
+KNOWN_CHMOD_MODE_TYPE = {
+}
+KNOWN_UMASK_BIG = {
+}
+KNOWN_SIGNAL_HANDLER_VALUE = {
+}
+KNOWN_SUBPROCESS_TIMEOUT_NEG = {
+}
+KNOWN_PPRINT_WIDTH = {
+}
+KNOWN_PRETTY_DEPTH = {
+}
+
+
+def _b51_lambda0(node):
+    return isinstance(node, ast.Lambda) and not node.args.args \
+        and not node.args.posonlyargs and node.args.vararg is None
+
+
+
+def scan_chainmap_write(root: Path | None = None) -> List[ChainmapWriteSite]:
+    """Flag subscript write on ChainMap construction (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Subscript) and _b50_is_call(t.value, ("ChainMap",)):
+                        record(qual, "subscript write on ChainMap construction", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CHAINMAP_WRITE,
+                           ChainmapWriteSite, collect)
+
+
+def scan_popitem_last_type(root: Path | None = None) -> List[PopitemLastTypeSite]:
+    """Flag popitem last is not bool (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("popitem",)):
+                last = _kw(node, "last")
+                if isinstance(last, ast.Constant) and not isinstance(last.value, bool) and last.value is not None:
+                    record(qual, "popitem last is not bool", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_POPITEM_LAST_TYPE,
+                           PopitemLastTypeSite, collect)
+
+
+def scan_most_common_neg(root: Path | None = None) -> List[MostCommonNegSite]:
+    """Flag most_common negative count (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("most_common",)) and node.args:
+                v = _b50_num(node.args[0])
+                if v is not None and v < 0:
+                    record(qual, "most_common negative count", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_MOST_COMMON_NEG,
+                           MostCommonNegSite, collect)
+
+
+def scan_deque_rotate_type(root: Path | None = None) -> List[DequeRotateTypeSite]:
+    """Flag deque rotate non-integer literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("rotate",)) and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, (str, float)):
+                record(qual, "deque rotate non-integer literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DEQUE_ROTATE_TYPE,
+                           DequeRotateTypeSite, collect)
+
+
+def scan_defaultdict_factory_value(root: Path | None = None) -> List[DefaultdictFactoryValueSite]:
+    """Flag defaultdict factory is literal value (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("defaultdict",)) and node.args and isinstance(node.args[0], (ast.List, ast.Dict, ast.Set)) or (_b50_is_call(node, ("defaultdict",)) and node.args and isinstance(node.args[0], ast.Constant)):
+                record(qual, "defaultdict factory is literal value", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DEFAULTDICT_FACTORY_VALUE,
+                           DefaultdictFactoryValueSite, collect)
+
+
+def scan_nlargest_neg(root: Path | None = None) -> List[NlargestNegSite]:
+    """Flag nlargest/nsmallest negative count (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("nlargest", "nsmallest")) and node.args:
+                v = _b50_num(node.args[0])
+                if v is not None and v < 0:
+                    record(qual, "nlargest/nsmallest negative count", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_NLARGEST_NEG,
+                           NlargestNegSite, collect)
+
+
+def scan_bisect_lo_hi(root: Path | None = None) -> List[BisectLoHiSite]:
+    """Flag bisect lo greater than hi literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("bisect", "bisect_left", "bisect_right", "insort", "insort_left", "insort_right")):
+                lo = _b50_num(_kw(node, "lo")); hi = _b50_num(_kw(node, "hi"))
+                if lo is not None and hi is not None and lo > hi:
+                    record(qual, "bisect lo greater than hi literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_BISECT_LO_HI,
+                           BisectLoHiSite, collect)
+
+
+def scan_array_typecode(root: Path | None = None) -> List[ArrayTypecodeSite]:
+    """Flag array invalid typecode literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("array",)) and node.args:
+                tc = _const_str(node.args[0])
+                if tc is not None and tc not in "bBuhHiIlLqQfd":
+                    record(qual, "array invalid typecode literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ARRAY_TYPECODE,
+                           ArrayTypecodeSite, collect)
+
+
+def scan_struct_format_empty(root: Path | None = None) -> List[StructFormatEmptySite]:
+    """Flag struct empty format literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("pack", "unpack", "calcsize", "Struct")) and node.args and _const_str(node.args[0]) == "":
+                record(qual, "struct empty format literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_STRUCT_FORMAT_EMPTY,
+                           StructFormatEmptySite, collect)
+
+
+def scan_struct_repeat_zero(root: Path | None = None) -> List[StructRepeatZeroSite]:
+    """Flag struct zero repeat format (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("pack", "unpack", "calcsize", "Struct")) and node.args:
+                fmt = _const_str(node.args[0])
+                if fmt and any(fmt[i] == "0" and i + 1 < len(fmt) and fmt[i+1].isalpha() for i in range(len(fmt))):
+                    record(qual, "struct zero repeat format", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_STRUCT_REPEAT_ZERO,
+                           StructRepeatZeroSite, collect)
+
+
+def scan_re_flags_type(root: Path | None = None) -> List[ReFlagsTypeSite]:
+    """Flag re flags string literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("compile", "search", "match", "fullmatch", "findall", "sub")) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "re":
+                flags = _kw(node, "flags")
+                if flags is None:
+                    idx = 1 if node.func.attr == "compile" else 2
+                    if len(node.args) > idx:
+                        flags = node.args[idx]
+                if _const_str(flags) is not None:
+                    record(qual, "re flags string literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_RE_FLAGS_TYPE,
+                           ReFlagsTypeSite, collect)
+
+
+def scan_path_match_empty(root: Path | None = None) -> List[PathMatchEmptySite]:
+    """Flag Path.match empty pattern (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("match", "full_match")) and node.args and _const_str(node.args[0]) == "":
+                record(qual, "Path.match empty pattern", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PATH_MATCH_EMPTY,
+                           PathMatchEmptySite, collect)
+
+
+def scan_fnmatch_empty(root: Path | None = None) -> List[FnmatchEmptySite]:
+    """Flag fnmatch empty pattern (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("fnmatch", "fnmatchcase")) and len(node.args) >= 2 and _const_str(node.args[1]) == "":
+                record(qual, "fnmatch empty pattern", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_FNMATCH_EMPTY,
+                           FnmatchEmptySite, collect)
+
+
+def scan_textwrap_width(root: Path | None = None) -> List[TextwrapWidthSite]:
+    """Flag textwrap nonpositive width literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("wrap", "fill", "shorten", "TextWrapper")):
+                v = _b50_num(_kw(node, "width"))
+                if v is not None and v <= 0:
+                    record(qual, "textwrap nonpositive width literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TEXTWRAP_WIDTH,
+                           TextwrapWidthSite, collect)
+
+
+def scan_textwrap_tabsize(root: Path | None = None) -> List[TextwrapTabsizeSite]:
+    """Flag textwrap negative tabsize literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("expandtabs", "wrap", "fill", "TextWrapper")):
+                v = _b50_num(_kw(node, "tabsize"))
+                if v is not None and v < 0:
+                    record(qual, "textwrap negative tabsize literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TEXTWRAP_TABSIZE,
+                           TextwrapTabsizeSite, collect)
+
+
+def scan_matcher_autojunk_type(root: Path | None = None) -> List[MatcherAutojunkTypeSite]:
+    """Flag SequenceMatcher autojunk non-bool literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("SequenceMatcher",)):
+                v = _kw(node, "autojunk")
+                if isinstance(v, ast.Constant) and not isinstance(v.value, bool):
+                    record(qual, "SequenceMatcher autojunk non-bool literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_MATCHER_AUTOJUNK_TYPE,
+                           MatcherAutojunkTypeSite, collect)
+
+
+def scan_calendar_month(root: Path | None = None) -> List[CalendarMonthSite]:
+    """Flag calendar month literal out of range (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("monthrange", "monthcalendar", "month")) and len(node.args) >= 2:
+                v = _b50_num(node.args[1])
+                if v is not None and not 1 <= v <= 12:
+                    record(qual, "calendar month literal out of range", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CALENDAR_MONTH,
+                           CalendarMonthSite, collect)
+
+
+def scan_datetime_literal_range(root: Path | None = None) -> List[DatetimeLiteralRangeSite]:
+    """Flag datetime literal field out of range (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("datetime", "date", "time")) and node.args:
+                vals = [_b50_num(a) for a in node.args]
+                bad = False
+                name = _b50_call_name(node.func)
+                if name in ("datetime", "date") and len(vals) >= 3:
+                    bad = (vals[1] is not None and not 1 <= vals[1] <= 12) or (vals[2] is not None and not 1 <= vals[2] <= 31)
+                if name == "datetime" and len(vals) >= 4 and vals[3] is not None and not 0 <= vals[3] <= 23:
+                    bad = True
+                if name == "time" and vals and vals[0] is not None and not 0 <= vals[0] <= 23:
+                    bad = True
+                if bad:
+                    record(qual, "datetime literal field out of range", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DATETIME_LITERAL_RANGE,
+                           DatetimeLiteralRangeSite, collect)
+
+
+def scan_timedelta_value_type(root: Path | None = None) -> List[TimedeltaValueTypeSite]:
+    """Flag timedelta string value literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("timedelta",)):
+                for kw in node.keywords:
+                    if _const_str(kw.value) is not None:
+                        record(qual, "timedelta string value literal", node.lineno); return
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TIMEDELTA_VALUE_TYPE,
+                           TimedeltaValueTypeSite, collect)
+
+
+def scan_timezone_offset_big(root: Path | None = None) -> List[TimezoneOffsetBigSite]:
+    """Flag timezone offset beyond 24h literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("timezone",)) and node.args and _b50_is_call(node.args[0], ("timedelta",)):
+                for kw in node.args[0].keywords:
+                    v = _b50_num(kw.value)
+                    if kw.arg == "hours" and v is not None and abs(v) >= 24:
+                        record(qual, "timezone offset beyond 24h literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TIMEZONE_OFFSET_BIG,
+                           TimezoneOffsetBigSite, collect)
+
+
+def scan_decimal_prec(root: Path | None = None) -> List[DecimalPrecSite]:
+    """Flag decimal Context nonpositive prec literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("Context", "localcontext")):
+                v = _b50_num(_kw(node, "prec"))
+                if v is not None and v <= 0:
+                    record(qual, "decimal Context nonpositive prec literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DECIMAL_PREC,
+                           DecimalPrecSite, collect)
+
+
+def scan_fraction_zero_den(root: Path | None = None) -> List[FractionZeroDenSite]:
+    """Flag Fraction zero denominator literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("Fraction",)) and len(node.args) >= 2 and _b50_num(node.args[1]) == 0:
+                record(qual, "Fraction zero denominator literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_FRACTION_ZERO_DEN,
+                           FractionZeroDenSite, collect)
+
+
+def scan_factorial_neg(root: Path | None = None) -> List[FactorialNegSite]:
+    """Flag factorial negative literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("factorial",)) and node.args:
+                v = _b50_num(node.args[0])
+                if v is not None and v < 0:
+                    record(qual, "factorial negative literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_FACTORIAL_NEG,
+                           FactorialNegSite, collect)
+
+
+def scan_sqrt_neg(root: Path | None = None) -> List[SqrtNegSite]:
+    """Flag sqrt negative literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("sqrt", "isqrt")) and node.args:
+                v = _b50_num(node.args[0])
+                if v is not None and v < 0:
+                    record(qual, "sqrt negative literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SQRT_NEG,
+                           SqrtNegSite, collect)
+
+
+def scan_log_nonpositive(root: Path | None = None) -> List[LogNonpositiveSite]:
+    """Flag log nonpositive literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("log", "log2", "log10")) and node.args:
+                v = _b50_num(node.args[0])
+                if v is not None and v <= 0:
+                    record(qual, "log nonpositive literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_LOG_NONPOSITIVE,
+                           LogNonpositiveSite, collect)
+
+
+def scan_randint_inverted(root: Path | None = None) -> List[RandintInvertedSite]:
+    """Flag randint inverted literal bounds (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("randint", "randrange")) and len(node.args) >= 2:
+                a = _b50_num(node.args[0]); b = _b50_num(node.args[1])
+                if a is not None and b is not None and a > b:
+                    record(qual, "randint inverted literal bounds", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_RANDINT_INVERTED,
+                           RandintInvertedSite, collect)
+
+
+def scan_choice_empty(root: Path | None = None) -> List[ChoiceEmptySite]:
+    """Flag choice on empty literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("choice",)) and node.args and _b50_empty_list(node.args[0]):
+                record(qual, "choice on empty literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CHOICE_EMPTY,
+                           ChoiceEmptySite, collect)
+
+
+def scan_sample_k_big(root: Path | None = None) -> List[SampleKBigSite]:
+    """Flag sample k exceeds literal population (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("sample",)) and len(node.args) >= 2 and isinstance(node.args[0], (ast.List, ast.Tuple)):
+                k = _b50_num(node.args[1])
+                if k is not None and k > len(node.args[0].elts):
+                    record(qual, "sample k exceeds literal population", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SAMPLE_K_BIG,
+                           SampleKBigSite, collect)
+
+
+def scan_mean_empty(root: Path | None = None) -> List[MeanEmptySite]:
+    """Flag statistics mean on empty literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("mean", "fmean", "geometric_mean", "harmonic_mean")) and node.args and _b50_empty_list(node.args[0]):
+                record(qual, "statistics mean on empty literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_MEAN_EMPTY,
+                           MeanEmptySite, collect)
+
+
+def scan_median_empty(root: Path | None = None) -> List[MedianEmptySite]:
+    """Flag statistics median on empty literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("median", "median_low", "median_high", "mode", "pstdev", "stdev", "pvariance", "variance")) and node.args and _b50_empty_list(node.args[0]):
+                record(qual, "statistics median on empty literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_MEDIAN_EMPTY,
+                           MedianEmptySite, collect)
+
+
+def scan_permutations_r_neg(root: Path | None = None) -> List[PermutationsRNegSite]:
+    """Flag permutations negative r literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("permutations", "combinations", "combinations_with_replacement")):
+                r = _kw(node, "r")
+                if r is None and len(node.args) >= 2: r = node.args[1]
+                v = _b50_num(r)
+                if v is not None and v < 0:
+                    record(qual, "permutations negative r literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PERMUTATIONS_R_NEG,
+                           PermutationsRNegSite, collect)
+
+
+def scan_combinations_r_big(root: Path | None = None) -> List[CombinationsRBigSite]:
+    """Flag combinations r exceeds literal population (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("combinations", "permutations")) and node.args and isinstance(node.args[0], (ast.List, ast.Tuple)):
+                r = _kw(node, "r")
+                if r is None and len(node.args) >= 2: r = node.args[1]
+                v = _b50_num(r)
+                if v is not None and v > len(node.args[0].elts):
+                    record(qual, "combinations r exceeds literal population", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_COMBINATIONS_R_BIG,
+                           CombinationsRBigSite, collect)
+
+
+def scan_groupby_key_zero(root: Path | None = None) -> List[GroupbyKeyZeroSite]:
+    """Flag groupby key lambda takes no argument (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("groupby",)):
+                key = _kw(node, "key")
+                if key is None and len(node.args) >= 2: key = node.args[1]
+                if _b51_lambda0(key):
+                    record(qual, "groupby key lambda takes no argument", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_GROUPBY_KEY_ZERO,
+                           GroupbyKeyZeroSite, collect)
+
+
+def scan_sorted_key_zero(root: Path | None = None) -> List[SortedKeyZeroSite]:
+    """Flag sorted key lambda takes no argument (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("sorted",)) or _attr_call(node, ("sort",)):
+                if _b51_lambda0(_kw(node, "key")):
+                    record(qual, "sorted key lambda takes no argument", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SORTED_KEY_ZERO,
+                           SortedKeyZeroSite, collect)
+
+
+def scan_minmax_key_zero(root: Path | None = None) -> List[MinmaxKeyZeroSite]:
+    """Flag min/max key lambda takes no argument (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("min", "max")) and _b51_lambda0(_kw(node, "key")):
+                record(qual, "min/max key lambda takes no argument", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_MINMAX_KEY_ZERO,
+                           MinmaxKeyZeroSite, collect)
+
+
+def scan_filter_lambda_zero(root: Path | None = None) -> List[FilterLambdaZeroSite]:
+    """Flag filter lambda takes no argument (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("filter", "filterfalse")) and node.args and _b51_lambda0(node.args[0]):
+                record(qual, "filter lambda takes no argument", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_FILTER_LAMBDA_ZERO,
+                           FilterLambdaZeroSite, collect)
+
+
+def scan_map_lambda_zero(root: Path | None = None) -> List[MapLambdaZeroSite]:
+    """Flag map lambda takes no argument (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("map",)) and node.args and _b51_lambda0(node.args[0]):
+                record(qual, "map lambda takes no argument", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_MAP_LAMBDA_ZERO,
+                           MapLambdaZeroSite, collect)
+
+
+def scan_lru_maxsize_neg(root: Path | None = None) -> List[LruMaxsizeNegSite]:
+    """Flag lru_cache negative maxsize literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("lru_cache",)):
+                v = _b50_num(_kw(node, "maxsize"))
+                if v is None and node.args: v = _b50_num(node.args[0])
+                if v is not None and v < 0:
+                    record(qual, "lru_cache negative maxsize literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_LRU_MAXSIZE_NEG,
+                           LruMaxsizeNegSite, collect)
+
+
+def scan_lru_typed_type(root: Path | None = None) -> List[LruTypedTypeSite]:
+    """Flag lru_cache typed non-bool literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("lru_cache",)):
+                v = _kw(node, "typed")
+                if isinstance(v, ast.Constant) and not isinstance(v.value, bool):
+                    record(qual, "lru_cache typed non-bool literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_LRU_TYPED_TYPE,
+                           LruTypedTypeSite, collect)
+
+
+def scan_suppress_noargs(root: Path | None = None) -> List[SuppressNoargsSite]:
+    """Flag suppress with no exception types (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("suppress",)) and not node.args and not node.keywords:
+                record(qual, "suppress with no exception types", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SUPPRESS_NOARGS,
+                           SuppressNoargsSite, collect)
+
+
+def scan_warnings_action(root: Path | None = None) -> List[WarningsActionSite]:
+    """Flag filterwarnings invalid action literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("filterwarnings", "simplefilter")) and node.args:
+                a = _const_str(node.args[0])
+                if a is not None and a not in ("error", "ignore", "always", "default", "module", "once"):
+                    record(qual, "filterwarnings invalid action literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_WARNINGS_ACTION,
+                           WarningsActionSite, collect)
+
+
+def scan_warnings_category_type(root: Path | None = None) -> List[WarningsCategoryTypeSite]:
+    """Flag filterwarnings category non-class literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("filterwarnings", "simplefilter")):
+                v = _kw(node, "category")
+                if isinstance(v, ast.Constant):
+                    record(qual, "filterwarnings category non-class literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_WARNINGS_CATEGORY_TYPE,
+                           WarningsCategoryTypeSite, collect)
+
+
+def scan_logging_level_name(root: Path | None = None) -> List[LoggingLevelNameSite]:
+    """Flag logging invalid level name literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("basicConfig",)):
+                v = _const_str(_kw(node, "level"))
+                if v is not None and v not in ("CRITICAL", "ERROR", "WARNING", "WARN", "INFO", "DEBUG", "NOTSET"):
+                    record(qual, "logging invalid level name literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_LOGGING_LEVEL_NAME,
+                           LoggingLevelNameSite, collect)
+
+
+def scan_setlevel_name(root: Path | None = None) -> List[SetlevelNameSite]:
+    """Flag setLevel invalid level name literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("setLevel",)) and node.args:
+                v = _const_str(node.args[0])
+                if v is not None and v not in ("CRITICAL", "ERROR", "WARNING", "WARN", "INFO", "DEBUG", "NOTSET"):
+                    record(qual, "setLevel invalid level name literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SETLEVEL_NAME,
+                           SetlevelNameSite, collect)
+
+
+def scan_chmod_mode_type(root: Path | None = None) -> List[ChmodModeTypeSite]:
+    """Flag chmod string mode literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("chmod", "fchmod", "lchmod")) and len(node.args) >= 2 and _const_str(node.args[1]) is not None:
+                record(qual, "chmod string mode literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CHMOD_MODE_TYPE,
+                           ChmodModeTypeSite, collect)
+
+
+def scan_umask_big(root: Path | None = None) -> List[UmaskBigSite]:
+    """Flag umask beyond permission bits literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("umask",)) and node.args:
+                v = _b50_num(node.args[0])
+                if v is not None and not 0 <= v <= 0o777:
+                    record(qual, "umask beyond permission bits literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_UMASK_BIG,
+                           UmaskBigSite, collect)
+
+
+def scan_signal_handler_value(root: Path | None = None) -> List[SignalHandlerValueSite]:
+    """Flag signal handler invalid integer literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("signal",)) and len(node.args) >= 2:
+                v = _b50_num(node.args[1])
+                if v is not None and v not in (0, 1):
+                    record(qual, "signal handler invalid integer literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SIGNAL_HANDLER_VALUE,
+                           SignalHandlerValueSite, collect)
+
+
+def scan_subprocess_timeout_neg(root: Path | None = None) -> List[SubprocessTimeoutNegSite]:
+    """Flag subprocess negative timeout literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("run", "Popen", "check_output", "check_call", "call")) and isinstance(node.func, ast.Attribute):
+                v = _b50_num(_kw(node, "timeout"))
+                if v is not None and v < 0:
+                    record(qual, "subprocess negative timeout literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SUBPROCESS_TIMEOUT_NEG,
+                           SubprocessTimeoutNegSite, collect)
+
+
+def scan_pprint_width(root: Path | None = None) -> List[PprintWidthSite]:
+    """Flag pprint nonpositive width literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("pformat", "pprint", "PrettyPrinter")):
+                v = _b50_num(_kw(node, "width"))
+                if v is not None and v <= 0:
+                    record(qual, "pprint nonpositive width literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PPRINT_WIDTH,
+                           PprintWidthSite, collect)
+
+
+def scan_pretty_depth(root: Path | None = None) -> List[PrettyDepthSite]:
+    """Flag pprint nonpositive depth literal (Astra batch next-50).
+
+    Narrow literal-pattern scan: only the exact form in the
+    mechanism counts; variable/computed forms, aliased or
+    stored callables, string mentions, shared scope exclusions
+    (web_ui.py, static_analysis/, knowledge_base/,
+    verification/), and tests are blind spots.  Pinning only;
+    G7 OPEN, Q6 FAIL.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("pformat", "pprint", "PrettyPrinter")):
+                v = _b50_num(_kw(node, "depth"))
+                if v is not None and v <= 0:
+                    record(qual, "pprint nonpositive depth literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PRETTY_DEPTH,
+                           PrettyDepthSite, collect)
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -12905,6 +14151,56 @@ def build_inventory() -> Dict[str, object]:
     timeout_reschedule_sites = scan_timeout_reschedule()
     taskgroup_late_sites = scan_taskgroup_late()
     runner_closed_sites = scan_runner_closed()
+    chainmap_write_sites = scan_chainmap_write()
+    popitem_last_type_sites = scan_popitem_last_type()
+    most_common_neg_sites = scan_most_common_neg()
+    deque_rotate_type_sites = scan_deque_rotate_type()
+    defaultdict_factory_value_sites = scan_defaultdict_factory_value()
+    nlargest_neg_sites = scan_nlargest_neg()
+    bisect_lo_hi_sites = scan_bisect_lo_hi()
+    array_typecode_sites = scan_array_typecode()
+    struct_format_empty_sites = scan_struct_format_empty()
+    struct_repeat_zero_sites = scan_struct_repeat_zero()
+    re_flags_type_sites = scan_re_flags_type()
+    path_match_empty_sites = scan_path_match_empty()
+    fnmatch_empty_sites = scan_fnmatch_empty()
+    textwrap_width_sites = scan_textwrap_width()
+    textwrap_tabsize_sites = scan_textwrap_tabsize()
+    matcher_autojunk_type_sites = scan_matcher_autojunk_type()
+    calendar_month_sites = scan_calendar_month()
+    datetime_literal_range_sites = scan_datetime_literal_range()
+    timedelta_value_type_sites = scan_timedelta_value_type()
+    timezone_offset_big_sites = scan_timezone_offset_big()
+    decimal_prec_sites = scan_decimal_prec()
+    fraction_zero_den_sites = scan_fraction_zero_den()
+    factorial_neg_sites = scan_factorial_neg()
+    sqrt_neg_sites = scan_sqrt_neg()
+    log_nonpositive_sites = scan_log_nonpositive()
+    randint_inverted_sites = scan_randint_inverted()
+    choice_empty_sites = scan_choice_empty()
+    sample_k_big_sites = scan_sample_k_big()
+    mean_empty_sites = scan_mean_empty()
+    median_empty_sites = scan_median_empty()
+    permutations_r_neg_sites = scan_permutations_r_neg()
+    combinations_r_big_sites = scan_combinations_r_big()
+    groupby_key_zero_sites = scan_groupby_key_zero()
+    sorted_key_zero_sites = scan_sorted_key_zero()
+    minmax_key_zero_sites = scan_minmax_key_zero()
+    filter_lambda_zero_sites = scan_filter_lambda_zero()
+    map_lambda_zero_sites = scan_map_lambda_zero()
+    lru_maxsize_neg_sites = scan_lru_maxsize_neg()
+    lru_typed_type_sites = scan_lru_typed_type()
+    suppress_noargs_sites = scan_suppress_noargs()
+    warnings_action_sites = scan_warnings_action()
+    warnings_category_type_sites = scan_warnings_category_type()
+    logging_level_name_sites = scan_logging_level_name()
+    setlevel_name_sites = scan_setlevel_name()
+    chmod_mode_type_sites = scan_chmod_mode_type()
+    umask_big_sites = scan_umask_big()
+    signal_handler_value_sites = scan_signal_handler_value()
+    subprocess_timeout_neg_sites = scan_subprocess_timeout_neg()
+    pprint_width_sites = scan_pprint_width()
+    pretty_depth_sites = scan_pretty_depth()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -13655,7 +14951,107 @@ def build_inventory() -> Dict[str, object]:
             (taskgroup_late_sites, "taskgroup late",
              "KNOWN_TASKGROUP_LATE"),
             (runner_closed_sites, "runner closed",
-             "KNOWN_RUNNER_CLOSED")):
+             "KNOWN_RUNNER_CLOSED"),
+            (chainmap_write_sites, "chainmap write",
+             "KNOWN_CHAINMAP_WRITE"),
+            (popitem_last_type_sites, "popitem last type",
+             "KNOWN_POPITEM_LAST_TYPE"),
+            (most_common_neg_sites, "most common neg",
+             "KNOWN_MOST_COMMON_NEG"),
+            (deque_rotate_type_sites, "deque rotate type",
+             "KNOWN_DEQUE_ROTATE_TYPE"),
+            (defaultdict_factory_value_sites, "defaultdict factory value",
+             "KNOWN_DEFAULTDICT_FACTORY_VALUE"),
+            (nlargest_neg_sites, "nlargest neg",
+             "KNOWN_NLARGEST_NEG"),
+            (bisect_lo_hi_sites, "bisect lo hi",
+             "KNOWN_BISECT_LO_HI"),
+            (array_typecode_sites, "array typecode",
+             "KNOWN_ARRAY_TYPECODE"),
+            (struct_format_empty_sites, "struct format empty",
+             "KNOWN_STRUCT_FORMAT_EMPTY"),
+            (struct_repeat_zero_sites, "struct repeat zero",
+             "KNOWN_STRUCT_REPEAT_ZERO"),
+            (re_flags_type_sites, "re flags type",
+             "KNOWN_RE_FLAGS_TYPE"),
+            (path_match_empty_sites, "path match empty",
+             "KNOWN_PATH_MATCH_EMPTY"),
+            (fnmatch_empty_sites, "fnmatch empty",
+             "KNOWN_FNMATCH_EMPTY"),
+            (textwrap_width_sites, "textwrap width",
+             "KNOWN_TEXTWRAP_WIDTH"),
+            (textwrap_tabsize_sites, "textwrap tabsize",
+             "KNOWN_TEXTWRAP_TABSIZE"),
+            (matcher_autojunk_type_sites, "matcher autojunk type",
+             "KNOWN_MATCHER_AUTOJUNK_TYPE"),
+            (calendar_month_sites, "calendar month",
+             "KNOWN_CALENDAR_MONTH"),
+            (datetime_literal_range_sites, "datetime literal range",
+             "KNOWN_DATETIME_LITERAL_RANGE"),
+            (timedelta_value_type_sites, "timedelta value type",
+             "KNOWN_TIMEDELTA_VALUE_TYPE"),
+            (timezone_offset_big_sites, "timezone offset big",
+             "KNOWN_TIMEZONE_OFFSET_BIG"),
+            (decimal_prec_sites, "decimal prec",
+             "KNOWN_DECIMAL_PREC"),
+            (fraction_zero_den_sites, "fraction zero den",
+             "KNOWN_FRACTION_ZERO_DEN"),
+            (factorial_neg_sites, "factorial neg",
+             "KNOWN_FACTORIAL_NEG"),
+            (sqrt_neg_sites, "sqrt neg",
+             "KNOWN_SQRT_NEG"),
+            (log_nonpositive_sites, "log nonpositive",
+             "KNOWN_LOG_NONPOSITIVE"),
+            (randint_inverted_sites, "randint inverted",
+             "KNOWN_RANDINT_INVERTED"),
+            (choice_empty_sites, "choice empty",
+             "KNOWN_CHOICE_EMPTY"),
+            (sample_k_big_sites, "sample k big",
+             "KNOWN_SAMPLE_K_BIG"),
+            (mean_empty_sites, "mean empty",
+             "KNOWN_MEAN_EMPTY"),
+            (median_empty_sites, "median empty",
+             "KNOWN_MEDIAN_EMPTY"),
+            (permutations_r_neg_sites, "permutations r neg",
+             "KNOWN_PERMUTATIONS_R_NEG"),
+            (combinations_r_big_sites, "combinations r big",
+             "KNOWN_COMBINATIONS_R_BIG"),
+            (groupby_key_zero_sites, "groupby key zero",
+             "KNOWN_GROUPBY_KEY_ZERO"),
+            (sorted_key_zero_sites, "sorted key zero",
+             "KNOWN_SORTED_KEY_ZERO"),
+            (minmax_key_zero_sites, "minmax key zero",
+             "KNOWN_MINMAX_KEY_ZERO"),
+            (filter_lambda_zero_sites, "filter lambda zero",
+             "KNOWN_FILTER_LAMBDA_ZERO"),
+            (map_lambda_zero_sites, "map lambda zero",
+             "KNOWN_MAP_LAMBDA_ZERO"),
+            (lru_maxsize_neg_sites, "lru maxsize neg",
+             "KNOWN_LRU_MAXSIZE_NEG"),
+            (lru_typed_type_sites, "lru typed type",
+             "KNOWN_LRU_TYPED_TYPE"),
+            (suppress_noargs_sites, "suppress noargs",
+             "KNOWN_SUPPRESS_NOARGS"),
+            (warnings_action_sites, "warnings action",
+             "KNOWN_WARNINGS_ACTION"),
+            (warnings_category_type_sites, "warnings category type",
+             "KNOWN_WARNINGS_CATEGORY_TYPE"),
+            (logging_level_name_sites, "logging level name",
+             "KNOWN_LOGGING_LEVEL_NAME"),
+            (setlevel_name_sites, "setlevel name",
+             "KNOWN_SETLEVEL_NAME"),
+            (chmod_mode_type_sites, "chmod mode type",
+             "KNOWN_CHMOD_MODE_TYPE"),
+            (umask_big_sites, "umask big",
+             "KNOWN_UMASK_BIG"),
+            (signal_handler_value_sites, "signal handler value",
+             "KNOWN_SIGNAL_HANDLER_VALUE"),
+            (subprocess_timeout_neg_sites, "subprocess timeout neg",
+             "KNOWN_SUBPROCESS_TIMEOUT_NEG"),
+            (pprint_width_sites, "pprint width",
+             "KNOWN_PPRINT_WIDTH"),
+            (pretty_depth_sites, "pretty depth",
+             "KNOWN_PRETTY_DEPTH")):
         for _s in _sites:
             if _s.classification is None:
                 failures.append(
@@ -13838,6 +15234,56 @@ def build_inventory() -> Dict[str, object]:
         "timeout_reschedule_sites": timeout_reschedule_sites,
         "taskgroup_late_sites": taskgroup_late_sites,
         "runner_closed_sites": runner_closed_sites,
+        "chainmap_write_sites": chainmap_write_sites,
+        "popitem_last_type_sites": popitem_last_type_sites,
+        "most_common_neg_sites": most_common_neg_sites,
+        "deque_rotate_type_sites": deque_rotate_type_sites,
+        "defaultdict_factory_value_sites": defaultdict_factory_value_sites,
+        "nlargest_neg_sites": nlargest_neg_sites,
+        "bisect_lo_hi_sites": bisect_lo_hi_sites,
+        "array_typecode_sites": array_typecode_sites,
+        "struct_format_empty_sites": struct_format_empty_sites,
+        "struct_repeat_zero_sites": struct_repeat_zero_sites,
+        "re_flags_type_sites": re_flags_type_sites,
+        "path_match_empty_sites": path_match_empty_sites,
+        "fnmatch_empty_sites": fnmatch_empty_sites,
+        "textwrap_width_sites": textwrap_width_sites,
+        "textwrap_tabsize_sites": textwrap_tabsize_sites,
+        "matcher_autojunk_type_sites": matcher_autojunk_type_sites,
+        "calendar_month_sites": calendar_month_sites,
+        "datetime_literal_range_sites": datetime_literal_range_sites,
+        "timedelta_value_type_sites": timedelta_value_type_sites,
+        "timezone_offset_big_sites": timezone_offset_big_sites,
+        "decimal_prec_sites": decimal_prec_sites,
+        "fraction_zero_den_sites": fraction_zero_den_sites,
+        "factorial_neg_sites": factorial_neg_sites,
+        "sqrt_neg_sites": sqrt_neg_sites,
+        "log_nonpositive_sites": log_nonpositive_sites,
+        "randint_inverted_sites": randint_inverted_sites,
+        "choice_empty_sites": choice_empty_sites,
+        "sample_k_big_sites": sample_k_big_sites,
+        "mean_empty_sites": mean_empty_sites,
+        "median_empty_sites": median_empty_sites,
+        "permutations_r_neg_sites": permutations_r_neg_sites,
+        "combinations_r_big_sites": combinations_r_big_sites,
+        "groupby_key_zero_sites": groupby_key_zero_sites,
+        "sorted_key_zero_sites": sorted_key_zero_sites,
+        "minmax_key_zero_sites": minmax_key_zero_sites,
+        "filter_lambda_zero_sites": filter_lambda_zero_sites,
+        "map_lambda_zero_sites": map_lambda_zero_sites,
+        "lru_maxsize_neg_sites": lru_maxsize_neg_sites,
+        "lru_typed_type_sites": lru_typed_type_sites,
+        "suppress_noargs_sites": suppress_noargs_sites,
+        "warnings_action_sites": warnings_action_sites,
+        "warnings_category_type_sites": warnings_category_type_sites,
+        "logging_level_name_sites": logging_level_name_sites,
+        "setlevel_name_sites": setlevel_name_sites,
+        "chmod_mode_type_sites": chmod_mode_type_sites,
+        "umask_big_sites": umask_big_sites,
+        "signal_handler_value_sites": signal_handler_value_sites,
+        "subprocess_timeout_neg_sites": subprocess_timeout_neg_sites,
+        "pprint_width_sites": pprint_width_sites,
+        "pretty_depth_sites": pretty_depth_sites,
     }
 
 
