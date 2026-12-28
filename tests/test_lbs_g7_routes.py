@@ -3605,7 +3605,7 @@ class TestG7LossyTextScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_LOSSY_TEXT))
-        self.assertEqual(len(sites), 81)
+        self.assertEqual(len(sites), 82)
 
     def test_unpinned_lossy_text_detected_safe_ignored(self):
         import tempfile
@@ -4582,6 +4582,279 @@ class TestG7AstraBatch2Inventory(unittest.TestCase):
         for key in ['tuple_assert', 'bool_except_selector', 'invalid_literal_raise', 'zero_divisor', 'negative_shift', 'text_bytes_concat', 'noncallable_literal', 'noniterable_loop', 'noncontainer_membership', 'finally_return']:
             self.assertIn(key + "_sites", inv)
         for substr in ['tuple assert', 'bool except selector', 'invalid literal raise', 'zero divisor', 'negative shift', 'text bytes concat', 'noncallable literal', 'noniterable loop', 'noncontainer membership', 'finally return']:
+            self.assertEqual(
+                [f for f in inv["boundary_order_failures"]
+                 if substr in f], [])
+
+
+class TestG7RepeatedMethodDefScan(unittest.TestCase):
+    """New repeated_method_def site must be pinned in KNOWN_REPEATED_METHOD_DEF."""
+
+    def test_repo_repeated_method_def_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_REPEATED_METHOD_DEF, scan_repeated_method_def
+        sites = scan_repeated_method_def()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_REPEATED_METHOD_DEF))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_repeated_method_def_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_repeated_method_def
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('class C:\n    def go(self): pass\n    def go(self): pass\n    @property\n    def x(self): pass\n    @x.setter\n    def x(self, v): pass\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('class C:\n    def go(self): pass\n    def go(self): pass\n    @property\n    def x(self): pass\n    @x.setter\n    def x(self, v): pass\n')
+            sites = scan_repeated_method_def(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'repeated method definition'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7RepeatedDestructuringDestScan(unittest.TestCase):
+    """New repeated_destructuring_dest site must be pinned in KNOWN_REPEATED_DESTRUCTURING_DEST."""
+
+    def test_repo_repeated_destructuring_dest_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_REPEATED_DESTRUCTURING_DEST, scan_repeated_destructuring_dest
+        sites = scan_repeated_destructuring_dest()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_REPEATED_DESTRUCTURING_DEST))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_repeated_destructuring_dest_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_repeated_destructuring_dest
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def go(pair):\n    a, a = pair\n    _, _ = pair\n    b, c = pair\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def go(pair):\n    a, a = pair\n    _, _ = pair\n    b, c = pair\n')
+            sites = scan_repeated_destructuring_dest(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'repeated destructuring destination'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7NestedLoopCursorReuseScan(unittest.TestCase):
+    """New nested_loop_cursor_reuse site must be pinned in KNOWN_NESTED_LOOP_CURSOR_REUSE."""
+
+    def test_repo_nested_loop_cursor_reuse_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_NESTED_LOOP_CURSOR_REUSE, scan_nested_loop_cursor_reuse
+        sites = scan_nested_loop_cursor_reuse()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_NESTED_LOOP_CURSOR_REUSE))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_nested_loop_cursor_reuse_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_nested_loop_cursor_reuse
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def go(a, b):\n    for item in a:\n        for item in b:\n            pass\n    for other in a:\n        pass\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def go(a, b):\n    for item in a:\n        for item in b:\n            pass\n    for other in a:\n        pass\n')
+            sites = scan_nested_loop_cursor_reuse(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'nested loop cursor reuse'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7MissingListSeparatorScan(unittest.TestCase):
+    """New missing_list_separator site must be pinned in KNOWN_MISSING_LIST_SEPARATOR."""
+
+    def test_repo_missing_list_separator_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_MISSING_LIST_SEPARATOR, scan_missing_list_separator
+        sites = scan_missing_list_separator()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_MISSING_LIST_SEPARATOR))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_missing_list_separator_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_missing_list_separator
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text("x = ['a' 'b', 'c']\ny = ('a' 'b')\nz = ['a', 'b']\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text("x = ['a' 'b', 'c']\ny = ('a' 'b')\nz = ['a', 'b']\n")
+            sites = scan_missing_list_separator(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'adjacent string literals in list'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7AccidentalSingletonTupleScan(unittest.TestCase):
+    """New accidental_singleton_tuple site must be pinned in KNOWN_ACCIDENTAL_SINGLETON_TUPLE."""
+
+    def test_repo_accidental_singleton_tuple_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_ACCIDENTAL_SINGLETON_TUPLE, scan_accidental_singleton_tuple
+        sites = scan_accidental_singleton_tuple()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_ACCIDENTAL_SINGLETON_TUPLE))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_accidental_singleton_tuple_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_accidental_singleton_tuple
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def go(ok):\n    if (ok,):\n        pass\n    if ok:\n        pass\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def go(ok):\n    if (ok,):\n        pass\n    if ok:\n        pass\n')
+            sites = scan_accidental_singleton_tuple(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'singleton tuple condition'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7RedundantPlaceholderScan(unittest.TestCase):
+    """New redundant_placeholder site must be pinned in KNOWN_REDUNDANT_PLACEHOLDER."""
+
+    def test_repo_redundant_placeholder_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_REDUNDANT_PLACEHOLDER, scan_redundant_placeholder
+        sites = scan_redundant_placeholder()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_REDUNDANT_PLACEHOLDER))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_redundant_placeholder_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_redundant_placeholder
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def go():\n    pass\n    x = 1\ndef h():\n    pass\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def go():\n    pass\n    x = 1\ndef h():\n    pass\n')
+            sites = scan_redundant_placeholder(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'redundant placeholder pass'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7ConditionalStaircaseScan(unittest.TestCase):
+    """New conditional_staircase site must be pinned in KNOWN_CONDITIONAL_STAIRCASE."""
+
+    def test_repo_conditional_staircase_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_CONDITIONAL_STAIRCASE, scan_conditional_staircase
+        sites = scan_conditional_staircase()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_CONDITIONAL_STAIRCASE))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_conditional_staircase_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_conditional_staircase
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def go(a,b,c,d):\n    if a:\n        if b:\n            if c:\n                if d:\n                    pass\n    if a:\n        if b:\n            pass\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def go(a,b,c,d):\n    if a:\n        if b:\n            if c:\n                if d:\n                    pass\n    if a:\n        if b:\n            pass\n')
+            sites = scan_conditional_staircase(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'conditional staircase'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7RedundantNestedListSpreadScan(unittest.TestCase):
+    """New redundant_nested_list_spread site must be pinned in KNOWN_REDUNDANT_NESTED_LIST_SPREAD."""
+
+    def test_repo_redundant_nested_list_spread_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_REDUNDANT_NESTED_LIST_SPREAD, scan_redundant_nested_list_spread
+        sites = scan_redundant_nested_list_spread()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_REDUNDANT_NESTED_LIST_SPREAD))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_redundant_nested_list_spread_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_redundant_nested_list_spread
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def go(items):\n    x = [*[1, 2], 3]\n    y = [*items, 3]\n    return x, y\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def go(items):\n    x = [*[1, 2], 3]\n    y = [*items, 3]\n    return x, y\n')
+            sites = scan_redundant_nested_list_spread(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'nested list spread'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7WildcardOnlyMatchScan(unittest.TestCase):
+    """New wildcard_only_match site must be pinned in KNOWN_WILDCARD_ONLY_MATCH."""
+
+    def test_repo_wildcard_only_match_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_WILDCARD_ONLY_MATCH, scan_wildcard_only_match
+        sites = scan_wildcard_only_match()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_WILDCARD_ONLY_MATCH))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_wildcard_only_match_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_wildcard_only_match
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def go(x):\n    match x:\n        case _:\n            pass\n    match x:\n        case 1:\n            pass\n        case _:\n            pass\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def go(x):\n    match x:\n        case _:\n            pass\n    match x:\n        case 1:\n            pass\n        case _:\n            pass\n')
+            sites = scan_wildcard_only_match(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'wildcard-only match'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7IdenticalConditionalBranchesScan(unittest.TestCase):
+    """New identical_conditional_branches site must be pinned in KNOWN_IDENTICAL_CONDITIONAL_BRANCHES."""
+
+    def test_repo_identical_conditional_branches_all_classified_and_pinned(self):
+        from w1.lbs.g7_route_inventory import KNOWN_IDENTICAL_CONDITIONAL_BRANCHES, scan_identical_conditional_branches
+        sites = scan_identical_conditional_branches()
+        self.assertEqual([s for s in sites if s.classification is None], [])
+        self.assertEqual({(s.path, s.mechanism) for s in sites},
+                         set(KNOWN_IDENTICAL_CONDITIONAL_BRANCHES))
+        self.assertEqual(len(sites), 0)
+
+    def test_unpinned_identical_conditional_branches_detected_safe_ignored(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_identical_conditional_branches
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sneaky.py").write_text('def go(ok):\n    if ok:\n        x = 1\n    else:\n        x = 1\n    y = 2 if ok else 3\n    return x, y\n')
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text('def go(ok):\n    if ok:\n        x = 1\n    else:\n        x = 1\n    y = 2 if ok else 3\n    return x, y\n')
+            sites = scan_identical_conditional_branches(root)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual({s.mechanism for s in sites}, {'identical conditional branches'})
+        self.assertEqual({s.classification for s in sites}, {None})
+
+
+class TestG7AstraBatch3Inventory(unittest.TestCase):
+    """All ten Astra batch-3 scans report through build_inventory."""
+
+    def test_inventory_reports_no_batch3_failures(self):
+        inv = build_inventory()
+        for key in ['repeated_method_def', 'repeated_destructuring_dest', 'nested_loop_cursor_reuse', 'missing_list_separator', 'accidental_singleton_tuple', 'redundant_placeholder', 'conditional_staircase', 'redundant_nested_list_spread', 'wildcard_only_match', 'identical_conditional_branches']:
+            self.assertIn(key + "_sites", inv)
+        for substr in ['repeated method def', 'repeated destructuring dest', 'nested loop cursor reuse', 'missing list separator', 'accidental singleton tuple', 'redundant placeholder', 'conditional staircase', 'redundant nested list spread', 'wildcard only match', 'identical conditional branches']:
             self.assertEqual(
                 [f for f in inv["boundary_order_failures"]
                  if substr in f], [])
