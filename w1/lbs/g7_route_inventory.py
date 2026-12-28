@@ -11392,6 +11392,1348 @@ def scan_zip_strict_discarded(
                            ZipStrictDiscardedSite, collect)
 
 
+# ---------------------------------------------------------------------------
+# Astra batch 50 (2026-12-28): fifty API-contract AST scans, one slice.
+# Pinning records each surface; it does not close G7.  Q6 stays FAIL.
+# Shared blind spots: values held in variables beyond the narrow local
+# tracking named per scan, aliasing by assignment, dynamic construction,
+# third-party equivalents, and the shared scope exclusions (web_ui.py,
+# static_analysis/, knowledge_base/, verification/) stay OPEN-G7.
+# ---------------------------------------------------------------------------
+
+BisectKeySite = _batch_site_class("BisectKeySite")
+HeapEmptySite = _batch_site_class("HeapEmptySite")
+DequeZeroSite = _batch_site_class("DequeZeroSite")
+CounterNegSite = _batch_site_class("CounterNegSite")
+ChainWriteSite = _batch_site_class("ChainWriteSite")
+DefaultGetSite = _batch_site_class("DefaultGetSite")
+OrderMoveSite = _batch_site_class("OrderMoveSite")
+ProxyLiveSite = _batch_site_class("ProxyLiveSite")
+GroupDrainSite = _batch_site_class("GroupDrainSite")
+TeeSourceSite = _batch_site_class("TeeSourceSite")
+IsliceNegSite = _batch_site_class("IsliceNegSite")
+RepeatSharedSite = _batch_site_class("RepeatSharedSite")
+AccumSeedSite = _batch_site_class("AccumSeedSite")
+ProductReuseSite = _batch_site_class("ProductReuseSite")
+CompressShortSite = _batch_site_class("CompressShortSite")
+FilterInvertSite = _batch_site_class("FilterInvertSite")
+PartialDupSite = _batch_site_class("PartialDupSite")
+ReduceEmptySite = _batch_site_class("ReduceEmptySite")
+CacheMutableSite = _batch_site_class("CacheMutableSite")
+DispatchUnionSite = _batch_site_class("DispatchUnionSite")
+EnumAliasSite = _batch_site_class("EnumAliasSite")
+FlagZeroSite = _batch_site_class("FlagZeroSite")
+NamedReplaceSite = _batch_site_class("NamedReplaceSite")
+FieldFactorySite = _batch_site_class("FieldFactorySite")
+AsdictIdentitySite = _batch_site_class("AsdictIdentitySite")
+SlotVarsSite = _batch_site_class("SlotVarsSite")
+WeakTempSite = _batch_site_class("WeakTempSite")
+FinalizeBoundSite = _batch_site_class("FinalizeBoundSite")
+StackPopSite = _batch_site_class("StackPopSite")
+ClosingDoubleSite = _batch_site_class("ClosingDoubleSite")
+SuppressInstanceSite = _batch_site_class("SuppressInstanceSite")
+GenctxReturnSite = _batch_site_class("GenctxReturnSite")
+AsyncctxSyncSite = _batch_site_class("AsyncctxSyncSite")
+BarrierPartiesSite = _batch_site_class("BarrierPartiesSite")
+EventStaleSite = _batch_site_class("EventStaleSite")
+ConditionOwnerSite = _batch_site_class("ConditionOwnerSite")
+BoundedOverSite = _batch_site_class("BoundedOverSite")
+ThreadRerunSite = _batch_site_class("ThreadRerunSite")
+FutureCancelSite = _batch_site_class("FutureCancelSite")
+ExecShutdownSite = _batch_site_class("ExecShutdownSite")
+QueueAckSite = _batch_site_class("QueueAckSite")
+QueueFullSite = _batch_site_class("QueueFullSite")
+CoroReawaitSite = _batch_site_class("CoroReawaitSite")
+TaskResultSite = _batch_site_class("TaskResultSite")
+WaitCoroSite = _batch_site_class("WaitCoroSite")
+LoopClosedSite = _batch_site_class("LoopClosedSite")
+AsyncgenNextSite = _batch_site_class("AsyncgenNextSite")
+TimeoutRescheduleSite = _batch_site_class("TimeoutRescheduleSite")
+TaskgroupLateSite = _batch_site_class("TaskgroupLateSite")
+RunnerClosedSite = _batch_site_class("RunnerClosedSite")
+
+KNOWN_BISECT_KEY = {
+}
+KNOWN_HEAP_EMPTY = {
+}
+KNOWN_DEQUE_ZERO = {
+}
+KNOWN_COUNTER_NEG = {
+}
+KNOWN_CHAIN_WRITE = {
+}
+KNOWN_DEFAULT_GET = {
+}
+KNOWN_ORDER_MOVE = {
+}
+KNOWN_PROXY_LIVE = {
+}
+KNOWN_GROUP_DRAIN = {
+}
+KNOWN_TEE_SOURCE = {
+}
+KNOWN_ISLICE_NEG = {
+}
+KNOWN_REPEAT_SHARED = {
+}
+KNOWN_ACCUM_SEED = {
+}
+KNOWN_PRODUCT_REUSE = {
+}
+KNOWN_COMPRESS_SHORT = {
+}
+KNOWN_FILTER_INVERT = {
+}
+KNOWN_PARTIAL_DUP = {
+}
+KNOWN_REDUCE_EMPTY = {
+}
+KNOWN_CACHE_MUTABLE = {
+}
+KNOWN_DISPATCH_UNION = {
+}
+KNOWN_ENUM_ALIAS = {
+}
+KNOWN_FLAG_ZERO = {
+}
+KNOWN_NAMED_REPLACE = {
+}
+KNOWN_FIELD_FACTORY = {
+}
+KNOWN_ASDICT_IDENTITY = {
+}
+KNOWN_SLOT_VARS = {
+}
+KNOWN_WEAK_TEMP = {
+}
+KNOWN_FINALIZE_BOUND = {
+}
+KNOWN_STACK_POP = {
+}
+KNOWN_CLOSING_DOUBLE = {
+}
+KNOWN_SUPPRESS_INSTANCE = {
+}
+KNOWN_GENCTX_RETURN = {
+}
+KNOWN_ASYNCCTX_SYNC = {
+}
+KNOWN_BARRIER_PARTIES = {
+}
+KNOWN_EVENT_STALE = {
+}
+KNOWN_CONDITION_OWNER = {
+}
+KNOWN_BOUNDED_OVER = {
+}
+KNOWN_THREAD_RERUN = {
+}
+KNOWN_FUTURE_CANCEL = {
+}
+KNOWN_EXEC_SHUTDOWN = {
+}
+KNOWN_QUEUE_ACK = {
+}
+KNOWN_QUEUE_FULL = {
+}
+KNOWN_CORO_REAWAIT = {
+}
+KNOWN_TASK_RESULT = {
+}
+KNOWN_WAIT_CORO = {
+}
+KNOWN_LOOP_CLOSED = {
+}
+KNOWN_ASYNCGEN_NEXT = {
+}
+KNOWN_TIMEOUT_RESCHEDULE = {
+}
+KNOWN_TASKGROUP_LATE = {
+}
+KNOWN_RUNNER_CLOSED = {
+}
+
+
+def _b50_call_name(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _b50_is_call(node, names):
+    return isinstance(node, ast.Call) and _b50_call_name(node.func) in names
+
+
+def _b50_num(node):
+    if isinstance(node, ast.Constant) \
+            and isinstance(node.value, (int, float)) \
+            and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) \
+            and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = _b50_num(node.operand)
+        if inner is not None:
+            return -inner if isinstance(node.op, ast.USub) else inner
+    return None
+
+
+def _b50_mutable(node):
+    return isinstance(node, (ast.List, ast.Dict, ast.Set, ast.ListComp,
+                             ast.DictComp, ast.SetComp))
+
+
+def _b50_empty_list(node):
+    if isinstance(node, ast.List) and not node.elts:
+        return True
+    return _b50_is_call(node, ("list",)) and not node.args
+
+
+def _b50_bases(node, names):
+    return any(_b50_call_name(base) in names for base in node.bases)
+
+
+def _b50_decorated(node, names):
+    for dec in node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if _b50_call_name(target) in names:
+            return True
+    return False
+
+
+def _b50_field_names(node):
+    if isinstance(node, (ast.List, ast.Tuple)):
+        names = [_const_str(elt) for elt in node.elts]
+        if names and all(names):
+            return set(names)
+    text = _const_str(node)
+    if text:
+        return set(text.replace(",", " ").split())
+    return None
+
+
+def _b50_state_walk(tree, record, step, factory=set):
+    def walk(node, qual, state):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)):
+            qual = qual + (node.name,)
+            state = factory()
+        step(node, qual, state)
+        for child in ast.iter_child_nodes(node):
+            walk(child, qual, state)
+
+    walk(tree, (), factory())
+
+
+def scan_bisect_key(root: Path | None = None) -> List[BisectKeySite]:
+    """Flag bisect/insort key= lambda with no parameter.
+    The key callable is invoked with each element, so a
+    zero-argument lambda raises TypeError on first probe and
+    sealed ordering is never established. bisect/insort calls
+    whose key= is a zero-arg lambda count; one-arg keys,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("bisect", "bisect_left", "bisect_right",
+                                   "insort", "insort_left", "insort_right")):
+                key = _kw(node, "key")
+                if isinstance(key, ast.Lambda) and not key.args.args \
+                        and not key.args.posonlyargs and key.args.vararg is None:
+                    record(qual, "bisect key takes no argument", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_BISECT_KEY,
+                           BisectKeySite, collect)
+
+
+
+def scan_heap_empty(root: Path | None = None) -> List[HeapEmptySite]:
+    """Flag heappop/heapreplace/heappushpop on an empty literal.
+    Popping an empty heap raises IndexError deterministically,
+    so the sealed drain path cannot proceed. Those calls with
+    a [] or list() first argument count; heappush, nonempty
+    literals, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("heappop", "heapreplace", "heappushpop")) \
+                    and node.args and _b50_empty_list(node.args[0]):
+                record(qual, "heap operation on empty literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_HEAP_EMPTY,
+                           HeapEmptySite, collect)
+
+
+
+def scan_deque_zero(root: Path | None = None) -> List[DequeZeroSite]:
+    """Flag deque(maxlen=0).
+    A zero maxlen discards every appended item immediately,
+    so the sealed queue silently retains nothing. deque calls
+    with literal maxlen=0 count; positive or absent maxlen,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("deque",)):
+                val = _b50_num(_kw(node, "maxlen"))
+                if val == 0:
+                    record(qual, "deque maxlen zero", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DEQUE_ZERO,
+                           DequeZeroSite, collect)
+
+
+
+def scan_counter_neg(root: Path | None = None) -> List[CounterNegSite]:
+    """Flag Counter built from a dict with negative counts.
+    Negative counts are dropped by most operations, so sealed
+    tallies lose entries silently. Counter({...}) with a
+    negative numeric literal value counts; nonnegative counts,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("Counter",)) and node.args \
+                    and isinstance(node.args[0], ast.Dict):
+                for value in node.args[0].values:
+                    num = _b50_num(value)
+                    if num is not None and num < 0:
+                        record(qual, "Counter with negative literal count",
+                               node.lineno)
+                        return
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_COUNTER_NEG,
+                           CounterNegSite, collect)
+
+
+
+def scan_chain_write(root: Path | None = None) -> List[ChainWriteSite]:
+    """Flag append/extend on an itertools.chain result.
+    chain returns an iterator with no append/extend, so the
+    sealed write raises AttributeError. Those attribute calls
+    on a chain()/chain.from_iterable() receiver count; list
+    receivers, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("append", "extend")) \
+                    and _b50_is_call(node.func.value, ("chain", "from_iterable")):
+                record(qual, "mutation of chain result", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CHAIN_WRITE,
+                           ChainWriteSite, collect)
+
+
+
+def scan_default_get(root: Path | None = None) -> List[DefaultGetSite]:
+    """Flag .get() directly on a defaultdict construction.
+    get never invokes the default factory, so the sealed
+    lookup returns None instead of inserting the default.
+    .get on a defaultdict(...) receiver counts; subscript
+    access, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("get",)) \
+                    and _b50_is_call(node.func.value, ("defaultdict",)):
+                record(qual, "defaultdict get bypasses default", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DEFAULT_GET,
+                           DefaultGetSite, collect)
+
+
+
+def scan_order_move(root: Path | None = None) -> List[OrderMoveSite]:
+    """Flag OrderedDict.move_to_end with non-bool literal last.
+    A truthy string silently means last=True, so sealed order
+    moves the opposite way from a False intent. move_to_end
+    with a string/number literal last= counts; bool literals,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("move_to_end",)):
+                last = _kw(node, "last")
+                if isinstance(last, ast.Constant) \
+                        and not isinstance(last.value, bool) \
+                        and last.value is not None:
+                    record(qual, "move_to_end last is not bool", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ORDER_MOVE,
+                           OrderMoveSite, collect)
+
+
+
+def scan_proxy_live(root: Path | None = None) -> List[ProxyLiveSite]:
+    """Flag returning a weakref.proxy result.
+    The proxy dies with its referent, so a sealed record handed
+    out this way can raise ReferenceError at first use. Return
+    of proxy(...) counts; returning the object itself, string
+    mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Return) and node.value is not None \
+                    and _b50_is_call(node.value, ("proxy",)):
+                record(qual, "returning weakref proxy", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PROXY_LIVE,
+                           ProxyLiveSite, collect)
+
+
+
+def scan_group_drain(root: Path | None = None) -> List[GroupDrainSite]:
+    """Flag two groupby calls on the same iterable name in one
+    function. The first groupby exhausts the source, so the
+    second sealed grouping sees nothing. A repeated groupby
+    on one name per function counts; distinct sources, string
+    mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if _b50_is_call(node, ("groupby",)) and node.args \
+                    and isinstance(node.args[0], ast.Name):
+                name = node.args[0].id
+                if name in state:
+                    record(qual, "groupby reused on same iterable", node.lineno)
+                state.add(name)
+        _b50_state_walk(tree, record, step)
+
+    return _run_batch_scan(root, KNOWN_GROUP_DRAIN,
+                           GroupDrainSite, collect)
+
+
+
+def scan_tee_source(root: Path | None = None) -> List[TeeSourceSite]:
+    """Flag using a tee source iterable after tee() in one
+    function. tee buffers through the source, so consuming it
+    directly steals items from the sealed branches. A later
+    For/list/tuple use of the source name counts; using the
+    tee branches, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if _b50_is_call(node, ("tee",)) and node.args \
+                    and isinstance(node.args[0], ast.Name):
+                state.add(node.args[0].id)
+                return
+            src = None
+            if isinstance(node, ast.For) and isinstance(node.iter, ast.Name):
+                src = node.iter.id
+            elif _b50_is_call(node, ("list", "tuple")) and node.args \
+                    and isinstance(node.args[0], ast.Name):
+                src = node.args[0].id
+            if src is not None and src in state:
+                record(qual, "tee source used after tee", node.lineno)
+        _b50_state_walk(tree, record, step)
+
+    return _run_batch_scan(root, KNOWN_TEE_SOURCE,
+                           TeeSourceSite, collect)
+
+
+
+def scan_islice_neg(root: Path | None = None) -> List[IsliceNegSite]:
+    """Flag islice with a negative literal bound.
+    islice rejects negative indices with ValueError, so the
+    sealed window never materializes. Any negative numeric
+    literal among islice positional bounds counts; nonnegative
+    bounds, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("islice",)):
+                for arg in node.args[1:]:
+                    num = _b50_num(arg)
+                    if num is not None and num < 0:
+                        record(qual, "islice negative bound", node.lineno)
+                        return
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ISLICE_NEG,
+                           IsliceNegSite, collect)
+
+
+
+def scan_repeat_shared(root: Path | None = None) -> List[RepeatSharedSite]:
+    """Flag itertools.repeat of a mutable literal.
+    Every repetition aliases one container, so mutating one
+    sealed entry mutates all. repeat([...]/dict/set literal)
+    counts; repeat of immutable values, string mentions, and
+    tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("repeat",)) and node.args \
+                    and _b50_mutable(node.args[0]):
+                record(qual, "repeat of mutable literal", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_REPEAT_SHARED,
+                           RepeatSharedSite, collect)
+
+
+
+def scan_accum_seed(root: Path | None = None) -> List[AccumSeedSite]:
+    """Flag accumulate with a mutable literal initial=.
+    The seed container is shared into the sealed running
+    total and mutated across runs. initial= list/dict/set
+    literal counts; immutable seeds, string mentions, and
+    tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("accumulate",)):
+                seed = _kw(node, "initial")
+                if seed is not None and _b50_mutable(seed):
+                    record(qual, "accumulate mutable initial", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ACCUM_SEED,
+                           AccumSeedSite, collect)
+
+
+
+def scan_product_reuse(root: Path | None = None) -> List[ProductReuseSite]:
+    """Flag itertools.product with repeat=0.
+    Zero repetitions yield a single empty tuple, so the sealed
+    combination space silently collapses. product calls with
+    literal repeat=0 count; positive repeat, string mentions,
+    and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("product",)) \
+                    and _b50_num(_kw(node, "repeat")) == 0:
+                record(qual, "product repeat zero", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PRODUCT_REUSE,
+                           ProductReuseSite, collect)
+
+
+
+def scan_compress_short(root: Path | None = None) -> List[CompressShortSite]:
+    """Flag compress with literal selectors shorter than data.
+    compress stops at the shorter input, so sealed tail items
+    are dropped without error. Literal list/tuple data longer
+    than literal selectors counts; equal lengths, string
+    mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("compress",)) and len(node.args) >= 2 \
+                    and isinstance(node.args[0], (ast.List, ast.Tuple)) \
+                    and isinstance(node.args[1], (ast.List, ast.Tuple)) \
+                    and len(node.args[1].elts) < len(node.args[0].elts):
+                record(qual, "compress selectors shorter than data", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_COMPRESS_SHORT,
+                           CompressShortSite, collect)
+
+
+
+def scan_filter_invert(root: Path | None = None) -> List[FilterInvertSite]:
+    """Flag filter whose lambda body is a negation.
+    filter keeps truthy results, so a negating predicate
+    inverts the sealed selection versus filterfalse intent.
+    filter(lambda ...: not ...) counts; plain predicates,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("filter",)) and node.args \
+                    and isinstance(node.args[0], ast.Lambda) \
+                    and isinstance(node.args[0].body, ast.UnaryOp) \
+                    and isinstance(node.args[0].body.op, ast.Not):
+                record(qual, "filter with negating lambda", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_FILTER_INVERT,
+                           FilterInvertSite, collect)
+
+
+
+def scan_partial_dup(root: Path | None = None) -> List[PartialDupSite]:
+    """Flag partial(partial(f, k=...), k=...) repeating a keyword.
+    The outer keyword silently overrides the sealed inner
+    binding. Nested partial calls sharing a keyword name
+    count; disjoint keywords, string mentions, and tests do
+    not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("partial",)) and node.args \
+                    and _b50_is_call(node.args[0], ("partial",)):
+                inner = {kw.arg for kw in node.args[0].keywords if kw.arg}
+                outer = {kw.arg for kw in node.keywords if kw.arg}
+                if inner & outer:
+                    record(qual, "nested partial repeats keyword", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_PARTIAL_DUP,
+                           PartialDupSite, collect)
+
+
+
+def scan_reduce_empty(root: Path | None = None) -> List[ReduceEmptySite]:
+    """Flag reduce(f, []) with no initializer.
+    Reducing an empty iterable without an initializer raises
+    TypeError, so the sealed fold has no identity. reduce
+    with empty list/tuple and two arguments counts; an
+    initializer, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("reduce",)) and len(node.args) == 2 \
+                    and isinstance(node.args[1], (ast.List, ast.Tuple)) \
+                    and not node.args[1].elts and not node.keywords:
+                record(qual, "reduce over empty literal without initializer",
+                       node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_REDUCE_EMPTY,
+                           ReduceEmptySite, collect)
+
+
+
+def scan_cache_mutable(root: Path | None = None) -> List[CacheMutableSite]:
+    """Flag lru_cache/cache function returning a mutable literal.
+    Callers share the cached container, so one mutation
+    poisons every sealed result. A cached def whose return is
+    a list/dict/set literal counts; immutable returns, string
+    mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                cached = False
+                for dec in node.decorator_list:
+                    target = dec.func if isinstance(dec, ast.Call) else dec
+                    if _b50_call_name(target) in ("lru_cache", "cache"):
+                        cached = True
+                if cached:
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.Return) and sub.value is not None \
+                                and _b50_mutable(sub.value):
+                            record(qual, "cached function returns mutable literal",
+                                   sub.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CACHE_MUTABLE,
+                           CacheMutableSite, collect)
+
+
+
+def scan_dispatch_union(root: Path | None = None) -> List[DispatchUnionSite]:
+    """Flag singledispatch register of a Union type.
+    register expects one concrete class; a Union raises or
+    never matches, so sealed dispatch misses the overload.
+    .register(Union[...]) / register(X | Y) counts; concrete
+    classes, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("register",)) and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.BitOr):
+                    record(qual, "singledispatch register with Union", node.lineno)
+                elif isinstance(arg, ast.Subscript) \
+                        and _b50_call_name(arg.value) == "Union":
+                    record(qual, "singledispatch register with Union", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_DISPATCH_UNION,
+                           DispatchUnionSite, collect)
+
+
+
+def scan_enum_alias(root: Path | None = None) -> List[EnumAliasSite]:
+    """Flag duplicate literal values inside an Enum class.
+    The second member becomes an alias, not a distinct sealed
+    state. Repeated literal assignments in an Enum/IntEnum/
+    StrEnum subclass count; distinct values, string mentions,
+    and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.ClassDef) and _b50_bases(node, (
+                    "Enum", "IntEnum", "StrEnum", "Flag", "IntFlag")):
+                seen = set()
+                for stmt in node.body:
+                    if isinstance(stmt, ast.Assign) \
+                            and isinstance(stmt.value, ast.Constant):
+                        key = (type(stmt.value.value).__name__, stmt.value.value)
+                        if key in seen:
+                            record(qual, "Enum duplicate literal value",
+                                   stmt.lineno)
+                        seen.add(key)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ENUM_ALIAS,
+                           EnumAliasSite, collect)
+
+
+
+def scan_flag_zero(root: Path | None = None) -> List[FlagZeroSite]:
+    """Flag Flag/IntFlag member with non-power-of-two literal.
+    Composite literal values alias combinations of other
+    members, so sealed flag tests match unintended states.
+    Positive literals that are not powers of two count; powers
+    of two and zero, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.ClassDef) \
+                    and _b50_bases(node, ("Flag", "IntFlag")):
+                for stmt in node.body:
+                    if isinstance(stmt, ast.Assign):
+                        num = _b50_num(stmt.value)
+                        if isinstance(num, int) and num > 0 \
+                                and num & (num - 1):
+                            record(qual, "Flag member value not power of two",
+                                   stmt.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_FLAG_ZERO,
+                           FlagZeroSite, collect)
+
+
+
+def scan_named_replace(root: Path | None = None) -> List[NamedReplaceSite]:
+    """Flag _replace with a field the namedtuple lacks.
+    _replace raises ValueError for unknown fields, so the
+    sealed update never applies. Tracked namedtuple variables
+    replaced with an unknown keyword count; known fields,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                    and isinstance(node.targets[0], ast.Name) \
+                    and _b50_is_call(node.value, ("namedtuple",)) \
+                    and len(node.value.args) >= 2:
+                fields = _b50_field_names(node.value.args[1])
+                if fields:
+                    state[node.targets[0].id] = fields
+            if _attr_call(node, ("_replace",)) \
+                    and isinstance(node.func.value, ast.Name):
+                fields = state.get(node.func.value.id)
+                if fields:
+                    for kw in node.keywords:
+                        if kw.arg and kw.arg not in fields:
+                            record(qual, "namedtuple _replace unknown field",
+                                   node.lineno)
+                            return
+        _b50_state_walk(tree, record, step, dict)
+
+    return _run_batch_scan(root, KNOWN_NAMED_REPLACE,
+                           NamedReplaceSite, collect)
+
+
+
+def scan_field_factory(root: Path | None = None) -> List[FieldFactorySite]:
+    """Flag dataclass field(default_factory=list()).
+    default_factory must be callable; passing a built list
+    raises TypeError at class creation or shares the sealed
+    default. default_factory set to a call counts; passing
+    the callable itself, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("field",)):
+                factory = _kw(node, "default_factory")
+                if isinstance(factory, ast.Call):
+                    record(qual, "field default_factory is a call result",
+                           node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_FIELD_FACTORY,
+                           FieldFactorySite, collect)
+
+
+
+def scan_asdict_identity(root: Path | None = None) -> List[AsdictIdentitySite]:
+    """Flag identity comparison against an asdict result.
+    asdict builds a fresh dict, so `is` against the source is
+    always False and the sealed check never fires. Compare
+    with Is/IsNot where one side is asdict(...) counts;
+    equality comparison, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Compare):
+                sides = [node.left] + list(node.comparators)
+                if any(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops) \
+                        and any(_b50_is_call(s, ("asdict",)) for s in sides):
+                    record(qual, "asdict result identity compared", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ASDICT_IDENTITY,
+                           AsdictIdentitySite, collect)
+
+
+
+def scan_slot_vars(root: Path | None = None) -> List[SlotVarsSite]:
+    """Flag '__dict__' inside a __slots__ literal.
+    Listing __dict__ reintroduces per-instance dicts, defeating
+    the sealed slot layout. A __slots__ tuple/list containing
+    the literal counts; ordinary slot names, string mentions,
+    and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "__slots__" \
+                            and isinstance(node.value, (ast.List, ast.Tuple)):
+                        for elt in node.value.elts:
+                            if _const_str(elt) == "__dict__":
+                                record(qual, "__dict__ listed in __slots__",
+                                       node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SLOT_VARS,
+                           SlotVarsSite, collect)
+
+
+
+def scan_weak_temp(root: Path | None = None) -> List[WeakTempSite]:
+    """Flag weakref.ref/proxy of a fresh call result.
+    The temporary has no other owner and dies immediately, so
+    the sealed weak reference is born dead. ref(Foo()) counts;
+    ref of a named object, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("ref", "proxy", "WeakMethod")) and node.args \
+                    and isinstance(node.args[0], ast.Call):
+                record(qual, "weakref to temporary object", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_WEAK_TEMP,
+                           WeakTempSite, collect)
+
+
+
+def scan_finalize_bound(root: Path | None = None) -> List[FinalizeBoundSite]:
+    """Flag weakref.finalize(obj, obj.method).
+    The bound method keeps obj alive, so the finalizer never
+    runs and sealed cleanup is lost. finalize whose callback
+    is an attribute of its first argument name counts; plain
+    functions, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("finalize",)) and len(node.args) >= 2 \
+                    and isinstance(node.args[0], ast.Name) \
+                    and isinstance(node.args[1], ast.Attribute) \
+                    and isinstance(node.args[1].value, ast.Name) \
+                    and node.args[1].value.id == node.args[0].id:
+                record(qual, "finalize callback is bound method of object",
+                       node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_FINALIZE_BOUND,
+                           FinalizeBoundSite, collect)
+
+
+
+def scan_stack_pop(root: Path | None = None) -> List[StackPopSite]:
+    """Flag a bare pop_all() statement on an ExitStack.
+    pop_all transfers ownership to the returned stack;
+    discarding it leaks the sealed callbacks unclosed. An
+    Expr statement calling .pop_all() counts; assigning the
+    result, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.Expr) and _attr_call(node.value, ("pop_all",)):
+                record(qual, "ExitStack pop_all result discarded", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_STACK_POP,
+                           StackPopSite, collect)
+
+
+
+def scan_closing_double(root: Path | None = None) -> List[ClosingDoubleSite]:
+    """Flag closing(closing(x)).
+    The inner closing object has no close-driven payload of
+    its own, so sealed cleanup ordering is doubled or lost.
+    closing whose argument is another closing call counts;
+    single closing, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("closing", "aclosing")) and node.args \
+                    and _b50_is_call(node.args[0], ("closing", "aclosing")):
+                record(qual, "closing nested in closing", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CLOSING_DOUBLE,
+                           ClosingDoubleSite, collect)
+
+
+
+def scan_suppress_instance(root: Path | None = None) -> List[SuppressInstanceSite]:
+    """Flag suppress(Exception()) with an instance argument.
+    suppress expects exception classes; an instance raises
+    TypeError when the sealed block exits. suppress calls with
+    a call-result argument count; class arguments, string
+    mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("suppress",)):
+                for arg in node.args:
+                    if isinstance(arg, ast.Call):
+                        record(qual, "suppress given exception instance",
+                               node.lineno)
+                        return
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_SUPPRESS_INSTANCE,
+                           SuppressInstanceSite, collect)
+
+
+
+def scan_genctx_return(root: Path | None = None) -> List[GenctxReturnSite]:
+    """Flag @contextmanager generator with a valued return.
+    A return value after yield is discarded or raises, so the
+    sealed exit path loses its result. contextmanager defs
+    containing return <expr> count; bare return, string
+    mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.FunctionDef) and _b50_decorated(
+                    node, ("contextmanager", "asynccontextmanager")):
+                stack = list(node.body)
+                while stack:
+                    sub = stack.pop()
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                        ast.ClassDef, ast.Lambda)):
+                        continue
+                    if isinstance(sub, ast.Return) and sub.value is not None:
+                        record(qual,
+                               "contextmanager generator returns a value",
+                               sub.lineno)
+                    stack.extend(ast.iter_child_nodes(sub))
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_GENCTX_RETURN,
+                           GenctxReturnSite, collect)
+
+
+
+def scan_asyncctx_sync(root: Path | None = None) -> List[AsyncctxSyncSite]:
+    """Flag @contextmanager on an async def (or the reverse).
+    The sync wrapper cannot drive an async generator, so the
+    sealed context never enters. contextmanager on AsyncFunctionDef
+    and asynccontextmanager on FunctionDef count; matched
+    pairs, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if isinstance(node, ast.AsyncFunctionDef) and _b50_decorated(
+                    node, ("contextmanager",)):
+                record(qual, "contextmanager decorator on async def", node.lineno)
+            elif isinstance(node, ast.FunctionDef) and _b50_decorated(
+                    node, ("asynccontextmanager",)):
+                record(qual, "contextmanager decorator on async def", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ASYNCCTX_SYNC,
+                           AsyncctxSyncSite, collect)
+
+
+
+def scan_barrier_parties(root: Path | None = None) -> List[BarrierPartiesSite]:
+    """Flag Barrier(0) or negative parties.
+    Barrier requires at least one party and raises ValueError,
+    so the sealed rendezvous never forms. Barrier calls with
+    non-positive literal parties count; positive parties,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("Barrier",)):
+                val = _b50_num(node.args[0]) if node.args else _b50_num(
+                    _kw(node, "parties"))
+                if val is not None and val <= 0:
+                    record(qual, "Barrier with non-positive parties", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_BARRIER_PARTIES,
+                           BarrierPartiesSite, collect)
+
+
+
+def scan_event_stale(root: Path | None = None) -> List[EventStaleSite]:
+    """Flag .wait(timeout=<negative literal>).
+    A negative timeout returns immediately, so the sealed
+    waiter proceeds before the event is set. wait calls with
+    a negative literal timeout count; nonnegative timeouts,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("wait",)):
+                val = _b50_num(_kw(node, "timeout"))
+                if val is None and node.args:
+                    val = _b50_num(node.args[0])
+                if val is not None and val < 0:
+                    record(qual, "wait with negative timeout", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_EVENT_STALE,
+                           EventStaleSite, collect)
+
+
+
+def scan_condition_owner(root: Path | None = None) -> List[ConditionOwnerSite]:
+    """Flag Condition().wait() on a fresh construction.
+    wait requires holding the condition lock; a fresh
+    Condition is unheld and raises RuntimeError, so the sealed
+    wait never blocks. .wait on a Condition(...) receiver
+    counts; named conditions, string mentions, and tests do
+    not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("wait", "wait_for")) \
+                    and _b50_is_call(node.func.value, ("Condition",)):
+                record(qual, "wait on fresh Condition", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_CONDITION_OWNER,
+                           ConditionOwnerSite, collect)
+
+
+
+def scan_bounded_over(root: Path | None = None) -> List[BoundedOverSite]:
+    """Flag Semaphore/BoundedSemaphore with negative value.
+    A negative initial value raises ValueError, so the sealed
+    gate never exists. Those calls with a negative literal
+    value count; nonnegative values, string mentions, and
+    tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("Semaphore", "BoundedSemaphore")):
+                val = _b50_num(node.args[0]) if node.args else _b50_num(
+                    _kw(node, "value"))
+                if val is not None and val < 0:
+                    record(qual, "Semaphore with negative value", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_BOUNDED_OVER,
+                           BoundedOverSite, collect)
+
+
+
+def scan_thread_rerun(root: Path | None = None) -> List[ThreadRerunSite]:
+    """Flag start() twice on the same name in one function.
+    A Thread can start only once; the second start raises
+    RuntimeError and the sealed worker never reruns. Repeated start() on a
+    Thread(...) assigned name counts; distinct names, string mentions,
+    and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                    and isinstance(node.targets[0], ast.Name) \
+                    and _b50_is_call(node.value, ("Thread",)):
+                state[node.targets[0].id] = 0
+            elif _attr_call(node, ("start",)) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id in state:
+                name = node.func.value.id
+                if state[name]:
+                    record(qual, "Thread start called twice", node.lineno)
+                state[name] = 1
+        _b50_state_walk(tree, record, step, dict)
+
+    return _run_batch_scan(root, KNOWN_THREAD_RERUN,
+                           ThreadRerunSite, collect)
+
+
+
+def scan_future_cancel(root: Path | None = None) -> List[FutureCancelSite]:
+    """Flag cancel() on a name after result() in one function.
+    Once the result was taken the future is done, so cancel
+    is a no-op and sealed cancellation is illusory. <name>.cancel()
+    after <name>.result() counts; cancel first, string
+    mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if _attr_call(node, ("result",)) \
+                    and isinstance(node.func.value, ast.Name):
+                state.add(node.func.value.id)
+            elif _attr_call(node, ("cancel",)) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id in state:
+                record(qual, "cancel after result", node.lineno)
+        _b50_state_walk(tree, record, step)
+
+    return _run_batch_scan(root, KNOWN_FUTURE_CANCEL,
+                           FutureCancelSite, collect)
+
+
+
+def scan_exec_shutdown(root: Path | None = None) -> List[ExecShutdownSite]:
+    """Flag submit/map on an executor after shutdown() in one
+    function. Submissions after shutdown raise RuntimeError,
+    so sealed work is refused. <name>.submit after
+    <name>.shutdown() counts; submit first, string mentions,
+    and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if _attr_call(node, ("shutdown",)) \
+                    and isinstance(node.func.value, ast.Name):
+                state.add(node.func.value.id)
+            elif _attr_call(node, ("submit", "map")) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id in state:
+                record(qual, "submit after shutdown", node.lineno)
+        _b50_state_walk(tree, record, step)
+
+    return _run_batch_scan(root, KNOWN_EXEC_SHUTDOWN,
+                           ExecShutdownSite, collect)
+
+
+
+def scan_queue_ack(root: Path | None = None) -> List[QueueAckSite]:
+    """Flag task_done() before any get() on the same name.
+    task_done without a matching get drives unfinished_tasks
+    negative and raises ValueError, breaking sealed join
+    accounting. <name>.task_done() with no prior <name>.get()
+    counts; get first, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if _attr_call(node, ("get", "get_nowait")) \
+                    and isinstance(node.func.value, ast.Name):
+                state.add(node.func.value.id)
+            elif _attr_call(node, ("task_done",)) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id not in state:
+                record(qual, "task_done before get", node.lineno)
+        _b50_state_walk(tree, record, step)
+
+    return _run_batch_scan(root, KNOWN_QUEUE_ACK,
+                           QueueAckSite, collect)
+
+
+
+def scan_queue_full(root: Path | None = None) -> List[QueueFullSite]:
+    """Flag Queue(maxsize=<literal below -1>).
+    Only 0 or -1 mean unbounded by convention; smaller values
+    signal a sign error in the sealed capacity. Queue-family
+    calls with maxsize literal < -1 count; -1, 0, positive,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("Queue", "LifoQueue", "PriorityQueue",
+                                   "SimpleQueue")):
+                val = _b50_num(node.args[0]) if node.args else _b50_num(
+                    _kw(node, "maxsize"))
+                if val is not None and val < -1:
+                    record(qual, "Queue maxsize below minus one", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_QUEUE_FULL,
+                           QueueFullSite, collect)
+
+
+
+def scan_coro_reawait(root: Path | None = None) -> List[CoroReawaitSite]:
+    """Flag awaiting the same name twice in one function.
+    A coroutine object can be awaited once; the second await
+    raises RuntimeError and the sealed step never reruns.
+    Repeated await <name> counts; distinct names, string
+    mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if isinstance(node, ast.Await) and isinstance(node.value, ast.Name):
+                name = node.value.id
+                if name in state:
+                    record(qual, "same coroutine awaited twice", node.lineno)
+                state.add(name)
+        _b50_state_walk(tree, record, step)
+
+    return _run_batch_scan(root, KNOWN_CORO_REAWAIT,
+                           CoroReawaitSite, collect)
+
+
+
+def scan_task_result(root: Path | None = None) -> List[TaskResultSite]:
+    """Flag .result() directly on a create_task call.
+    The task has not run yet, so result raises
+    InvalidStateError and the sealed outcome is lost.
+    create_task(...).result() counts; awaiting the task,
+    string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("result", "exception")) \
+                    and _b50_is_call(node.func.value, ("create_task", "ensure_future")):
+                record(qual, "result on fresh create_task", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TASK_RESULT,
+                           TaskResultSite, collect)
+
+
+
+def scan_wait_coro(root: Path | None = None) -> List[WaitCoroSite]:
+    """Flag asyncio.wait(<call>) with a non-collection argument.
+    wait expects tasks; a bare coroutine is deprecated or
+    rejected, so sealed completion tracking is lost. wait
+    whose first argument is a direct call counts; a list of
+    tasks, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("wait",)) and node.args \
+                    and isinstance(node.args[0], ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id == "asyncio":
+                record(qual, "asyncio.wait given a bare coroutine call",
+                       node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_WAIT_CORO,
+                           WaitCoroSite, collect)
+
+
+
+def scan_loop_closed(root: Path | None = None) -> List[LoopClosedSite]:
+    """Flag run_until_complete/run_forever on a loop after close()
+    in one function. A closed loop raises RuntimeError, so the
+    sealed coroutine never runs. <name>.run_* after
+    <name>.close() counts; run first, string mentions, and
+    tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if _attr_call(node, ("close",)) \
+                    and isinstance(node.func.value, ast.Name):
+                state.add(node.func.value.id)
+            elif _attr_call(node, ("run_until_complete", "run_forever",
+                                   "create_task")) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id in state:
+                record(qual, "loop used after close", node.lineno)
+        _b50_state_walk(tree, record, step)
+
+    return _run_batch_scan(root, KNOWN_LOOP_CLOSED,
+                           LoopClosedSite, collect)
+
+
+
+def scan_asyncgen_next(root: Path | None = None) -> List[AsyncgenNextSite]:
+    """Flag calling __anext__() directly.
+    Bypassing anext() skips its default handling and ties
+    sealed iteration to the dunder protocol. .__anext__()
+    calls count; anext(), string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("__anext__",)):
+                record(qual, "direct __anext__ call", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_ASYNCGEN_NEXT,
+                           AsyncgenNextSite, collect)
+
+
+
+def scan_timeout_reschedule(root: Path | None = None) -> List[TimeoutRescheduleSite]:
+    """Flag asyncio.timeout with a negative literal delay.
+    A negative delay expires immediately, so the sealed block
+    is cancelled before it starts. timeout(<negative>) and
+    timeout_at(0) count; positive delays, string mentions,
+    and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _b50_is_call(node, ("timeout",)) and node.args:
+                val = _b50_num(node.args[0])
+                if val is not None and val < 0:
+                    record(qual, "timeout with negative delay", node.lineno)
+            elif _b50_is_call(node, ("timeout_at",)) and node.args \
+                    and _b50_num(node.args[0]) == 0:
+                record(qual, "timeout with negative delay", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TIMEOUT_RESCHEDULE,
+                           TimeoutRescheduleSite, collect)
+
+
+
+def scan_taskgroup_late(root: Path | None = None) -> List[TaskgroupLateSite]:
+    """Flag TaskGroup().create_task on a fresh construction.
+    Tasks must be created inside the async with block; a fresh
+    group is not entered and raises, so sealed work never
+    starts. .create_task on a TaskGroup(...) receiver counts;
+    named groups, string mentions, and tests do not. OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def check(node, qual):
+            if _attr_call(node, ("create_task",)) \
+                    and _b50_is_call(node.func.value, ("TaskGroup",)):
+                record(qual, "create_task on fresh TaskGroup", node.lineno)
+        visit(tree, (), check)
+
+    return _run_batch_scan(root, KNOWN_TASKGROUP_LATE,
+                           TaskgroupLateSite, collect)
+
+
+
+def scan_runner_closed(root: Path | None = None) -> List[RunnerClosedSite]:
+    """Flag Runner.run after close() on the same name.
+    A closed Runner raises RuntimeError, so the sealed
+    coroutine never executes. <name>.run after <name>.close()
+    counts; run first, string mentions, and tests do not.
+    OPEN-G7.
+    """
+    def collect(tree, record, visit):
+        def step(node, qual, state):
+            if _attr_call(node, ("close",)) \
+                    and isinstance(node.func.value, ast.Name):
+                state.add(node.func.value.id)
+            elif _attr_call(node, ("run",)) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id in state:
+                record(qual, "Runner run after close", node.lineno)
+        _b50_state_walk(tree, record, step)
+
+    return _run_batch_scan(root, KNOWN_RUNNER_CLOSED,
+                           RunnerClosedSite, collect)
+
 def build_inventory() -> Dict[str, object]:
     """Build the complete inventory and return a dict for the mechanical test."""
     route_entries = scan_route_registrations()
@@ -11513,6 +12855,56 @@ def build_inventory() -> Dict[str, object]:
     pool_chunk_sites = scan_pool_chunk()
     cal_week_sites = scan_cal_week()
     zip_strict_discarded_sites = scan_zip_strict_discarded()
+    bisect_key_sites = scan_bisect_key()
+    heap_empty_sites = scan_heap_empty()
+    deque_zero_sites = scan_deque_zero()
+    counter_neg_sites = scan_counter_neg()
+    chain_write_sites = scan_chain_write()
+    default_get_sites = scan_default_get()
+    order_move_sites = scan_order_move()
+    proxy_live_sites = scan_proxy_live()
+    group_drain_sites = scan_group_drain()
+    tee_source_sites = scan_tee_source()
+    islice_neg_sites = scan_islice_neg()
+    repeat_shared_sites = scan_repeat_shared()
+    accum_seed_sites = scan_accum_seed()
+    product_reuse_sites = scan_product_reuse()
+    compress_short_sites = scan_compress_short()
+    filter_invert_sites = scan_filter_invert()
+    partial_dup_sites = scan_partial_dup()
+    reduce_empty_sites = scan_reduce_empty()
+    cache_mutable_sites = scan_cache_mutable()
+    dispatch_union_sites = scan_dispatch_union()
+    enum_alias_sites = scan_enum_alias()
+    flag_zero_sites = scan_flag_zero()
+    named_replace_sites = scan_named_replace()
+    field_factory_sites = scan_field_factory()
+    asdict_identity_sites = scan_asdict_identity()
+    slot_vars_sites = scan_slot_vars()
+    weak_temp_sites = scan_weak_temp()
+    finalize_bound_sites = scan_finalize_bound()
+    stack_pop_sites = scan_stack_pop()
+    closing_double_sites = scan_closing_double()
+    suppress_instance_sites = scan_suppress_instance()
+    genctx_return_sites = scan_genctx_return()
+    asyncctx_sync_sites = scan_asyncctx_sync()
+    barrier_parties_sites = scan_barrier_parties()
+    event_stale_sites = scan_event_stale()
+    condition_owner_sites = scan_condition_owner()
+    bounded_over_sites = scan_bounded_over()
+    thread_rerun_sites = scan_thread_rerun()
+    future_cancel_sites = scan_future_cancel()
+    exec_shutdown_sites = scan_exec_shutdown()
+    queue_ack_sites = scan_queue_ack()
+    queue_full_sites = scan_queue_full()
+    coro_reawait_sites = scan_coro_reawait()
+    task_result_sites = scan_task_result()
+    wait_coro_sites = scan_wait_coro()
+    loop_closed_sites = scan_loop_closed()
+    asyncgen_next_sites = scan_asyncgen_next()
+    timeout_reschedule_sites = scan_timeout_reschedule()
+    taskgroup_late_sites = scan_taskgroup_late()
+    runner_closed_sites = scan_runner_closed()
 
     # Classify
     model_routes = [r for r in route_entries if r.model_bound]
@@ -12163,7 +13555,107 @@ def build_inventory() -> Dict[str, object]:
             (cal_week_sites, "cal week",
              "KNOWN_CAL_WEEK"),
             (zip_strict_discarded_sites, "zip strict discarded",
-             "KNOWN_ZIP_STRICT_DISCARDED")):
+             "KNOWN_ZIP_STRICT_DISCARDED"),
+            (bisect_key_sites, "bisect key",
+             "KNOWN_BISECT_KEY"),
+            (heap_empty_sites, "heap empty",
+             "KNOWN_HEAP_EMPTY"),
+            (deque_zero_sites, "deque zero",
+             "KNOWN_DEQUE_ZERO"),
+            (counter_neg_sites, "counter neg",
+             "KNOWN_COUNTER_NEG"),
+            (chain_write_sites, "chain write",
+             "KNOWN_CHAIN_WRITE"),
+            (default_get_sites, "default get",
+             "KNOWN_DEFAULT_GET"),
+            (order_move_sites, "order move",
+             "KNOWN_ORDER_MOVE"),
+            (proxy_live_sites, "proxy live",
+             "KNOWN_PROXY_LIVE"),
+            (group_drain_sites, "group drain",
+             "KNOWN_GROUP_DRAIN"),
+            (tee_source_sites, "tee source",
+             "KNOWN_TEE_SOURCE"),
+            (islice_neg_sites, "islice neg",
+             "KNOWN_ISLICE_NEG"),
+            (repeat_shared_sites, "repeat shared",
+             "KNOWN_REPEAT_SHARED"),
+            (accum_seed_sites, "accum seed",
+             "KNOWN_ACCUM_SEED"),
+            (product_reuse_sites, "product reuse",
+             "KNOWN_PRODUCT_REUSE"),
+            (compress_short_sites, "compress short",
+             "KNOWN_COMPRESS_SHORT"),
+            (filter_invert_sites, "filter invert",
+             "KNOWN_FILTER_INVERT"),
+            (partial_dup_sites, "partial dup",
+             "KNOWN_PARTIAL_DUP"),
+            (reduce_empty_sites, "reduce empty",
+             "KNOWN_REDUCE_EMPTY"),
+            (cache_mutable_sites, "cache mutable",
+             "KNOWN_CACHE_MUTABLE"),
+            (dispatch_union_sites, "dispatch union",
+             "KNOWN_DISPATCH_UNION"),
+            (enum_alias_sites, "enum alias",
+             "KNOWN_ENUM_ALIAS"),
+            (flag_zero_sites, "flag zero",
+             "KNOWN_FLAG_ZERO"),
+            (named_replace_sites, "named replace",
+             "KNOWN_NAMED_REPLACE"),
+            (field_factory_sites, "field factory",
+             "KNOWN_FIELD_FACTORY"),
+            (asdict_identity_sites, "asdict identity",
+             "KNOWN_ASDICT_IDENTITY"),
+            (slot_vars_sites, "slot vars",
+             "KNOWN_SLOT_VARS"),
+            (weak_temp_sites, "weak temp",
+             "KNOWN_WEAK_TEMP"),
+            (finalize_bound_sites, "finalize bound",
+             "KNOWN_FINALIZE_BOUND"),
+            (stack_pop_sites, "stack pop",
+             "KNOWN_STACK_POP"),
+            (closing_double_sites, "closing double",
+             "KNOWN_CLOSING_DOUBLE"),
+            (suppress_instance_sites, "suppress instance",
+             "KNOWN_SUPPRESS_INSTANCE"),
+            (genctx_return_sites, "genctx return",
+             "KNOWN_GENCTX_RETURN"),
+            (asyncctx_sync_sites, "asyncctx sync",
+             "KNOWN_ASYNCCTX_SYNC"),
+            (barrier_parties_sites, "barrier parties",
+             "KNOWN_BARRIER_PARTIES"),
+            (event_stale_sites, "event stale",
+             "KNOWN_EVENT_STALE"),
+            (condition_owner_sites, "condition owner",
+             "KNOWN_CONDITION_OWNER"),
+            (bounded_over_sites, "bounded over",
+             "KNOWN_BOUNDED_OVER"),
+            (thread_rerun_sites, "thread rerun",
+             "KNOWN_THREAD_RERUN"),
+            (future_cancel_sites, "future cancel",
+             "KNOWN_FUTURE_CANCEL"),
+            (exec_shutdown_sites, "exec shutdown",
+             "KNOWN_EXEC_SHUTDOWN"),
+            (queue_ack_sites, "queue ack",
+             "KNOWN_QUEUE_ACK"),
+            (queue_full_sites, "queue full",
+             "KNOWN_QUEUE_FULL"),
+            (coro_reawait_sites, "coro reawait",
+             "KNOWN_CORO_REAWAIT"),
+            (task_result_sites, "task result",
+             "KNOWN_TASK_RESULT"),
+            (wait_coro_sites, "wait coro",
+             "KNOWN_WAIT_CORO"),
+            (loop_closed_sites, "loop closed",
+             "KNOWN_LOOP_CLOSED"),
+            (asyncgen_next_sites, "asyncgen next",
+             "KNOWN_ASYNCGEN_NEXT"),
+            (timeout_reschedule_sites, "timeout reschedule",
+             "KNOWN_TIMEOUT_RESCHEDULE"),
+            (taskgroup_late_sites, "taskgroup late",
+             "KNOWN_TASKGROUP_LATE"),
+            (runner_closed_sites, "runner closed",
+             "KNOWN_RUNNER_CLOSED")):
         for _s in _sites:
             if _s.classification is None:
                 failures.append(
@@ -12296,6 +13788,56 @@ def build_inventory() -> Dict[str, object]:
         "pool_chunk_sites": pool_chunk_sites,
         "cal_week_sites": cal_week_sites,
         "zip_strict_discarded_sites": zip_strict_discarded_sites,
+        "bisect_key_sites": bisect_key_sites,
+        "heap_empty_sites": heap_empty_sites,
+        "deque_zero_sites": deque_zero_sites,
+        "counter_neg_sites": counter_neg_sites,
+        "chain_write_sites": chain_write_sites,
+        "default_get_sites": default_get_sites,
+        "order_move_sites": order_move_sites,
+        "proxy_live_sites": proxy_live_sites,
+        "group_drain_sites": group_drain_sites,
+        "tee_source_sites": tee_source_sites,
+        "islice_neg_sites": islice_neg_sites,
+        "repeat_shared_sites": repeat_shared_sites,
+        "accum_seed_sites": accum_seed_sites,
+        "product_reuse_sites": product_reuse_sites,
+        "compress_short_sites": compress_short_sites,
+        "filter_invert_sites": filter_invert_sites,
+        "partial_dup_sites": partial_dup_sites,
+        "reduce_empty_sites": reduce_empty_sites,
+        "cache_mutable_sites": cache_mutable_sites,
+        "dispatch_union_sites": dispatch_union_sites,
+        "enum_alias_sites": enum_alias_sites,
+        "flag_zero_sites": flag_zero_sites,
+        "named_replace_sites": named_replace_sites,
+        "field_factory_sites": field_factory_sites,
+        "asdict_identity_sites": asdict_identity_sites,
+        "slot_vars_sites": slot_vars_sites,
+        "weak_temp_sites": weak_temp_sites,
+        "finalize_bound_sites": finalize_bound_sites,
+        "stack_pop_sites": stack_pop_sites,
+        "closing_double_sites": closing_double_sites,
+        "suppress_instance_sites": suppress_instance_sites,
+        "genctx_return_sites": genctx_return_sites,
+        "asyncctx_sync_sites": asyncctx_sync_sites,
+        "barrier_parties_sites": barrier_parties_sites,
+        "event_stale_sites": event_stale_sites,
+        "condition_owner_sites": condition_owner_sites,
+        "bounded_over_sites": bounded_over_sites,
+        "thread_rerun_sites": thread_rerun_sites,
+        "future_cancel_sites": future_cancel_sites,
+        "exec_shutdown_sites": exec_shutdown_sites,
+        "queue_ack_sites": queue_ack_sites,
+        "queue_full_sites": queue_full_sites,
+        "coro_reawait_sites": coro_reawait_sites,
+        "task_result_sites": task_result_sites,
+        "wait_coro_sites": wait_coro_sites,
+        "loop_closed_sites": loop_closed_sites,
+        "asyncgen_next_sites": asyncgen_next_sites,
+        "timeout_reschedule_sites": timeout_reschedule_sites,
+        "taskgroup_late_sites": taskgroup_late_sites,
+        "runner_closed_sites": runner_closed_sites,
     }
 
 
