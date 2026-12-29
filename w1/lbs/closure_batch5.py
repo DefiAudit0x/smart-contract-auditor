@@ -1,0 +1,538 @@
+"""Closure Batch 5: release and delivery enforcement.
+
+Local enforcement mechanisms only; no live delivery is performed:
+
+- G7 release authorization: a release approval binds one sealed
+  package (Batch 4 manifest and seal digests plus the digest of the
+  canonical package bytes) to one named delivery channel, one
+  approver holding a live scoped grant (scope ``release``) from the
+  Batch 2 authority registry, and a bounded validity window. The
+  sealed package must verify against the presented files at approval
+  time, so changed inputs cannot ride on an earlier seal. Approval
+  creates no consent and no release event in any real channel;
+  release consent/events remain OPEN-G7.
+- G7 delivery enforcement with receipts: delivery attempts are
+  recorded in an append-only ledger. An attempt is denied
+  fail-closed when the release or its channel is revoked, the
+  approval window has closed, the attempt budget is exhausted, a
+  retry is not yet due, or the presented output digest differs from
+  the approved package digest, so a different output cannot be
+  delivered under an approval. A successful attempt issues a receipt
+  bound to the release, channel, package digest, attempt number, and
+  delivery instant. A release that already delivered cannot deliver
+  again under a new key.
+- Retry and idempotency: each attempt carries a caller idempotency
+  key. Replaying a key that already delivered returns the original
+  receipt and records nothing new; replaying a key bound to a
+  different release or output is denied as a conflict. Failed
+  attempts may retry under the same key only after a deterministic
+  backoff and only within the approved attempt budget.
+- Revocation: revoking a release or a channel blocks every later
+  attempt, including retries of earlier failures. Revocation after
+  delivery does not erase the receipt; it is recorded so the
+  delivered output stays reconcilable while further delivery stops.
+  ``reconcile_ledger`` re-checks the whole ledger for receipts or
+  attempts that violate these rules.
+
+Digests here are the same local non-cryptographic checksum
+construction as Batch 4 (eight FNV-1a lanes), used only to bind and
+compare content inside this mechanism; they must not be presented as
+cryptographic hashes or signatures. No transport is contacted and no
+output leaves the process: the caller reports each transport outcome,
+and this module only enforces whether the attempt may proceed and
+records what happened. Live delivery evidence and output propagation
+proof remain OPEN-G7.
+
+G7 remains OPEN. Q6 remains GATE FAIL / DO NOT QUALIFY.
+Passing these local tests closes no gate and no closing step.
+"""
+from dataclasses import dataclass
+
+from .closure_batch2 import authorize
+from .closure_batch4 import VERIFIED, package_canonical_bytes, verify_package
+
+RELEASE_SCOPE = "release"
+
+DELIVERED = "DELIVERED"
+FAILED_RETRYABLE = "FAILED_RETRYABLE"
+FAILED_EXHAUSTED = "FAILED_EXHAUSTED"
+DUPLICATE = "DUPLICATE"
+DENIED = "DENIED"
+
+TRANSPORT_DELIVERED = "transport-delivered"
+TRANSPORT_FAILED = "transport-failed"
+
+_RELEASE_MAGIC = "lbs-release-v1"
+_RECEIPT_MAGIC = "lbs-receipt-v1"
+
+
+def _is_uint(value):
+    return type(value) is int and value >= 0
+
+
+def _is_name(value):
+    return type(value) is str and len(value) > 0 and value == value.strip()
+
+
+def _digest_bytes(data):
+    """64 lowercase hex chars from eight FNV-1a 32-bit lanes.
+
+    Non-cryptographic local binding only; see module docstring.
+    """
+    lanes = []
+    for lane in range(8):
+        total = 2166136261 ^ (lane * 16777619)
+        for byte in data:
+            total = ((total ^ byte) * 16777619) % 4294967296
+        lanes.append(f"{total:08x}")
+    return "".join(lanes)
+
+
+def _is_hex_digest(value):
+    if type(value) is not str or len(value) != 64:
+        return False
+    for char in value:
+        if char not in "0123456789abcdef":
+            return False
+    return True
+
+
+# ------------------------------------------------------- G7 approval
+
+@dataclass(frozen=True)
+class ReleaseApproval:
+    release_id: str
+    package_id: str
+    manifest_digest: str
+    seal_digest: str
+    package_digest: str
+    channel: str
+    approver: str
+    approved_at: int
+    expires_at: int
+    max_attempts: int
+    retry_delay: int
+    approval_digest: str
+
+
+def _approval_digest(release_id, package_id, manifest_digest,
+                     seal_digest, package_digest, channel, approver,
+                     approved_at, expires_at, max_attempts,
+                     retry_delay):
+    material = "|".join((
+        _RELEASE_MAGIC, release_id, package_id, manifest_digest,
+        seal_digest, package_digest, channel, approver,
+        f"{approved_at}", f"{expires_at}", f"{max_attempts}",
+        f"{retry_delay}"))
+    return _digest_bytes(material.encode())
+
+
+def approval_problems(approval):
+    """Structural and digest consistency of a presented approval."""
+    if type(approval) is not ReleaseApproval:
+        return ["ReleaseApproval required"]
+    problems = []
+    if not _is_name(approval.release_id):
+        problems.append("release_id required")
+    if not _is_name(approval.package_id):
+        problems.append("package_id required")
+    if not _is_hex_digest(approval.manifest_digest):
+        problems.append("manifest digest must be 64 lowercase hex chars")
+    if not _is_hex_digest(approval.seal_digest):
+        problems.append("seal digest must be 64 lowercase hex chars")
+    if not _is_hex_digest(approval.package_digest):
+        problems.append("package digest must be 64 lowercase hex chars")
+    if not _is_name(approval.channel):
+        problems.append("channel required")
+    if not _is_name(approval.approver):
+        problems.append("approver required")
+    if (not _is_uint(approval.approved_at)
+            or not _is_uint(approval.expires_at)
+            or not approval.approved_at < approval.expires_at):
+        problems.append("approval must expire after approval instant")
+    if type(approval.max_attempts) is not int or approval.max_attempts < 1:
+        problems.append("max_attempts must be a positive integer")
+    if not _is_uint(approval.retry_delay):
+        problems.append("retry_delay must be a non-negative integer")
+    if not _is_hex_digest(approval.approval_digest):
+        problems.append("approval digest must be 64 lowercase hex chars")
+    elif not problems:
+        expected = _approval_digest(
+            approval.release_id, approval.package_id,
+            approval.manifest_digest, approval.seal_digest,
+            approval.package_digest, approval.channel,
+            approval.approver, approval.approved_at,
+            approval.expires_at, approval.max_attempts,
+            approval.retry_delay)
+        if approval.approval_digest != expected:
+            problems.append("approval digest does not match fields")
+    return problems
+
+
+def approve_release(sealed, files, registry, *, release_id, channel,
+                    channels, approver, approved_at, expires_at,
+                    max_attempts=3, retry_delay=60):
+    """Approve one sealed package for one channel, or raise ValueError.
+
+    The package must verify against ``files`` now, the channel must
+    be one of the caller-declared ``channels``, and the approver must
+    hold a live ``release`` grant at the approval instant. The
+    approval binds the digest of the canonical package bytes, so the
+    exact approved output is fixed here.
+    """
+    if not _is_name(release_id):
+        raise ValueError("release_id required")
+    if not _is_name(channel):
+        raise ValueError("channel required")
+    if type(channels) is not tuple or len(channels) == 0:
+        raise ValueError("declared channels required")
+    for declared in channels:
+        if not _is_name(declared):
+            raise ValueError("declared channels must be names")
+    if channel not in channels:
+        raise ValueError("channel is not declared: " + channel)
+    if not _is_name(approver):
+        raise ValueError("approver required")
+    if (not _is_uint(approved_at) or not _is_uint(expires_at)
+            or not approved_at < expires_at):
+        raise ValueError("approval must expire after approval instant")
+    if type(max_attempts) is not int or max_attempts < 1:
+        raise ValueError("max_attempts must be a positive integer")
+    if not _is_uint(retry_delay):
+        raise ValueError("retry_delay must be a non-negative integer")
+    report = verify_package(sealed, files, registry=registry)
+    if report.outcome != VERIFIED:
+        raise ValueError("sealed package does not verify: "
+                         + "; ".join(report.problems))
+    if approved_at < sealed.sealed_at:
+        raise ValueError("approval predates the seal")
+    decision = authorize(registry, approver, RELEASE_SCOPE, approved_at)
+    if not decision.allowed:
+        raise ValueError("release not authorized: "
+                         + "; ".join(decision.reasons))
+    package_digest = _digest_bytes(package_canonical_bytes(sealed, files))
+    digest = _approval_digest(
+        release_id, sealed.manifest.package_id,
+        sealed.manifest.manifest_digest, sealed.seal_digest,
+        package_digest, channel, approver, approved_at, expires_at,
+        max_attempts, retry_delay)
+    return ReleaseApproval(
+        release_id, sealed.manifest.package_id,
+        sealed.manifest.manifest_digest, sealed.seal_digest,
+        package_digest, channel, approver, approved_at, expires_at,
+        max_attempts, retry_delay, digest)
+
+
+# --------------------------------------------------------- G7 ledger
+
+@dataclass(frozen=True)
+class DeliveryAttempt:
+    release_id: str
+    idempotency_key: str
+    attempt_number: int
+    output_digest: str
+    attempted_at: int
+    transport_outcome: str
+
+
+@dataclass(frozen=True)
+class DeliveryReceipt:
+    release_id: str
+    idempotency_key: str
+    channel: str
+    package_digest: str
+    attempt_number: int
+    delivered_at: int
+    receipt_digest: str
+
+
+@dataclass(frozen=True)
+class Revocation:
+    subject: str
+    revoked_at: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class DeliveryLedger:
+    approvals: tuple = ()
+    attempts: tuple = ()
+    receipts: tuple = ()
+    revoked_releases: tuple = ()
+    revoked_channels: tuple = ()
+
+
+@dataclass(frozen=True)
+class DeliveryResult:
+    outcome: str
+    ledger: DeliveryLedger
+    receipt: object = None
+    reasons: tuple = ()
+
+
+def _receipt_digest(release_id, idempotency_key, channel,
+                    package_digest, attempt_number, delivered_at):
+    material = "|".join((
+        _RECEIPT_MAGIC, release_id, idempotency_key, channel,
+        package_digest, f"{attempt_number}", f"{delivered_at}"))
+    return _digest_bytes(material.encode())
+
+
+def receipt_problems(receipt, approval=None):
+    """Structural and binding consistency of a presented receipt."""
+    if type(receipt) is not DeliveryReceipt:
+        return ["DeliveryReceipt required"]
+    problems = []
+    if not _is_name(receipt.release_id):
+        problems.append("release_id required")
+    if not _is_name(receipt.idempotency_key):
+        problems.append("idempotency_key required")
+    if not _is_name(receipt.channel):
+        problems.append("channel required")
+    if not _is_hex_digest(receipt.package_digest):
+        problems.append("package digest must be 64 lowercase hex chars")
+    if type(receipt.attempt_number) is not int or receipt.attempt_number < 1:
+        problems.append("attempt_number must be a positive integer")
+    if not _is_uint(receipt.delivered_at):
+        problems.append("delivered_at must be a non-negative integer")
+    if not _is_hex_digest(receipt.receipt_digest):
+        problems.append("receipt digest must be 64 lowercase hex chars")
+    elif not problems:
+        expected = _receipt_digest(
+            receipt.release_id, receipt.idempotency_key,
+            receipt.channel, receipt.package_digest,
+            receipt.attempt_number, receipt.delivered_at)
+        if receipt.receipt_digest != expected:
+            problems.append("receipt digest does not match fields")
+    if approval is not None and not problems:
+        if receipt.release_id != approval.release_id:
+            problems.append("receipt release does not match approval")
+        if receipt.channel != approval.channel:
+            problems.append("receipt channel does not match approval")
+        if receipt.package_digest != approval.package_digest:
+            problems.append("receipt package does not match approval")
+        if not approval.approved_at <= receipt.delivered_at < approval.expires_at:
+            problems.append("receipt delivered outside approval window")
+        if receipt.attempt_number > approval.max_attempts:
+            problems.append("receipt attempt exceeds approved budget")
+    return problems
+
+
+def _find_approval(ledger, release_id):
+    for approval in ledger.approvals:
+        if approval.release_id == release_id:
+            return approval
+    return None
+
+
+def add_approval(ledger, approval):
+    """Return a new ledger carrying the approval, or raise ValueError.
+
+    Re-adding the identical approval is a no-op; a different approval
+    under an existing release_id is refused, so an approval cannot be
+    swapped after the fact.
+    """
+    problems = approval_problems(approval)
+    if problems:
+        raise ValueError("; ".join(problems))
+    existing = _find_approval(ledger, approval.release_id)
+    if existing is not None:
+        if existing == approval:
+            return ledger
+        raise ValueError("release_id already approved with other terms")
+    return DeliveryLedger(
+        ledger.approvals + (approval,), ledger.attempts,
+        ledger.receipts, ledger.revoked_releases,
+        ledger.revoked_channels)
+
+
+def _revoke(ledger, subject, revoked_at, reason, releases):
+    if not _is_name(subject):
+        raise ValueError("revocation subject required")
+    if not _is_uint(revoked_at):
+        raise ValueError("revoked_at must be a non-negative integer")
+    if not _is_name(reason):
+        raise ValueError("revocation reason required")
+    existing = ledger.revoked_releases if releases else ledger.revoked_channels
+    for revocation in existing:
+        if revocation.subject == subject:
+            return ledger
+    entry = Revocation(subject, revoked_at, reason)
+    if releases:
+        return DeliveryLedger(
+            ledger.approvals, ledger.attempts, ledger.receipts,
+            ledger.revoked_releases + (entry,),
+            ledger.revoked_channels)
+    return DeliveryLedger(
+        ledger.approvals, ledger.attempts, ledger.receipts,
+        ledger.revoked_releases,
+        ledger.revoked_channels + (entry,))
+
+
+def revoke_release(ledger, release_id, *, revoked_at, reason):
+    """Block every later attempt for this release. Idempotent.
+
+    An existing receipt is kept: revocation after delivery stops
+    further delivery without erasing the delivery record.
+    """
+    return _revoke(ledger, release_id, revoked_at, reason, True)
+
+
+def revoke_channel(ledger, channel, *, revoked_at, reason):
+    """Block every later attempt on this channel. Idempotent."""
+    return _revoke(ledger, channel, revoked_at, reason, False)
+
+
+def _is_revoked(revocations, subject):
+    for revocation in revocations:
+        if revocation.subject == subject:
+            return True
+    return False
+
+
+def attempt_delivery(ledger, *, release_id, idempotency_key,
+                     output_digest, now, transport_outcome):
+    """Enforce and record one delivery attempt.
+
+    The caller reports the transport outcome; enforcement runs first
+    and a denied attempt records nothing. A delivered idempotency
+    key replays as DUPLICATE with the original receipt. A failed key
+    may retry after deterministic backoff within the attempt budget.
+    """
+    def denied(reason):
+        return DeliveryResult(DENIED, ledger, None, (reason,))
+
+    if not _is_name(release_id):
+        return denied("release_id required")
+    if not _is_name(idempotency_key):
+        return denied("idempotency_key required")
+    if not _is_hex_digest(output_digest):
+        return denied("output digest must be 64 lowercase hex chars")
+    if not _is_uint(now):
+        return denied("now must be a non-negative integer")
+    if transport_outcome not in (TRANSPORT_DELIVERED, TRANSPORT_FAILED):
+        return denied("unknown transport outcome")
+    approval = _find_approval(ledger, release_id)
+    if approval is None:
+        return denied("no approval for release: " + release_id)
+    problems = approval_problems(approval)
+    if problems:
+        return denied("approval is not consistent: "
+                      + "; ".join(problems))
+    for receipt in ledger.receipts:
+        if receipt.idempotency_key == idempotency_key:
+            if (receipt.release_id == release_id
+                    and receipt.package_digest == output_digest):
+                return DeliveryResult(
+                    DUPLICATE, ledger, receipt,
+                    ("idempotency key already delivered",))
+            return denied("idempotency key bound to a different "
+                          "release or output")
+    for receipt in ledger.receipts:
+        if receipt.release_id == release_id:
+            return denied("release already delivered")
+    for attempt in ledger.attempts:
+        if (attempt.idempotency_key == idempotency_key
+                and (attempt.release_id != release_id
+                     or attempt.output_digest != output_digest)):
+            return denied("idempotency key bound to a different "
+                          "release or output")
+    if _is_revoked(ledger.revoked_releases, release_id):
+        return denied("release revoked")
+    if _is_revoked(ledger.revoked_channels, approval.channel):
+        return denied("channel revoked: " + approval.channel)
+    if now < approval.approved_at:
+        return denied("approval not yet valid")
+    if now >= approval.expires_at:
+        return denied("approval expired")
+    if output_digest != approval.package_digest:
+        return denied("output digest does not match approved package")
+    prior = [attempt for attempt in ledger.attempts
+             if attempt.release_id == release_id]
+    if len(prior) >= approval.max_attempts:
+        return denied("attempt budget exhausted")
+    if prior:
+        last = prior[-1]
+        if now < last.attempted_at:
+            return denied("attempt clock rollback rejected")
+        due = last.attempted_at + approval.retry_delay * len(prior)
+        if now < due:
+            return denied("retry not yet due")
+    attempt = DeliveryAttempt(
+        release_id, idempotency_key, len(prior) + 1, output_digest,
+        now, transport_outcome)
+    attempts = ledger.attempts + (attempt,)
+    if transport_outcome == TRANSPORT_FAILED:
+        updated = DeliveryLedger(
+            ledger.approvals, attempts, ledger.receipts,
+            ledger.revoked_releases, ledger.revoked_channels)
+        if len(prior) + 1 >= approval.max_attempts:
+            return DeliveryResult(
+                FAILED_EXHAUSTED, updated, None,
+                ("attempt budget exhausted by failure",))
+        return DeliveryResult(
+            FAILED_RETRYABLE, updated, None,
+            ("transport failed; retry after backoff",))
+    receipt = DeliveryReceipt(
+        release_id, idempotency_key, approval.channel,
+        approval.package_digest, attempt.attempt_number, now,
+        _receipt_digest(release_id, idempotency_key, approval.channel,
+                        approval.package_digest,
+                        attempt.attempt_number, now))
+    updated = DeliveryLedger(
+        ledger.approvals, attempts, ledger.receipts + (receipt,),
+        ledger.revoked_releases, ledger.revoked_channels)
+    return DeliveryResult(DELIVERED, updated, receipt, ())
+
+
+def reconcile_ledger(ledger):
+    """Re-check the whole ledger; return a list of problems.
+
+    An empty list means every receipt binds to a consistent approval,
+    no idempotency key delivered twice, no release exceeded its
+    attempt budget, and no attempt ran after its release or channel
+    was revoked or outside its approval window. It proves nothing
+    about any real channel; live evidence remains OPEN-G7.
+    """
+    problems = []
+    seen_keys = []
+    for approval in ledger.approvals:
+        for problem in approval_problems(approval):
+            problems.append("approval " + approval.release_id
+                            + ": " + problem)
+    for receipt in ledger.receipts:
+        approval = _find_approval(ledger, receipt.release_id)
+        if approval is None:
+            problems.append("receipt without approval: "
+                            + receipt.release_id)
+        for problem in receipt_problems(receipt, approval):
+            problems.append("receipt " + receipt.idempotency_key
+                            + ": " + problem)
+        if receipt.idempotency_key in seen_keys:
+            problems.append("idempotency key delivered twice: "
+                            + receipt.idempotency_key)
+        seen_keys.append(receipt.idempotency_key)
+    for approval in ledger.approvals:
+        attempts = [attempt for attempt in ledger.attempts
+                    if attempt.release_id == approval.release_id]
+        if len(attempts) > approval.max_attempts:
+            problems.append("attempt budget exceeded: "
+                            + approval.release_id)
+        for attempt in attempts:
+            if attempt.output_digest != approval.package_digest:
+                problems.append("attempt output differs from approval: "
+                                + approval.release_id)
+            if not approval.approved_at <= attempt.attempted_at < approval.expires_at:
+                problems.append("attempt outside approval window: "
+                                + approval.release_id)
+            for revocation in ledger.revoked_releases:
+                if (revocation.subject == approval.release_id
+                        and attempt.attempted_at >= revocation.revoked_at):
+                    problems.append("attempt after release revocation: "
+                                    + approval.release_id)
+            for revocation in ledger.revoked_channels:
+                if (revocation.subject == approval.channel
+                        and attempt.attempted_at >= revocation.revoked_at):
+                    problems.append("attempt after channel revocation: "
+                                    + approval.release_id)
+    return problems
