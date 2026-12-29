@@ -1,0 +1,197 @@
+"""Closure Batch 7 tests: campaign planner and evidence intake.
+
+Planning/intake only. All gates remain OPEN and Q6 remains
+GATE FAIL / DO NOT QUALIFY; passing here closes nothing and
+fabricates no evidence.
+"""
+import unittest
+from dataclasses import replace
+
+from w1.lbs.closure import DECISION_REGISTER, GATE_REQUIREMENTS
+from w1.lbs.closure_batch6 import EvidenceItem, build_evidence_bundle
+from w1.lbs.closure_batch7 import (
+    ACCEPTED_FOR_REVIEW,
+    BLOCKED_BY_DECISION,
+    CAMPAIGN_EXERCISES,
+    EVIDENCE_INSUFFICIENT,
+    EVIDENCE_SUBMITTED_AWAITING_REVIEW,
+    INDEPENDENT,
+    OPERATOR,
+    READY_TO_RUN,
+    REJECTED_AT_INTAKE,
+    EvidenceSubmission,
+    evaluate_submission,
+    exercise_for_step,
+    plan_campaign,
+    validate_campaign,
+)
+
+DIGEST = "a" * 64
+OTHER = "b" * 64
+
+
+def settled(decision_ids):
+    return tuple(
+        replace(d, status="settled") if d.decision_id in decision_ids
+        else d for d in DECISION_REGISTER)
+
+
+def bundle_for(step_id, kind):
+    return build_evidence_bundle(
+        [EvidenceItem(step_id, kind, "ref-1", DIGEST)])
+
+
+def item_for(plan, step_id):
+    for item in plan.items:
+        if item.step_id == step_id:
+            return item
+    raise AssertionError(step_id)
+
+
+def g7_submission(**overrides):
+    exercise = exercise_for_step("G7-3")
+    fields = dict(
+        step_id="G7-3", kind="live", submitter="operator-1",
+        submitter_role=OPERATOR, reviewer="reviewer-1",
+        reviewer_role=INDEPENDENT, artifact_digest=DIGEST,
+        artifacts=exercise.required_artifacts, ref="pkg-1")
+    fields.update(overrides)
+    return EvidenceSubmission(**fields)
+
+
+class CampaignCatalogTests(unittest.TestCase):
+    def test_catalog_valid_and_covers_35_steps(self):
+        self.assertEqual(validate_campaign(), [])
+        covered = [s for e in CAMPAIGN_EXERCISES for s in e.step_ids]
+        self.assertEqual(len(covered), 35)
+        self.assertEqual(len(set(covered)), 35)
+
+    def test_uncovered_step_detected(self):
+        broken = CAMPAIGN_EXERCISES[:-1]
+        problems = validate_campaign(broken)
+        self.assertTrue(any("not covered" in p for p in problems))
+
+    def test_weaker_exercise_kind_detected(self):
+        weak = replace(CAMPAIGN_EXERCISES[0],
+                       required_kind="synthetic")
+        problems = validate_campaign(
+            (weak,) + CAMPAIGN_EXERCISES[1:])
+        self.assertTrue(any("weaker" in p for p in problems))
+
+    def test_independent_kind_needs_independent_actor(self):
+        wrong = replace(CAMPAIGN_EXERCISES[0], actor_role=OPERATOR)
+        problems = validate_campaign(
+            (wrong,) + CAMPAIGN_EXERCISES[1:])
+        self.assertTrue(any("independent actor" in p
+                            for p in problems))
+
+
+class PlanTests(unittest.TestCase):
+    def test_empty_bundle_no_fake_progress(self):
+        plan = plan_campaign()
+        self.assertEqual(len(plan.items), 35)
+        self.assertEqual(plan.gates_closed, 0)
+        self.assertIn("DO NOT QUALIFY", plan.q6)
+        states = {item.state for item in plan.items}
+        self.assertNotIn(EVIDENCE_SUBMITTED_AWAITING_REVIEW, states)
+        # Only G7 has no pending owner decision prerequisite.
+        ready = [i.step_id for i in plan.items
+                 if i.state == READY_TO_RUN]
+        self.assertEqual(sorted(ready),
+                         ["G7-1", "G7-2", "G7-3", "G7-4"])
+        blocked = [i for i in plan.items
+                   if i.state == BLOCKED_BY_DECISION]
+        self.assertEqual(len(blocked), 31)
+
+    def test_pending_decision_blocks_even_with_evidence(self):
+        plan = plan_campaign(bundle_for("G1-2", "independent"))
+        item = item_for(plan, "G1-2")
+        self.assertEqual(item.state, BLOCKED_BY_DECISION)
+        self.assertIn("D-SEALING-AUTHORITY",
+                      item.blocking_decisions)
+
+    def test_qualifying_evidence_only_awaiting_review(self):
+        plan = plan_campaign(bundle_for("G7-3", "live"))
+        item = item_for(plan, "G7-3")
+        self.assertEqual(item.state,
+                         EVIDENCE_SUBMITTED_AWAITING_REVIEW)
+        self.assertEqual(plan.gates_closed, 0)
+
+    def test_weaker_evidence_insufficient(self):
+        plan = plan_campaign(bundle_for("G7-3", "synthetic"))
+        self.assertEqual(item_for(plan, "G7-3").state,
+                         EVIDENCE_INSUFFICIENT)
+
+    def test_settled_decision_unblocks(self):
+        decisions = settled({"D-SEALING-AUTHORITY"})
+        plan = plan_campaign(decisions=decisions)
+        self.assertEqual(item_for(plan, "G1-2").state, READY_TO_RUN)
+
+    def test_counts_sum_to_35(self):
+        plan = plan_campaign(bundle_for("G7-3", "integration"))
+        self.assertEqual(sum(c for _, c in plan.counts), 35)
+
+    def test_invalid_bundle_type_rejected(self):
+        with self.assertRaises(ValueError):
+            plan_campaign(bundle="not-a-bundle")
+
+
+class IntakeTests(unittest.TestCase):
+    def test_complete_package_accepted_for_review_only(self):
+        result = evaluate_submission(g7_submission(), DIGEST)
+        self.assertEqual(result.status, ACCEPTED_FOR_REVIEW)
+        self.assertEqual(result.reasons, ())
+
+    def test_weaker_kind_rejected(self):
+        result = evaluate_submission(
+            g7_submission(kind="synthetic"), DIGEST)
+        self.assertEqual(result.status, REJECTED_AT_INTAKE)
+        self.assertTrue(any("weaker" in r for r in result.reasons))
+
+    def test_self_review_rejected(self):
+        result = evaluate_submission(
+            g7_submission(reviewer="operator-1"), DIGEST)
+        self.assertEqual(result.status, REJECTED_AT_INTAKE)
+
+    def test_missing_artifact_rejected(self):
+        result = evaluate_submission(
+            g7_submission(artifacts=("delivery-receipts",)), DIGEST)
+        self.assertTrue(any("missing required artifact" in r
+                            for r in result.reasons))
+
+    def test_wrong_digest_rejected(self):
+        result = evaluate_submission(g7_submission(), OTHER)
+        self.assertEqual(result.status, REJECTED_AT_INTAKE)
+
+    def test_pending_decision_blocks_intake(self):
+        exercise = exercise_for_step("G1-2")
+        submission = EvidenceSubmission(
+            "G1-2", "independent", "ext-1", INDEPENDENT,
+            "ext-2", INDEPENDENT, DIGEST,
+            exercise.required_artifacts, "pkg-2")
+        result = evaluate_submission(submission, DIGEST)
+        self.assertEqual(result.status, REJECTED_AT_INTAKE)
+        self.assertTrue(any("D-SEALING-AUTHORITY" in r
+                            for r in result.reasons))
+
+    def test_unknown_step_rejected(self):
+        result = evaluate_submission(
+            g7_submission(step_id="G7-99"), DIGEST)
+        self.assertEqual(result.status, REJECTED_AT_INTAKE)
+
+    def test_independent_step_needs_independent_reviewer(self):
+        decisions = settled({"D-SEALING-AUTHORITY"})
+        exercise = exercise_for_step("G1-2")
+        submission = EvidenceSubmission(
+            "G1-2", "independent", "ext-1", INDEPENDENT,
+            "op-1", OPERATOR, DIGEST,
+            exercise.required_artifacts, "pkg-3")
+        result = evaluate_submission(submission, DIGEST,
+                                     decisions=decisions)
+        self.assertEqual(result.status, REJECTED_AT_INTAKE)
+        self.assertTrue(any("independent reviewer" in r
+                            for r in result.reasons))
+
+
+if __name__ == "__main__":
+    unittest.main()
