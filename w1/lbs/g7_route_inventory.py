@@ -35,16 +35,144 @@ from typing import List, Dict, Tuple, Set
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent  # /home/ubuntu/near/lbs-g7-routes
 
-# Route-scan scope: only LBS-relevant directories.  web_ui.py, benchmarks/,
-# and other non-LBS modules are excluded to avoid false positives (e.g. OpenAPI
+# Scan scope exclusions, matched on relative path parts only (see
+# _skip_pattern_for).  web_ui.py, benchmarks/, static_analysis/, and other
+# non-LBS modules are excluded to avoid false positives (e.g. OpenAPI
 # specs in web_ui.py that contain many /api/ paths that are NOT model-bound).
-# The direct provider-call scan below additionally covers agents/, whose
-# legacy pipeline calls providers outside the LBS chain (pinned, OPEN-G7).
+# The excluded .py paths and the pattern that excluded each are reported
+# explicitly in build_inventory() output (excluded_paths/excluded_patterns).
+# The direct provider-call scan below covers the whole production tree,
+# whose legacy callers reach providers outside the LBS chain (pinned,
+# OPEN-G7).
 SKIP_PATTERNS = ('.git', '__pycache__', 'web_ui.py', 'benchmarks', 'examples',
-                 'static', 'templates', 'plugins', 'scripts', 'knowledge_base',
-                 'deploy', 'verification', '.dockerignore', '.env.example',
-                 'meteor-start-only', 'meteor-start-only-deployment',
-                 'meteor-start-only-release')
+                 'static', 'static_analysis', 'templates', 'plugins',
+                 'scripts', 'knowledge_base', 'deploy', 'verification',
+                 '.dockerignore', '.env.example', 'meteor-start-only',
+                 'meteor-start-only-deployment', 'meteor-start-only-release')
+
+# Scanners whose result is a route/bypass/leakage claim.  Every scanner in
+# this module now fails closed on read/parse errors (see
+# _parse_python_file); this tuple names the critical subset explicitly so
+# the fail-closed contract is auditable, not implied.
+CRITICAL_SCANNER_NAMES = (
+    "scan_route_registrations", "scan_model_provider_calls",
+    "scan_direct_provider_calls", "scan_output_callers",
+    "scan_network_egress", "scan_process_spawns", "scan_dynamic_loads",
+    "scan_computed_attribute_access", "scan_filesystem_writes",
+    "scan_server_binds", "scan_database_access",
+    "scan_background_dispatch", "scan_console_output",
+    "scan_logging_output", "scan_http_responses",
+    "scan_filesystem_reads", "scan_deserialization", "scan_import_path",
+    "scan_native_loads", "scan_ipc_channels", "scan_tls_bypass",
+    "scan_shell_commands", "scan_jwt_bypass",
+    "scan_hardcoded_credentials", "scan_cors_cookie",
+)
+
+# Explicit limitations of the output/leakage coverage below.  These are
+# reported verbatim in build_inventory() so a clean scan is never read as
+# a propagation proof.  G7 remains OPEN; Q6 remains GATE FAIL.
+SCAN_LIMITATIONS = (
+    "AST scan only: dynamic import, computed getattr names, and routes "
+    "registered entirely at runtime are not visible (OPEN-G7)",
+    "output leakage coverage is syntactic and intra-procedural: a payload "
+    "returned to a caller, stored in a container/object, or passed "
+    "through an unrecognised helper before reaching an HTTP/log/file/"
+    "console/network sink is not tracked (OPEN-G7)",
+    "re-export coverage follows one import hop through a scanned module "
+    "that itself imports an LBS output entry point; longer chains and "
+    "runtime aliasing are not tracked (OPEN-G7)",
+    "direct-provider callback coverage sees literal provider names, "
+    "from-import aliases, and literal getattr names passed/stored/"
+    "returned as values; computed names and runtime aliasing are not "
+    "tracked (OPEN-G7)",
+    "excluded paths are not scanned at all: see excluded_paths / "
+    "excluded_patterns in the inventory output (OPEN-G7)",
+)
+
+
+class InventoryScanError(RuntimeError):
+    """A scanned file could not be read or parsed; fail closed.
+
+    Raised instead of silently skipping the file, which would let a
+    bypass hide inside an unparseable or non-UTF-8 module.
+    """
+
+
+def _skip_pattern_for(path, base=None):
+    """Return the SKIP_PATTERNS entry excluding *path*, or None.
+
+    Matching is on the parts of the path relative to *base* (default
+    REPO_ROOT): a pattern matches only a whole relative component (or a
+    contiguous run of components for a multi-part pattern), never a
+    substring.  So ``w1/lbs/deployment.py`` is scanned (``deploy`` is not
+    a component), ``static_analysis/`` needs its own explicit pattern,
+    and an ancestor directory of the checkout can no longer exclude the
+    whole tree.  A path outside *base* is an error, not a silent skip.
+    """
+    root = REPO_ROOT if base is None else base
+    try:
+        rel = Path(path).relative_to(root)
+    except ValueError as exc:
+        raise InventoryScanError(
+            f"scan path {path} is outside scan root {root}") from exc
+    parts = rel.parts
+    for pattern in SKIP_PATTERNS:
+        wanted = tuple(pattern.split("/"))
+        width = len(wanted)
+        if any(parts[i:i + width] == wanted
+               for i in range(len(parts) - width + 1)):
+            return pattern
+    return None
+
+
+def _is_skipped(path, base=None):
+    return _skip_pattern_for(path, base) is not None
+
+
+def excluded_paths(root=None):
+    """Explicit (relative path, matched pattern) for every excluded .py.
+
+    Reported in build_inventory() so the unscanned scope is visible in
+    the output instead of being an implicit substring side effect.
+    """
+    base = REPO_ROOT if root is None else root
+    found = []
+    for fp in sorted(base.rglob("*.py")):
+        pattern = _skip_pattern_for(fp, base)
+        if pattern is not None:
+            found.append((fp.relative_to(base).as_posix(), pattern))
+    return tuple(found)
+
+
+def _read_source_text(path, base=None):
+    """Read *path* as strict UTF-8 or raise InventoryScanError."""
+    root = REPO_ROOT if base is None else base
+    try:
+        rel = Path(path).relative_to(root).as_posix()
+    except ValueError:
+        rel = str(path)
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InventoryScanError(
+            f"critical scan failed closed: cannot read {rel}: "
+            f"{type(exc).__name__}: {exc}") from exc
+
+
+def _parse_python_file(path, base=None):
+    """Parse *path* or raise InventoryScanError (never skip silently)."""
+    root = REPO_ROOT if base is None else base
+    try:
+        rel = Path(path).relative_to(root).as_posix()
+    except ValueError:
+        rel = str(path)
+    source = _read_source_text(path, base)
+    try:
+        return ast.parse(source, filename=rel)
+    except (SyntaxError, ValueError) as exc:
+        raise InventoryScanError(
+            f"critical scan failed closed: cannot parse {rel}: "
+            f"{type(exc).__name__}: {exc}") from exc
 
 
 @dataclass
@@ -94,14 +222,10 @@ def scan_route_registrations() -> List[RouteEntry]:
     seen: Set[Tuple[str, str]] = set()  # (file_relpath, entry_point_text) dedup
 
     py_files = [p for p in REPO_ROOT.rglob("*.py")
-                if not any(sp in str(p) for sp in SKIP_PATTERNS)]
+                if not _is_skipped(p, REPO_ROOT)]
 
     for fp in py_files:
-        try:
-            source = fp.read_text(errors="ignore")
-            tree = ast.parse(source)
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, REPO_ROOT)
 
         # Walk the AST looking for:
         # - HTTP handler method definitions (do_GET, do_POST in BaseHTTPRequestHandler subclasses)
@@ -281,19 +405,14 @@ def _extract_strings_starting_with_slash_from_expr(expr: ast.expr, paths: List[s
 
 
 def _extract_handler_route(fp: Path) -> str | None:
-    """Try to extract the route path from a handler file."""
-    # Read the file and look for route patterns
-    try:
-        content = fp.read_text(errors="ignore")
-        # Look for /lbs/gates/ patterns
-        m = re.search(r"'/lbs/gates/[a-z]+'", content)
-        if m:
-            return m.group(1)
-        m = re.search(r'/lbs/gates/[a-z]+', content)
-        if m:
-            return m.group(0)
-    except Exception:
-        pass
+    """Extract the route path from a handler file (fail closed on read)."""
+    content = _read_source_text(fp, REPO_ROOT)
+    m = re.search(r"'(/lbs/gates/[a-z]+)'", content)
+    if m:
+        return m.group(1)
+    m = re.search(r'/lbs/gates/[a-z]+', content)
+    if m:
+        return m.group(0)
     return None
 
 
@@ -314,30 +433,21 @@ def _is_model_bound_handler(route_path: str) -> bool:
 
 def _find_model_call_fp_line(fp: Path) -> str | None:
     """Find the file:line of a model call (ollama/api/generate) in a file."""
-    try:
-        content = fp.read_text(errors="ignore")
-        m = re.search(r'/api/(generate|chat)', content)
-        if m:
-            # Return approximate line
-            for i, line in enumerate(content.split('\n')):
-                if '/api/generate' in line or '/api/chat' in line:
-                    return f"{fp}:{i+1}"
-    except Exception:
-        pass
+    content = _read_source_text(fp, REPO_ROOT)
+    if re.search(r'/api/(generate|chat)', content):
+        for i, line in enumerate(content.split('\n')):
+            if '/api/generate' in line or '/api/chat' in line:
+                return f"{fp}:{i+1}"
     return None
 
 
 def _find_model_send_line(fp: Path) -> str | None:
     """Find the model send line in wiring.py or similar."""
-    try:
-        content = fp.read_text(errors="ignore")
-        m = re.search(r'self\.transport\.send|connection\.request', content)
-        if m:
-            for i, line in enumerate(content.split('\n')):
-                if 'self.transport.send' in line or 'connection.request' in line:
-                    return f"{fp}:{i+1}"
-    except Exception:
-        pass
+    content = _read_source_text(fp, REPO_ROOT)
+    if re.search(r'self\.transport\.send|connection\.request', content):
+        for i, line in enumerate(content.split('\n')):
+            if 'self.transport.send' in line or 'connection.request' in line:
+                return f"{fp}:{i+1}"
     return None
 
 
@@ -366,13 +476,10 @@ def scan_model_provider_calls() -> List[RouteEntry]:
     seen: Set[Tuple[str, str]] = set()
 
     py_files = [p for p in REPO_ROOT.rglob("*.py")
-                if not any(sp in str(p) for sp in SKIP_PATTERNS)]
+                if not _is_skipped(p, REPO_ROOT)]
 
     for fp in py_files:
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, REPO_ROOT)
 
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef):
@@ -436,14 +543,22 @@ def scan_model_provider_calls() -> List[RouteEntry]:
 # Direct provider-call scan (G7 bypass pinning).
 #
 # The name-based scan above only sees functions it already knows about, so a
-# NEW direct provider call added anywhere under w1/ or agents/ would be
-# invisible.  This scan instead walks every Call node under w1/ and agents/
-# and flags calls to known provider entry points, including the
-# ``executor.submit(call_model, ...)`` callable-reference form.  Each flagged
-# site must appear verbatim in KNOWN_DIRECT_PROVIDER_CALLS with its
-# classification; anything else is an unclassified bypass and fails the
-# inventory.  G7 remains OPEN: pinning a bypass is not closing it, and no
-# site here gains LBS boundaries.
+# NEW direct provider call would be invisible.  This scan walks the whole
+# production tree (same scope exclusions as the output scan; the excluded
+# paths are reported explicitly by excluded_paths()) and flags:
+#   * direct calls to known provider entry points, including through a
+#     from-import alias (``from agents.llm_client import call_model as cm``)
+#     or a simple assignment alias (``cm = llm_client.call_model``);
+#   * provider callables passed/stored/returned as values in any position
+#     (``executor.submit(call_model, ...)``, ``Thread(target=call_model)``,
+#     ``register(callback=call_model)``, ``handlers = [call_model]``,
+#     ``return call_model``), not only ``submit``'s first argument;
+#   * literal ``getattr(module, "call_model")`` references.
+# Each flagged site must appear verbatim in KNOWN_DIRECT_PROVIDER_CALLS
+# with its classification; anything else is an unclassified bypass and
+# fails the inventory.  Computed getattr names and runtime aliasing stay
+# blind spots (SCAN_LIMITATIONS).  G7 remains OPEN: pinning a bypass is
+# not closing it, and no site here gains LBS boundaries.
 # ---------------------------------------------------------------------------
 
 PROVIDER_CALL_NAMES = frozenset({
@@ -480,6 +595,32 @@ KNOWN_DIRECT_PROVIDER_CALLS = {
         _LEGACY_BYPASS,
     ("agents/validation.py", "self_critique", "call_model_with_fallback"):
         _LEGACY_BYPASS,
+    # Legacy production callers outside w1/ and agents/ (widened scope):
+    # every one reaches a provider with no LBS permit chain.
+    ("agentic_auditor.py", "analyze_project_agentic",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
+    ("api_routes.py", "api_fuzz", "call_model"): _LEGACY_BYPASS,
+    ("api_routes.py", "api_fix", "call_model"): _LEGACY_BYPASS,
+    ("auto_fix.py", "_apply_fix_to_code",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
+    ("diff_audit.py", "run_diff_audit",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
+    ("diff_auditor.py", "analyze_diff",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
+    ("hierarchical_base.py", "HierarchicalAuditor._run_agent",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
+    ("hierarchical_base.py", "HierarchicalAuditor._w1_call",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
+    ("invariant_generator.py", "generate_invariant_tests",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
+    ("move_audit.py", "move_hierarchical_audit.move_run_agent",
+     "call_model"): _LEGACY_BYPASS,
+    # Direct call plus the same callable passed as a callback argument.
+    ("multiaudit.py", "multi_audit", "call_model"): _LEGACY_BYPASS,
+    ("proof_generator.py", "generate_poc",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
+    ("verify_findings.py", "verify_finding",
+     "call_model_with_fallback"): _LEGACY_BYPASS,
 }
 
 
@@ -500,36 +641,114 @@ def _call_name(func: ast.expr) -> str | None:
     return None
 
 
+def _literal_getattr_name(node):
+    """Canonical provider name for getattr(x, "call_model"), else None."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+            and node.func.id == "getattr" and len(node.args) >= 2:
+        name_arg = node.args[1]
+        if isinstance(name_arg, ast.Constant) \
+                and name_arg.value in PROVIDER_CALL_NAMES:
+            return name_arg.value
+    return None
+
+
 def scan_direct_provider_calls(root: Path | None = None) -> List[DirectProviderCall]:
-    """Flag every direct provider call under ``root/w1`` and ``root/agents``."""
+    """Flag direct provider calls/references in the production tree."""
     base = root if root is not None else REPO_ROOT
     found: List[DirectProviderCall] = []
-    files = [fp for sub in ("w1", "agents") if (base / sub).is_dir()
-             for fp in sorted((base / sub).rglob("*.py"))]
+    skip_dirs = {"tests", ".git", "__pycache__", "benchmarks", "examples",
+                 "scripts", "static", "templates", "plugins", "deploy",
+                 "knowledge_base", "verification"}
+    files = [fp for fp in sorted(base.rglob("*.py"))
+             if not (set(fp.relative_to(base).parts) & skip_dirs)
+             and not _is_skipped(fp, base)]
     for fp in files:
-        if any(sp in str(fp) for sp in SKIP_PATTERNS):
-            continue
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
         rel = fp.relative_to(base).as_posix()
+        tree = _parse_python_file(fp, base)
+        # Local alias -> canonical provider name (from-import + assignment).
+        aliases = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    if a.name in PROVIDER_CALL_NAMES and a.asname:
+                        aliases[a.asname] = a.name
 
-        def visit(node: ast.AST, qual: tuple) -> None:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        def provider_name(node):
+            if isinstance(node, ast.Name):
+                if node.id in aliases:
+                    return aliases[node.id]
+                if node.id in PROVIDER_CALL_NAMES:
+                    return node.id
+            if isinstance(node, ast.Attribute):
+                if node.attr in aliases:
+                    return aliases[node.attr]
+                if node.attr in PROVIDER_CALL_NAMES:
+                    return node.attr
+            return _literal_getattr_name(node)
+
+        # Simple assignment aliases: cm = call_model / self.cm = lc.call_model
+        for node in ast.walk(tree):
+            pairs = []
+            if isinstance(node, ast.Assign):
+                pairs = [(target, node.value) for target in node.targets]
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                pairs = [(node.target, node.value)]
+            for target, value in pairs:
+                targets = target.elts if isinstance(
+                    target, (ast.Tuple, ast.List)) else [target]
+                values = value.elts if isinstance(
+                    value, (ast.Tuple, ast.List)) \
+                    and len(value.elts) == len(targets) else [value]
+                for index, tgt in enumerate(targets):
+                    val = values[index] if index < len(values) else value
+                    canonical = provider_name(val)
+                    if canonical is None:
+                        continue
+                    if isinstance(tgt, ast.Name):
+                        aliases[tgt.id] = canonical
+                    elif isinstance(tgt, ast.Attribute):
+                        aliases[tgt.attr] = canonical
+
+        parents = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+
+        def record(qual, canonical, line):
+            q = ".".join(qual)
+            found.append(DirectProviderCall(
+                path=rel, qualname=q, called=canonical, line=line,
+                classification=KNOWN_DIRECT_PROVIDER_CALLS.get(
+                    (rel, q, canonical))))
+
+        def visit(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
                 qual = qual + (node.name,)
+            parent = parents.get(node)
             if isinstance(node, ast.Call):
-                name = _call_name(node.func)
-                if name == "submit" and node.args:
-                    # executor.submit(call_model, ...) passes the provider
-                    # callable by reference; flag it like a direct call.
-                    name = _call_name(node.args[0])
-                if name in PROVIDER_CALL_NAMES:
-                    q = ".".join(qual)
-                    found.append(DirectProviderCall(
-                        path=rel, qualname=q, called=name, line=node.lineno,
-                        classification=KNOWN_DIRECT_PROVIDER_CALLS.get((rel, q, name)),
-                    ))
+                canonical = provider_name(node.func) \
+                    if not isinstance(node.func, ast.Call) else None
+                if canonical is not None:
+                    record(qual, canonical, node.lineno)
+                elif _literal_getattr_name(node) is not None:
+                    # getattr(x, "call_model") reference (called or not).
+                    record(qual, _literal_getattr_name(node), node.lineno)
+            elif isinstance(node, (ast.Name, ast.Attribute)) \
+                    and isinstance(node.ctx, ast.Load):
+                # Callable passed/stored/returned as a value.  The func
+                # position is the direct-call case above; a provider name
+                # used as an attribute receiver (call_model.__name__) is
+                # introspection of the callable, counted once via the
+                # outer attribute only if that attribute is a provider.
+                is_func = isinstance(parent, ast.Call) \
+                    and parent.func is node
+                is_receiver = isinstance(parent, ast.Attribute) \
+                    and parent.value is node
+                if not is_func and not is_receiver:
+                    canonical = provider_name(node)
+                    if canonical is not None:
+                        record(qual, canonical, node.lineno)
             for child in ast.iter_child_nodes(node):
                 visit(child, qual)
 
@@ -544,12 +763,24 @@ def scan_direct_provider_calls(root: Path | None = None) -> List[DirectProviderC
 # nothing outside w1/lbs/ calls them: there is no live delivery route.
 # This scan flags every production import/use of those entry points (and
 # the payload types they return) so a NEW external caller cannot appear
-# unclassified.  Internal w1/lbs sites are the output chain itself; any
-# other site must be pinned in KNOWN_OUTPUT_CALLERS with a reason.
-# Pinning is not closing: live delivery/output propagation remains
-# OPEN-G7, and no site here gains a release boundary by being listed.
-# Dynamic import (importlib/__import__ with computed names) is out of
-# scope for this AST scan, same limit as the route scan above.
+# unclassified, including:
+#   * re-export: a scanned module that imports an entry point makes it
+#     importable from that module, so ``from pkg.mod import deliver``
+#     (one hop) and star imports are flagged like a direct import;
+#   * module attribute chains (``import w1.lbs.delivery`` then
+#     ``w1.lbs.delivery.deliver``, ``from w1 import lbs`` then
+#     ``lbs.delivery.deliver``), literal getattr, assignment aliases, and
+#     entry points passed/stored/returned as callback values;
+#   * syntactic leakage: a payload value obtained from an entry point in
+#     the same function (directly or through simple assignment/attribute/
+#     wrapping) reaching an HTTP-response, logging, console, file-write,
+#     or network-send sink, recorded as ``<entry>-><sink>``.
+# Internal w1/lbs sites are the output chain itself; any other site must
+# be pinned in KNOWN_OUTPUT_CALLERS with a reason.  Pinning is not
+# closing: live delivery/output propagation remains OPEN-G7, and no site
+# here gains a release boundary by being listed.  Inter-procedural
+# propagation and longer re-export chains are explicit limitations
+# (SCAN_LIMITATIONS), not silent gaps.
 # ---------------------------------------------------------------------------
 
 OUTPUT_ENTRY_POINTS = {
@@ -563,6 +794,21 @@ OUTPUT_ENTRY_POINTS = {
 KNOWN_OUTPUT_CALLERS = {}
 
 _INTERNAL_OUTPUT = "internal LBS output chain (OPEN-G7: no live delivery route)"
+
+_OUTPUT_SINK_ATTRS = frozenset({
+    # file / HTTP response body
+    "write", "writelines", "write_text", "write_bytes",
+    "send_response", "send_header", "send_error",
+    # network send
+    "send", "sendall", "sendto", "urlopen",
+    # serialization to a stream/file object
+    "dump",
+})
+_OUTPUT_LOG_ATTRS = frozenset({
+    "debug", "info", "warning", "warn", "error", "exception",
+    "critical", "log",
+})
+_OUTPUT_HTTP_ATTRS = frozenset({"post", "put", "patch", "request"})
 
 
 @dataclass
@@ -583,6 +829,13 @@ def _resolve_module(rel: str, level: int, module: str | None) -> str:
     return ".".join(parts)
 
 
+def _module_name_for(rel: str) -> str:
+    parts = rel[:-3].split("/") if rel.endswith(".py") else rel.split("/")
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
 def scan_output_callers(root: Path | None = None) -> List[OutputCaller]:
     """Flag production uses of LBS output entry points under ``root``."""
     base = root if root is not None else REPO_ROOT
@@ -592,49 +845,288 @@ def scan_output_callers(root: Path | None = None) -> List[OutputCaller]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
+    parsed = []
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
-        aliases = {}  # local module alias -> lbs module
+        parsed.append((rel, _parse_python_file(fp, base)))
 
-        def record(qual, entry, line):
+    # Pass 1: re-export map, module -> {exported name: entry point}.
+    # Any scanned module importing an entry point re-exports it under the
+    # imported (or aliased) name; assignment from an entry-point module
+    # attribute does the same.
+    reexports = {}
+    for rel, tree in parsed:
+        module = _module_name_for(rel)
+        exported = {}
+        module_aliases = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                mod = _resolve_module(rel, node.level, node.module)
+                for a in node.names:
+                    full = f"{mod}.{a.name}" if mod else a.name
+                    if full in OUTPUT_ENTRY_POINTS:
+                        module_aliases[a.asname or a.name] = full
+                    elif a.name in OUTPUT_ENTRY_POINTS.get(mod, ()):
+                        exported[a.asname or a.name] = a.name
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name in OUTPUT_ENTRY_POINTS and a.asname:
+                        module_aliases[a.asname] = a.name
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) \
+                    and isinstance(node.value, ast.Attribute) \
+                    and isinstance(node.value.value, ast.Name):
+                mod = module_aliases.get(node.value.value.id)
+                if mod and node.value.attr in OUTPUT_ENTRY_POINTS[mod]:
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            exported[target.id] = node.value.attr
+        if exported:
+            reexports[module] = exported
+
+    def entries_for_module(mod):
+        """{importable name: entry point} for an entry/re-export module."""
+        if mod in OUTPUT_ENTRY_POINTS:
+            return {name: name for name in OUTPUT_ENTRY_POINTS[mod]}
+        return reexports.get(mod, {})
+
+    # Pass 2: record uses.
+    for rel, tree in parsed:
+        module_aliases = {}   # local name -> dotted module
+        entry_aliases = {}    # local name -> entry point (imported/assigned)
+        parents = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+
+        def record(qual, entry, line, rel=rel):
             if rel.startswith("w1/lbs/"):
                 cls = _INTERNAL_OUTPUT
             else:
                 cls = KNOWN_OUTPUT_CALLERS.get((rel, qual, entry))
             found.append(OutputCaller(rel, qual, entry, line, cls))
 
+        def chain_entry(node):
+            """Entry point for an attribute chain / alias / getattr."""
+            if isinstance(node, ast.Name):
+                return entry_aliases.get(node.id)
+            if isinstance(node, ast.Attribute):
+                parts = []
+                cur = node
+                while isinstance(cur, ast.Attribute):
+                    parts.append(cur.attr)
+                    cur = cur.value
+                if not isinstance(cur, ast.Name):
+                    return None
+                parts.reverse()
+                root_mod = module_aliases.get(cur.id)
+                if root_mod is None:
+                    return None
+                candidate = ".".join([root_mod] + parts[:-1]) \
+                    if len(parts) > 1 else root_mod
+                return entries_for_module(candidate).get(parts[-1])
+            if isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Name) \
+                    and node.func.id == "getattr" and len(node.args) >= 2 \
+                    and isinstance(node.args[1], ast.Constant):
+                # getattr(dl, "deliver") / getattr(lbs.delivery, "deliver")
+                parts = []
+                cur = node.args[0]
+                while isinstance(cur, ast.Attribute):
+                    parts.append(cur.attr)
+                    cur = cur.value
+                if isinstance(cur, ast.Name):
+                    root_mod = module_aliases.get(cur.id)
+                    if root_mod:
+                        parts.reverse()
+                        mod = ".".join([root_mod] + parts)
+                        return entries_for_module(mod).get(
+                            node.args[1].value)
+            return None
+
+        # Imports first (whole file) so aliases resolve in any order.
+        import_sites = []
+        for node in ast.walk(tree):
+            qual = ""
+            if isinstance(node, ast.ImportFrom):
+                mod = _resolve_module(rel, node.level, node.module)
+                for a in node.names:
+                    full = f"{mod}.{a.name}" if mod else a.name
+                    if a.name == "*":
+                        for entry in sorted(entries_for_module(mod).values()):
+                            import_sites.append((node, entry))
+                            entry_aliases[entry] = entry
+                    elif full in OUTPUT_ENTRY_POINTS or full in reexports:
+                        module_aliases[a.asname or a.name] = full
+                    elif a.name in entries_for_module(mod):
+                        entry = entries_for_module(mod)[a.name]
+                        import_sites.append((node, entry))
+                        entry_aliases[a.asname or a.name] = entry
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.asname:
+                        module_aliases[a.asname] = a.name
+                    else:
+                        module_aliases[a.name.split(".")[0]] = \
+                            a.name.split(".")[0]
+
+        # Assignment aliases: fn = dl.deliver / fn = deliver
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                entry = chain_entry(node.value)
+                if entry is not None:
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            entry_aliases[target.id] = entry
+
         def visit(node, qual):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
                                  ast.ClassDef)):
                 qual = qual + (node.name,)
             q = ".".join(qual)
-            if isinstance(node, ast.ImportFrom):
-                mod = _resolve_module(rel, node.level, node.module)
-                for a in node.names:
-                    full = f"{mod}.{a.name}" if mod else a.name
-                    if full in OUTPUT_ENTRY_POINTS:
-                        aliases[a.asname or a.name] = full
-                    elif a.name in OUTPUT_ENTRY_POINTS.get(mod, ()):
-                        record(q, a.name, node.lineno)
-            elif isinstance(node, ast.Import):
-                for a in node.names:
-                    if a.name in OUTPUT_ENTRY_POINTS and a.asname:
-                        aliases[a.asname] = a.name
-            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                mod = aliases.get(node.value.id)
-                if mod and node.attr in OUTPUT_ENTRY_POINTS[mod]:
-                    record(q, node.attr, node.lineno)
+            for site_node, entry in import_sites:
+                if site_node is node:
+                    record(q, entry, node.lineno)
+            parent = parents.get(node)
+            if isinstance(node, ast.Call):
+                # Attribute-chain / getattr call: dl.deliver(),
+                # w1.lbs.delivery.deliver(), getattr(dl, "deliver")().
+                # A bare imported name call is already recorded at its
+                # import site, so it is not recorded again here.
+                entry = chain_entry(node)
+                if entry is None and isinstance(node.func, ast.Attribute):
+                    entry = chain_entry(node.func)
+                if entry is not None:
+                    record(q, entry, node.lineno)
+            elif isinstance(node, (ast.Name, ast.Attribute)) \
+                    and isinstance(node.ctx, ast.Load):
+                is_func = isinstance(parent, ast.Call) \
+                    and parent.func is node
+                is_receiver = isinstance(parent, ast.Attribute) \
+                    and parent.value is node
+                if isinstance(node, ast.Name):
+                    # Imported-name reference only when passed/stored/
+                    # returned as a value; ordinary uses (type checks,
+                    # annotations) are covered by the import site.
+                    is_value = isinstance(parent, (
+                        ast.Call, ast.Return, ast.Dict, ast.List,
+                        ast.Tuple, ast.Set, ast.keyword, ast.Yield,
+                        ast.YieldFrom, ast.Starred)) or (
+                        isinstance(parent, (ast.Assign, ast.AnnAssign))
+                        and parent.value is node)
+                    if not is_value:
+                        is_func = True
+                if not is_func and not is_receiver:
+                    entry = chain_entry(node)
+                    if entry is not None:
+                        record(q, entry, node.lineno)
             for child in ast.iter_child_nodes(node):
                 visit(child, qual)
 
         visit(tree, ())
-    return found
 
+        # Syntactic leakage: tainted payload -> sink, per function.
+        def source_entry(node):
+            """Entry point whose result *node* carries, else None."""
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    entry = chain_entry(sub.func) or chain_entry(sub)
+                    if entry is not None:
+                        return entry
+            return None
+
+        def sink_name(node):
+            if not isinstance(node, ast.Call):
+                return None
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "print":
+                return "print"
+            if isinstance(func, ast.Attribute):
+                if func.attr in _OUTPUT_SINK_ATTRS:
+                    return func.attr
+                if func.attr in _OUTPUT_LOG_ATTRS:
+                    recv = func.value
+                    recv_name = recv.id if isinstance(recv, ast.Name) \
+                        else recv.attr if isinstance(recv, ast.Attribute) \
+                        else ""
+                    if "log" in recv_name.lower():
+                        return "logging." + func.attr
+                if func.attr in _OUTPUT_HTTP_ATTRS:
+                    recv = func.value
+                    recv_name = recv.id if isinstance(recv, ast.Name) \
+                        else recv.attr if isinstance(recv, ast.Attribute) \
+                        else ""
+                    if recv_name in ("requests", "httpx", "session",
+                                     "client", "conn", "connection"):
+                        return "http." + func.attr
+            return None
+
+        func_quals = []
+
+        def collect_funcs(node, qual):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                qual = qual + (node.name,)
+                if isinstance(node, (ast.FunctionDef,
+                                     ast.AsyncFunctionDef)):
+                    func_quals.append((node, ".".join(qual)))
+            for child in ast.iter_child_nodes(node):
+                collect_funcs(child, qual)
+
+        collect_funcs(tree, ())
+        for func_node, qual in func_quals:
+            tainted = {}  # variable name -> entry point
+            assigns = [n for n in ast.walk(func_node)
+                       if isinstance(n, (ast.Assign, ast.AnnAssign,
+                                         ast.AugAssign))]
+            for _round in range(len(assigns) + 1):
+                changed = False
+                for node in assigns:
+                    value = node.value
+                    if value is None:
+                        continue
+                    entry = source_entry(value)
+                    if entry is None:
+                        for sub in ast.walk(value):
+                            if isinstance(sub, ast.Name) \
+                                    and sub.id in tainted:
+                                entry = tainted[sub.id]
+                                break
+                    if entry is None:
+                        continue
+                    targets = node.targets if isinstance(
+                        node, ast.Assign) else [node.target]
+                    for target in targets:
+                        for sub in ast.walk(target):
+                            if isinstance(sub, ast.Name) \
+                                    and tainted.get(sub.id) != entry:
+                                tainted[sub.id] = entry
+                                changed = True
+                if not changed:
+                    break
+            if not tainted and source_entry(func_node) is None:
+                continue
+            for node in ast.walk(func_node):
+                sink = sink_name(node)
+                if sink is None:
+                    continue
+                entry = None
+                for arg in list(node.args) + [k.value
+                                              for k in node.keywords]:
+                    entry = source_entry(arg)
+                    if entry is not None:
+                        break
+                    for sub in ast.walk(arg):
+                        if isinstance(sub, ast.Name) \
+                                and sub.id in tainted:
+                            entry = tainted[sub.id]
+                            break
+                    if entry is not None:
+                        break
+                if entry is not None:
+                    record(qual, f"{entry}->{sink}", node.lineno)
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -701,13 +1193,10 @@ def scan_network_egress(root: Path | None = None) -> List[EgressSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def visit(node, qual):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
@@ -796,13 +1285,10 @@ def scan_process_spawns(root: Path | None = None) -> List[SpawnSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(SpawnSite(
@@ -897,13 +1383,10 @@ def scan_dynamic_loads(root: Path | None = None) -> List[DynamicSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(DynamicSite(
@@ -950,6 +1433,7 @@ _LBS_COMPUTED = "LBS-internal computed-attribute reflection (OPEN-G7: no live de
 
 # (relative path, mechanism) -> classification.  Exact pin of today's tree.
 KNOWN_COMPUTED_ATTR = {
+    ("w1/lbs/closure_batch1.py", "getattr"): _LBS_COMPUTED,
     ("w1/acceptance.py", "getattr"): _W1_COMPUTED,
     ("w1/admission.py", "getattr"): _W1_COMPUTED,
     ("w1/k13_evidence.py", "hasattr"): _W1_COMPUTED,
@@ -991,13 +1475,10 @@ def scan_computed_attribute_access(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(ComputedAttrSite(
@@ -1149,13 +1630,10 @@ def scan_filesystem_writes(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(FilesystemWriteSite(
@@ -1256,13 +1734,10 @@ def scan_env_access(root: Path | None = None) -> List[EnvAccessSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(EnvAccessSite(
@@ -1348,13 +1823,10 @@ def scan_operator_input(root: Path | None = None) -> List[OperatorInputSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(OperatorInputSite(
@@ -1439,13 +1911,10 @@ def scan_server_binds(root: Path | None = None) -> List[ServerBindSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(ServerBindSite(
@@ -1540,13 +2009,10 @@ def scan_database_access(root: Path | None = None) -> List[DatabaseAccessSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(DatabaseAccessSite(
@@ -1651,13 +2117,10 @@ def scan_background_dispatch(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(BackgroundDispatchSite(
@@ -1759,13 +2222,10 @@ def scan_console_output(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(ConsoleOutputSite(
@@ -1913,13 +2373,10 @@ def scan_logging_output(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(LoggingOutputSite(
@@ -2027,13 +2484,10 @@ def scan_http_responses(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(HttpResponseSite(
@@ -2179,13 +2633,10 @@ def scan_filesystem_reads(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(FilesystemReadSite(
@@ -2299,13 +2750,10 @@ def scan_deserialization(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Import/alias resolution: local name -> canonical module, and
         # bare imported function -> (module, attr).
         module_alias = {}
@@ -2415,13 +2863,10 @@ def scan_import_path(root: Path | None = None) -> List[ImportPathSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Alias resolution: local names bound to the sys module, to
         # sys.path itself, to the site module, and bare addsitedir.
         sys_names = {"sys"}
@@ -2583,13 +3028,10 @@ def scan_clock_access(root: Path | None = None) -> List[ClockAccessSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Alias resolution: local names bound to the time module, to
         # bare time functions, to the datetime module/classes.
         time_names = {"time"}
@@ -2717,13 +3159,10 @@ def scan_native_loads(root: Path | None = None) -> List[NativeLoadSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Alias resolution: ctypes module names, bare ctypes loaders,
         # cffi module names, bare FFI factories, and simple names
         # assigned an FFI() instance (invalidated on reassignment).
@@ -2859,13 +3298,10 @@ def scan_process_exits(root: Path | None = None) -> List[ProcessExitSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Alias resolution: module names per exit module, bare
         # from-imports, builtins aliases, and locally defined names
         # shadowing exit/quit/SystemExit.
@@ -3045,13 +3481,10 @@ def scan_entropy_generation(root: Path | None = None) -> List[EntropySite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Alias resolution: module names per entropy module, bare
         # from-imports, and numpy / numpy.random module names.
         module_names = {m: {m} for m in _ENTROPY_MODULE_ATTRS}
@@ -3173,13 +3606,10 @@ def scan_permission_mutation(root: Path | None = None) -> List[PermissionSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Alias resolution: module names and bare from-imports.
         module_names = {m: {m} for m in _PERMISSION_MODULE_ATTRS}
         bare = {}
@@ -3283,13 +3713,10 @@ def scan_archive_extraction(root: Path | None = None) -> List[ArchiveSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Alias resolution: shutil module names and bare from-imports
         # of unpack_archive / extract_zip_safely.
         shutil_names = {"shutil"}
@@ -3409,13 +3836,10 @@ def scan_tempfile_creation(root: Path | None = None) -> List[TempfileSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Alias resolution: tempfile/os module names and bare
         # from-imports of the creator functions.
         tempfile_names = {"tempfile"}
@@ -3523,13 +3947,10 @@ def scan_ipc_channels(root: Path | None = None) -> List[IpcSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # Alias resolution for the creator modules and bare imports.
         os_names = {"os"}
         socket_names = {"socket"}
@@ -3710,13 +4131,10 @@ def scan_tls_bypass(root: Path | None = None) -> List[TlsBypassSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         ssl_names = {"ssl"}
         bare = {}
         for node in ast.walk(tree):
@@ -3852,13 +4270,10 @@ def scan_weak_hash(root: Path | None = None) -> List[WeakHashSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         hashlib_names = {"hashlib"}
         bare = {}
         shadowed = set()
@@ -4006,13 +4421,10 @@ def scan_sql_string_building(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         sqlalchemy_names = {"sqlalchemy"}
         bare_text = set()
         shadowed = set()
@@ -4160,13 +4572,10 @@ def scan_unsafe_xml(root: Path | None = None) -> List[UnsafeXmlSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         # bound dotted prefix -> canonical module; bare name ->
         # (canonical module, entry point)
         bound = {}
@@ -4294,13 +4703,10 @@ def scan_shell_commands(root: Path | None = None) -> List[ShellCommandSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         bound = {}
         bare = {}
         shadowed = set()
@@ -4412,13 +4818,10 @@ def scan_weak_cipher(root: Path | None = None) -> List[WeakCipherSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         bound = {}
         bare = {}
         shadowed = set()
@@ -4544,13 +4947,10 @@ def scan_debug_hooks(root: Path | None = None) -> List[DebugHookSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         bound = {}
         bare = {}
         shadowed = set()
@@ -4685,13 +5085,10 @@ def scan_jwt_bypass(root: Path | None = None) -> List[JwtBypassSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         bound = {}
         bare = {}
         shadowed = set()
@@ -4850,13 +5247,10 @@ def scan_hardcoded_credentials(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(HardcodedCredentialSite(
@@ -5007,13 +5401,10 @@ def scan_cors_cookie(root: Path | None = None) -> List[CorsCookieSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(CorsCookieSite(
@@ -5169,6 +5560,7 @@ def scan_cors_cookie(root: Path | None = None) -> List[CorsCookieSite]:
 # of today's tree; any new bare-except site fails the
 # inventory.
 KNOWN_BARE_EXCEPT = {
+    ("w1/lbs/deployment.py", "except BaseException"): "LBS-internal OPEN-G7",
     ("agents/cache.py", "except:"): "legacy OPEN-G7",
     ("api_routes.py", "except:"): "legacy OPEN-G7",
     ("multiaudit.py", "except:"): "legacy OPEN-G7",
@@ -5214,13 +5606,10 @@ def scan_bare_except(root: Path | None = None) -> List[BareExceptSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         shadowed = set()
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef,
@@ -5271,7 +5660,7 @@ def scan_bare_except(root: Path | None = None) -> List[BareExceptSite]:
 # this scan; the shared scope exclusion (``web_ui.py``,
 # ``static_analysis/``, ``knowledge_base/``,
 # ``verification/``) also applies.  Current honest result
-# in scope: 101 sites in 46 path/mechanism keys, pinned
+# in scope: 98 sites in 45 path/mechanism keys, pinned
 # exactly below (mostly optional-import and best-effort
 # cleanup guards; pinned so new silent swallows cannot
 # creep in unreviewed).  Pinning does not close G7.
@@ -5321,7 +5710,6 @@ KNOWN_EXCEPTION_SWALLOW = {
     ("w1/adapters/batch_service.py", "except Exception: pass"): "legacy OPEN-G7",
     ("w1/api.py", "except Exception: pass"): "legacy OPEN-G7",
     ("w1/lbs/canonical.py", "except (ValueError, TypeError): pass"): "LBS-internal OPEN-G7",
-    ("w1/lbs/g7_route_inventory.py", "except Exception: pass"): "LBS-internal OPEN-G7",
     ("w1/lbs/sealing_worker.py", "except OSError: pass"): "LBS-internal OPEN-G7",
     ("w1/lbs/store.py", "except FileNotFoundError: pass"): "LBS-internal OPEN-G7",
     ("w1/transport.py", "except Exception: pass"): "legacy OPEN-G7",
@@ -5355,13 +5743,10 @@ def scan_exception_swallow(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(ExceptionSwallowSite(
@@ -5419,13 +5804,10 @@ def scan_assert_guards(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(AssertGuardSite(
@@ -5450,6 +5832,11 @@ def scan_assert_guards(
 
 
 KNOWN_INTROSPECTION = {
+    ("w1/lbs/closure_g2_local.py", "__class__ attribute"): "LBS-internal closure exercise type check, OPEN-G7",
+    ("w1/lbs/closure_g3_local.py", "__class__ attribute"): "LBS-internal closure exercise type check, OPEN-G7",
+    ("w1/lbs/closure_g4_local.py", "__class__ attribute"): "LBS-internal closure exercise type check, OPEN-G7",
+    ("w1/lbs/closure_g5_local.py", "__class__ attribute"): "LBS-internal closure exercise type check, OPEN-G7",
+    ("w1/lbs/closure_local_all.py", "__class__ attribute"): "LBS-internal closure exercise type check, OPEN-G7",
     ("mini_review.py", "globals() call"):
         "legacy non-LBS: reach module function shadowed by parameter, OPEN-G7",
     ("w1/k13_evidence.py", "dir() call"):
@@ -5507,13 +5894,10 @@ def scan_introspection(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(IntrospectionSite(
@@ -5623,13 +6007,10 @@ def scan_inspect_routes(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {"inspect"}
         bare_names = {}
         for node in ast.walk(tree):
@@ -5727,13 +6108,10 @@ def scan_warning_suppression(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {"warnings": {"warnings"},
                         "logging": {"logging"},
                         "sys": {"sys"}}
@@ -5904,13 +6282,10 @@ def scan_import_hooks(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         sys_names = {"sys"}
         importlib_names = {"importlib"}
         builtins_names = {"builtins"}
@@ -6107,13 +6482,10 @@ def scan_process_state(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: {name}
                         for name in _PROCESS_STATE_ENTRY_POINTS}
         bare_names = {}
@@ -6221,13 +6593,10 @@ def scan_execution_hooks(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: {name}
                         for name in _EXECUTION_HOOK_ENTRY_POINTS}
         bare_names = {}
@@ -6332,13 +6701,10 @@ def scan_finalizer_hooks(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: {name}
                         for name in ("weakref", "gc", "os")}
         bare_names = {}
@@ -6482,13 +6848,10 @@ def scan_monkeypatch(root: Path | None = None) -> List[MonkeypatchSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = set()
         class_names = set()
         builtins_names = {"builtins"}
@@ -6683,13 +7046,10 @@ def scan_code_compile(root: Path | None = None) -> List[CodeCompileSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: {name} for name in _COMPILE_MODULE_ATTRS}
         bare_names = {}
         shadowed = False
@@ -6820,13 +7180,10 @@ def scan_context_state(root: Path | None = None) -> List[ContextStateSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: {name} for name in _CONTEXT_ATTRS}
         bare_names = {}
         for node in ast.walk(tree):
@@ -6964,13 +7321,10 @@ def scan_fd_manipulation(root: Path | None = None) -> List[FdManipulationSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: {name} for name in _FD_ATTRS}
         bare_names = {}
         for node in ast.walk(tree):
@@ -7069,13 +7423,10 @@ def scan_global_state(root: Path | None = None) -> List[GlobalStateSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def visit(node, qual):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
@@ -7197,13 +7548,10 @@ def scan_sync_primitives(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: {name} for name in _SYNC_ATTRS}
         bare_names = {}
         for node in ast.walk(tree):
@@ -7260,6 +7608,8 @@ _LBS_DERIVATION = ("LBS-internal record derivation; altered-copy "
 
 # (relative path, mechanism) -> classification.  Exact pin of today's tree.
 KNOWN_RECORD_DERIVATION = {
+    ("w1/lbs/closure_batch2.py", "dataclasses.replace"): _LBS_DERIVATION,
+    ("w1/lbs/closure_batch3.py", "dataclasses.replace"): _LBS_DERIVATION,
     ("agents/llm_client.py", "dataclasses.replace"): _LEGACY_DERIVATION,
     ("telegram_bot.py", "dataclasses.replace"): _LEGACY_DERIVATION,
     ("w1/adapters/collection.py", "object.__setattr__"):
@@ -7337,13 +7687,10 @@ def scan_record_derivation(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: {name} for name in _DERIVATION_ATTRS}
         bare_names = {}
         for node in ast.walk(tree):
@@ -7474,13 +7821,10 @@ def scan_deferred_execution(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: {name} for name in _DEFERRED_ATTRS}
         bare_names = {}
         scheduler_names = {"scheduler", "sched"}
@@ -7559,6 +7903,8 @@ _LBS_CONTEXT_MANAGER = ("LBS-internal context manager; entry/exit "
 
 # (relative path, mechanism) -> classification.  Exact pin of today's tree.
 KNOWN_CONTEXT_MANAGER = {
+    ('w1/lbs/deployment.py', 'def __enter__'): _LBS_CONTEXT_MANAGER,
+    ('w1/lbs/deployment.py', 'def __exit__'): _LBS_CONTEXT_MANAGER,
     ('agents/llm_client.py', 'contextlib.contextmanager'): _LEGACY_CONTEXT_MANAGER,
     ('agents/pattern_learner.py', 'contextlib.contextmanager'): _LEGACY_CONTEXT_MANAGER,
     ('cli_display.py', 'contextlib.contextmanager'): _LEGACY_CONTEXT_MANAGER,
@@ -7656,13 +8002,10 @@ def scan_context_managers(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {"contextlib"}
         bare_names = {}
         stack_names = {"stack", "exit_stack"}
@@ -7869,13 +8212,10 @@ def scan_serialization(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: name for name in _SERIALIZATION_ATTRS}
         bare_names = {}
         for node in ast.walk(tree):
@@ -8011,13 +8351,10 @@ def scan_crypto_digest(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: name for name in _CRYPTO_DIGEST_ATTRS}
         bare_names = {}
         for node in ast.walk(tree):
@@ -8143,13 +8480,10 @@ def scan_signature_operations(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(SignatureOperationSite(
@@ -8186,9 +8520,9 @@ _LBS_LOSSY_TEXT = ("LBS-internal lossy text conversion; sealed-byte "
                    "fidelity effect unproven (OPEN-G7)")
 
 # (relative path, mechanism) -> classification.  Exact pin of today's tree.
-# The inventory module itself is the largest site: every scan reads source
-# with read_text(errors="ignore"), so a non-UTF-8 byte in a scanned file is
-# dropped before any scan sees it.  Pinned, not excused (OPEN-G7).
+# The inventory module itself no longer appears here: scans read source as
+# strict UTF-8 and fail closed (InventoryScanError) instead of dropping
+# non-UTF-8 bytes.  Pinned sites elsewhere are not excused (OPEN-G7).
 KNOWN_LOSSY_TEXT = {
     ('api_routes.py', 'decode errors=replace'): _LEGACY_LOSSY_TEXT,
     ('batch_audit.py', 'open errors=replace'): _LEGACY_LOSSY_TEXT,
@@ -8197,8 +8531,6 @@ KNOWN_LOSSY_TEXT = {
     ('hierarchical_base.py', 'encode errors=replace'): _LEGACY_LOSSY_TEXT,
     ('mini_review.py', 'read_text errors=replace'): _LEGACY_LOSSY_TEXT,
     ('telegram_bot.py', 'decode errors=replace'): _LEGACY_LOSSY_TEXT,
-    ('w1/lbs/g7_route_inventory.py', 'read_text errors=ignore'):
-        _LBS_LOSSY_TEXT,
     ('w1_ui.py', 'decode errors=replace'): _LEGACY_LOSSY_TEXT,
 }
 
@@ -8246,13 +8578,10 @@ def scan_lossy_text(root: Path | None = None) -> List[LossyTextSite]:
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line):
             found.append(LossyTextSite(
@@ -8406,13 +8735,10 @@ def scan_byte_decoding(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: name for name in _BYTE_DECODING_ATTRS}
         bare_names = {}
         for node in ast.walk(tree):
@@ -8471,6 +8797,7 @@ _LBS_JSON_DECODING = ("LBS-internal JSON decoding; sealed-record "
 
 # (relative path, mechanism) -> classification.  Exact pin of today's tree.
 KNOWN_JSON_DECODING = {
+    ('w1/lbs/deployment.py', 'json.loads'): _LBS_JSON_DECODING,
     ('agents/llm_client.py', 'json.loads'): _LEGACY_JSON_DECODING,
     ('agents/pattern_learner.py', 'json.JSONDecoder'): _LEGACY_JSON_DECODING,
     ('agents/pattern_learner.py', 'json.load'): _LEGACY_JSON_DECODING,
@@ -8570,13 +8897,10 @@ def scan_json_decoding(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: name for name in _JSON_DECODING_ATTRS}
         bare_names = {}
         for node in ast.walk(tree):
@@ -8635,6 +8959,9 @@ _LBS_NUMERIC_COERCION = ("LBS-internal numeric coercion; checked-value "
 
 # (relative path, mechanism) -> classification.  Exact pin of today's tree.
 KNOWN_NUMERIC_COERCION = {
+    ('w1/lbs/closure_batch2.py', 'bool()'): _LBS_NUMERIC_COERCION,
+    ('w1/lbs/closure_batch3.py', 'bool()'): _LBS_NUMERIC_COERCION,
+    ('w1/lbs/deployment.py', 'int()'): _LBS_NUMERIC_COERCION,
     ('_shared.py', 'int()'): _LEGACY_NUMERIC_COERCION,
     ('agents/ast_detector.py', 'bool()'): _LEGACY_NUMERIC_COERCION,
     ('agents/llm_client.py', 'int()'): _LEGACY_NUMERIC_COERCION,
@@ -8753,13 +9080,10 @@ def scan_numeric_coercion(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in str(fp) for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: name for name in _NUMERIC_COERCION_ATTRS}
         bare_names = {}
         shadowed = set()
@@ -8828,6 +9152,8 @@ _LBS_STRING_COERCION = ("LBS-internal string coercion; rendered-text "
 
 # (relative path, mechanism) -> classification.  Exact pin of today's tree.
 KNOWN_STRING_COERCION = {
+    ('w1/lbs/closure_batch6.py', 'repr()'): _LBS_STRING_COERCION,
+    ('w1/lbs/deployment.py', 'str()'): _LBS_STRING_COERCION,
     ('_shared.py', 'str()'): _LEGACY_STRING_COERCION,
     ('agents/llm_client.py', 'str()'): _LEGACY_STRING_COERCION,
     ('agents/pattern_learner.py', 'str()'): _LEGACY_STRING_COERCION,
@@ -8932,13 +9258,10 @@ def scan_string_coercion(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         shadowed = set()
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef,
@@ -9028,13 +9351,10 @@ def scan_boolean_coercion(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {name: name for name in _BOOLEAN_COERCION_ATTRS}
         bare_names = {}
         for node in ast.walk(tree):
@@ -9140,13 +9460,10 @@ def scan_identity_hash(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         shadowed = set()
         module_names = {"builtins"}
         bare_names = {}
@@ -9260,13 +9577,10 @@ def scan_operator_comparison(
                  "knowledge_base", "verification"}
     files = [fp for fp in sorted(base.rglob("*.py"))
              if not (set(fp.relative_to(base).parts) & skip_dirs)
-             and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+             and not _is_skipped(fp, base)]
     for fp in files:
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
         module_names = {"operator"}
         bare_names = {}
         for node in ast.walk(tree):
@@ -9329,7 +9643,7 @@ _BATCH_SKIP_DIRS = {"tests", ".git", "__pycache__", "benchmarks", "examples",
 def _batch_files(base):
     return [fp for fp in sorted(base.rglob("*.py"))
             if not (set(fp.relative_to(base).parts) & _BATCH_SKIP_DIRS)
-            and not any(sp in fp.as_posix() for sp in SKIP_PATTERNS)]
+            and not _is_skipped(fp, base)]
 
 
 def _batch_shadowed(tree):
@@ -9369,10 +9683,7 @@ def _run_batch_scan(root, known, site_cls, collect):
     found = []
     for fp in _batch_files(base):
         rel = fp.relative_to(base).as_posix()
-        try:
-            tree = ast.parse(fp.read_text(errors="ignore"))
-        except Exception:
-            continue
+        tree = _parse_python_file(fp, base)
 
         def record(qual, mechanism, line, rel=rel):
             found.append(site_cls(
@@ -9417,6 +9728,8 @@ _LBS_BATCH = "LBS-internal site; authority unproven (OPEN-G7)"
 # (relative path, mechanism) -> classification.  Exact pins of today's tree;
 # filled from the first scan run of this batch.
 KNOWN_ZIP_TRUNCATION = {
+    ("w1/lbs/closure_batch3.py", "zip() without strict=True"): _LBS_BATCH,
+    ("w1/lbs/closure_batch6.py", "zip() without strict=True"): _LBS_BATCH,
     ("analyzers/reentrancy_evidence.py", "zip() without strict=True"): _LEGACY_BATCH,
     ("mini_review.py", "zip() without strict=True"): _LEGACY_BATCH,
     ("w1/lbs/b2_binding.py", "zip() without strict=True"): _LBS_BATCH,
@@ -10297,6 +10610,7 @@ KNOWN_REPEATED_DESTRUCTURING_DEST = {
 KNOWN_NESTED_LOOP_CURSOR_REUSE = {
 }
 KNOWN_MISSING_LIST_SEPARATOR = {
+    ("w1/lbs/closure_g1_local.py", "adjacent string literals in list"): _LBS_BATCH,
 }
 KNOWN_ACCIDENTAL_SINGLETON_TUPLE = {
 }
@@ -10445,12 +10759,14 @@ def scan_missing_list_separator(
     found = []
     for fp in _batch_files(base):
         rel = fp.relative_to(base).as_posix()
+        text = _read_source_text(fp, base)
         try:
-            text = fp.read_text(errors="ignore")
             tokens = list(tokenize.generate_tokens(
                 io.StringIO(text).readline))
-        except Exception:
-            continue
+        except (tokenize.TokenError, SyntaxError, IndentationError) as exc:
+            raise InventoryScanError(
+                f"critical scan failed closed: cannot tokenize {rel}: "
+                f"{type(exc).__name__}: {exc}") from exc
         stack = []
         prev = None
         for tok in tokens:
@@ -15060,6 +15376,10 @@ def build_inventory() -> Dict[str, object]:
 
     # Build summary
     return {
+        "excluded_patterns": SKIP_PATTERNS,
+        "excluded_paths": excluded_paths(),
+        "critical_scanners": CRITICAL_SCANNER_NAMES,
+        "scan_limitations": SCAN_LIMITATIONS,
         "total_route_entries": len(route_entries),
         "model_bound_routes": len(model_routes),
         "non_model_bound_routes": len(non_model_routes),

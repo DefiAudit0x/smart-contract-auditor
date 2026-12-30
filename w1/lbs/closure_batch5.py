@@ -32,7 +32,11 @@ Local enforcement mechanisms only; no live delivery is performed:
   delivery does not erase the receipt; it is recorded so the
   delivered output stays reconcilable while further delivery stops.
   ``reconcile_ledger`` re-checks the whole ledger for receipts or
-  attempts that violate these rules.
+  attempts that violate these rules, including orphan attempts,
+  duplicate approvals, non-monotonic attempt times, and retries
+  that ran before their backoff was due. Identifiers carrying a
+  newline or pipe are rejected throughout, so they cannot forge
+  extra fields in the pipe-delimited approval/receipt digests.
 
 Digests here are the same local non-cryptographic checksum
 construction as Batch 4 (eight FNV-1a lanes), used only to bind and
@@ -70,8 +74,25 @@ def _is_uint(value):
     return type(value) is int and value >= 0
 
 
+def _has_delimiter(value):
+    # Approval/receipt digests are pipe-delimited and identifiers are
+    # recorded line-wise; an identifier carrying a newline, carriage
+    # return, or pipe could forge extra digest fields or records.
+    return "\n" in value or "\r" in value or "|" in value
+
+
 def _is_name(value):
-    return type(value) is str and len(value) > 0 and value == value.strip()
+    """Identifier: non-empty, stripped, delimiter-free."""
+    return (type(value) is str and len(value) > 0
+            and value == value.strip() and not _has_delimiter(value))
+
+
+def _is_reason(value):
+    # Free text, not an identifier: pipes are allowed, newlines are
+    # not, so a reason cannot forge extra ledger lines.
+    return (type(value) is str and len(value) > 0
+            and value == value.strip()
+            and "\n" not in value and "\r" not in value)
 
 
 def _digest_bytes(data):
@@ -133,9 +154,9 @@ def approval_problems(approval):
         return ["ReleaseApproval required"]
     problems = []
     if not _is_name(approval.release_id):
-        problems.append("release_id required")
+        problems.append("release_id required without newline or pipe")
     if not _is_name(approval.package_id):
-        problems.append("package_id required")
+        problems.append("package_id required without newline or pipe")
     if not _is_hex_digest(approval.manifest_digest):
         problems.append("manifest digest must be 64 lowercase hex chars")
     if not _is_hex_digest(approval.seal_digest):
@@ -143,9 +164,9 @@ def approval_problems(approval):
     if not _is_hex_digest(approval.package_digest):
         problems.append("package digest must be 64 lowercase hex chars")
     if not _is_name(approval.channel):
-        problems.append("channel required")
+        problems.append("channel required without newline or pipe")
     if not _is_name(approval.approver):
-        problems.append("approver required")
+        problems.append("approver required without newline or pipe")
     if (not _is_uint(approval.approved_at)
             or not _is_uint(approval.expires_at)
             or not approval.approved_at < approval.expires_at):
@@ -181,9 +202,9 @@ def approve_release(sealed, files, registry, *, release_id, channel,
     exact approved output is fixed here.
     """
     if not _is_name(release_id):
-        raise ValueError("release_id required")
+        raise ValueError("release_id required without newline or pipe")
     if not _is_name(channel):
-        raise ValueError("channel required")
+        raise ValueError("channel required without newline or pipe")
     if type(channels) is not tuple or len(channels) == 0:
         raise ValueError("declared channels required")
     for declared in channels:
@@ -192,7 +213,7 @@ def approve_release(sealed, files, registry, *, release_id, channel,
     if channel not in channels:
         raise ValueError("channel is not declared: " + channel)
     if not _is_name(approver):
-        raise ValueError("approver required")
+        raise ValueError("approver required without newline or pipe")
     if (not _is_uint(approved_at) or not _is_uint(expires_at)
             or not approved_at < expires_at):
         raise ValueError("approval must expire after approval instant")
@@ -284,11 +305,11 @@ def receipt_problems(receipt, approval=None):
         return ["DeliveryReceipt required"]
     problems = []
     if not _is_name(receipt.release_id):
-        problems.append("release_id required")
+        problems.append("release_id required without newline or pipe")
     if not _is_name(receipt.idempotency_key):
-        problems.append("idempotency_key required")
+        problems.append("idempotency_key required without newline or pipe")
     if not _is_name(receipt.channel):
-        problems.append("channel required")
+        problems.append("channel required without newline or pipe")
     if not _is_hex_digest(receipt.package_digest):
         problems.append("package digest must be 64 lowercase hex chars")
     if type(receipt.attempt_number) is not int or receipt.attempt_number < 1:
@@ -348,10 +369,10 @@ def add_approval(ledger, approval):
 
 def _revoke(ledger, subject, revoked_at, reason, releases):
     if not _is_name(subject):
-        raise ValueError("revocation subject required")
+        raise ValueError("revocation subject required without newline or pipe")
     if not _is_uint(revoked_at):
         raise ValueError("revoked_at must be a non-negative integer")
-    if not _is_name(reason):
+    if not _is_reason(reason):
         raise ValueError("revocation reason required")
     existing = ledger.revoked_releases if releases else ledger.revoked_channels
     for revocation in existing:
@@ -403,9 +424,9 @@ def attempt_delivery(ledger, *, release_id, idempotency_key,
         return DeliveryResult(DENIED, ledger, None, (reason,))
 
     if not _is_name(release_id):
-        return denied("release_id required")
+        return denied("release_id required without newline or pipe")
     if not _is_name(idempotency_key):
-        return denied("idempotency_key required")
+        return denied("idempotency_key required without newline or pipe")
     if not _is_hex_digest(output_digest):
         return denied("output digest must be 64 lowercase hex chars")
     if not _is_uint(now):
@@ -485,54 +506,226 @@ def attempt_delivery(ledger, *, release_id, idempotency_key,
     return DeliveryResult(DELIVERED, updated, receipt, ())
 
 
+def _attempt_problems(attempt):
+    if type(attempt) is not DeliveryAttempt:
+        return ["DeliveryAttempt required"]
+    problems = []
+    if not _is_name(attempt.release_id):
+        problems.append("release_id required without newline or pipe")
+    if not _is_name(attempt.idempotency_key):
+        problems.append("idempotency_key required without newline "
+                        "or pipe")
+    if (type(attempt.attempt_number) is not int
+            or attempt.attempt_number < 1):
+        problems.append("attempt_number must be a positive integer")
+    if not _is_hex_digest(attempt.output_digest):
+        problems.append("output digest must be 64 lowercase hex chars")
+    if not _is_uint(attempt.attempted_at):
+        problems.append("attempted_at must be a non-negative integer")
+    if attempt.transport_outcome not in (TRANSPORT_DELIVERED,
+                                         TRANSPORT_FAILED):
+        problems.append("unknown transport outcome")
+    return problems
+
+
+def _revocation_problems(revocation):
+    if type(revocation) is not Revocation:
+        return ["Revocation required"]
+    problems = []
+    if not _is_name(revocation.subject):
+        problems.append("revocation subject required without newline "
+                        "or pipe")
+    if not _is_uint(revocation.revoked_at):
+        problems.append("revoked_at must be a non-negative integer")
+    if not _is_reason(revocation.reason):
+        problems.append("revocation reason required")
+    return problems
+
+
 def reconcile_ledger(ledger):
     """Re-check the whole ledger; return a list of problems.
 
-    An empty list means every receipt binds to a consistent approval,
-    no idempotency key delivered twice, no release exceeded its
-    attempt budget, and no attempt ran after its release or channel
-    was revoked or outside its approval window. It proves nothing
-    about any real channel; live evidence remains OPEN-G7.
+    An empty list means: every approval is consistent and no
+    release_id carries duplicate approvals; every attempt and
+    receipt binds to an approval (no orphans); no idempotency key
+    is bound to two releases/outputs or delivered twice and no
+    release delivered more than once; each release's attempts are
+    numbered sequentially from 1, run at non-decreasing instants
+    (monotonic, no clock rollback), and respect the deterministic
+    retry backoff ``attempt_delivery`` enforces; every receipt
+    matches a delivered attempt and every delivered attempt has
+    its receipt, with no attempt after delivery; and no attempt
+    exceeded its budget, ran after its release or channel was
+    revoked, or ran outside its approval window. It proves
+    nothing about any real channel; live evidence remains OPEN-G7.
     """
+    if type(ledger) is not DeliveryLedger:
+        return ["DeliveryLedger required"]
     problems = []
-    seen_keys = []
+
+    approvals_by_id = {}
     for approval in ledger.approvals:
+        if type(approval) is not ReleaseApproval:
+            problems.append("approval entry is not a ReleaseApproval")
+            continue
         for problem in approval_problems(approval):
-            problems.append("approval " + approval.release_id
-                            + ": " + problem)
+            problems.append("approval %s: %s"
+                            % (approval.release_id, problem))
+        if approval.release_id in approvals_by_id:
+            problems.append("duplicate approval for release: %s"
+                            % (approval.release_id,))
+        else:
+            approvals_by_id[approval.release_id] = approval
+
+    revocations = {"release": [], "channel": []}
+    for label, entries in (("release", ledger.revoked_releases),
+                           ("channel", ledger.revoked_channels)):
+        seen_subjects = []
+        for revocation in entries:
+            for problem in _revocation_problems(revocation):
+                problems.append("%s revocation: %s" % (label, problem))
+            if type(revocation) is not Revocation:
+                continue
+            if revocation.subject in seen_subjects:
+                problems.append("duplicate %s revocation: %s"
+                                % (label, revocation.subject))
+            seen_subjects.append(revocation.subject)
+            revocations[label].append(revocation)
+
+    attempts_by_release = {}
+    key_bindings = {}
+    for attempt in ledger.attempts:
+        if type(attempt) is not DeliveryAttempt:
+            problems.append("attempt entry is not a DeliveryAttempt")
+            continue
+        for problem in _attempt_problems(attempt):
+            problems.append("attempt %s: %s"
+                            % (attempt.idempotency_key, problem))
+        if attempt.release_id not in approvals_by_id:
+            problems.append("orphan attempt without approval: %s"
+                            % (attempt.release_id,))
+        binding = (attempt.release_id, attempt.output_digest)
+        if attempt.idempotency_key in key_bindings:
+            if key_bindings[attempt.idempotency_key] != binding:
+                problems.append(
+                    "idempotency key bound to a different release "
+                    "or output: %s" % (attempt.idempotency_key,))
+        else:
+            key_bindings[attempt.idempotency_key] = binding
+        attempts_by_release.setdefault(attempt.release_id,
+                                       []).append(attempt)
+
+    receipts_by_release = {}
+    seen_keys = []
     for receipt in ledger.receipts:
-        approval = _find_approval(ledger, receipt.release_id)
+        if type(receipt) is not DeliveryReceipt:
+            problems.append("receipt entry is not a DeliveryReceipt")
+            continue
+        approval = approvals_by_id.get(receipt.release_id)
         if approval is None:
-            problems.append("receipt without approval: "
-                            + receipt.release_id)
+            problems.append("receipt without approval: %s"
+                            % (receipt.release_id,))
         for problem in receipt_problems(receipt, approval):
-            problems.append("receipt " + receipt.idempotency_key
-                            + ": " + problem)
+            problems.append("receipt %s: %s"
+                            % (receipt.idempotency_key, problem))
         if receipt.idempotency_key in seen_keys:
-            problems.append("idempotency key delivered twice: "
-                            + receipt.idempotency_key)
+            problems.append("idempotency key delivered twice: %s"
+                            % (receipt.idempotency_key,))
         seen_keys.append(receipt.idempotency_key)
-    for approval in ledger.approvals:
-        attempts = [attempt for attempt in ledger.attempts
-                    if attempt.release_id == approval.release_id]
-        if len(attempts) > approval.max_attempts:
-            problems.append("attempt budget exceeded: "
-                            + approval.release_id)
-        for attempt in attempts:
+        if receipt.release_id in receipts_by_release:
+            problems.append("release delivered more than once: %s"
+                            % (receipt.release_id,))
+        receipts_by_release.setdefault(receipt.release_id,
+                                       []).append(receipt)
+
+    for release_id, approval in approvals_by_id.items():
+        attempts = attempts_by_release.get(release_id, [])
+        receipts = receipts_by_release.get(release_id, [])
+        if (type(approval.max_attempts) is int
+                and len(attempts) > approval.max_attempts):
+            problems.append("attempt budget exceeded: " + release_id)
+        window_known = (_is_uint(approval.approved_at)
+                        and _is_uint(approval.expires_at))
+        delivered_seen = False
+        for index, attempt in enumerate(attempts):
+            if delivered_seen:
+                problems.append("attempt after delivery: "
+                                + release_id)
+            if attempt.transport_outcome == TRANSPORT_DELIVERED:
+                delivered_seen = True
+            if attempt.attempt_number != index + 1:
+                problems.append(
+                    "attempt numbers not sequential for release: "
+                    + release_id)
             if attempt.output_digest != approval.package_digest:
-                problems.append("attempt output differs from approval: "
-                                + approval.release_id)
-            if not approval.approved_at <= attempt.attempted_at < approval.expires_at:
+                problems.append("attempt output differs from "
+                                "approval: " + release_id)
+            if (window_known and _is_uint(attempt.attempted_at)
+                    and not approval.approved_at
+                    <= attempt.attempted_at < approval.expires_at):
                 problems.append("attempt outside approval window: "
-                                + approval.release_id)
-            for revocation in ledger.revoked_releases:
-                if (revocation.subject == approval.release_id
-                        and attempt.attempted_at >= revocation.revoked_at):
-                    problems.append("attempt after release revocation: "
-                                    + approval.release_id)
-            for revocation in ledger.revoked_channels:
-                if (revocation.subject == approval.channel
-                        and attempt.attempted_at >= revocation.revoked_at):
-                    problems.append("attempt after channel revocation: "
-                                    + approval.release_id)
+                                + release_id)
+            if index > 0:
+                previous = attempts[index - 1]
+                if (_is_uint(attempt.attempted_at)
+                        and _is_uint(previous.attempted_at)):
+                    if attempt.attempted_at < previous.attempted_at:
+                        problems.append(
+                            "non-monotonic attempt time for "
+                            "release: " + release_id)
+                    elif _is_uint(approval.retry_delay):
+                        # attempt_delivery: a retry is due at
+                        # last + retry_delay * len(prior attempts);
+                        # here len(prior) is this attempt's index.
+                        due = (previous.attempted_at
+                               + approval.retry_delay * index)
+                        if attempt.attempted_at < due:
+                            problems.append(
+                                "attempt before retry backoff due "
+                                "for release: " + release_id)
+            if _is_uint(attempt.attempted_at):
+                for revocation in revocations["release"]:
+                    if (revocation.subject == release_id
+                            and _is_uint(revocation.revoked_at)
+                            and attempt.attempted_at
+                            >= revocation.revoked_at):
+                        problems.append(
+                            "attempt after release revocation: "
+                            + release_id)
+                for revocation in revocations["channel"]:
+                    if (revocation.subject == approval.channel
+                            and _is_uint(revocation.revoked_at)
+                            and attempt.attempted_at
+                            >= revocation.revoked_at):
+                        problems.append(
+                            "attempt after channel revocation: "
+                            + release_id)
+        delivered = [attempt for attempt in attempts
+                     if attempt.transport_outcome
+                     == TRANSPORT_DELIVERED]
+        if len(delivered) > 1:
+            problems.append("multiple delivered attempts for "
+                            "release: " + release_id)
+        for receipt in receipts:
+            matched = any(
+                attempt.idempotency_key == receipt.idempotency_key
+                and attempt.attempt_number == receipt.attempt_number
+                and attempt.attempted_at == receipt.delivered_at
+                and attempt.output_digest == receipt.package_digest
+                for attempt in delivered)
+            if not matched:
+                problems.append(
+                    "receipt without matching delivered attempt: %s"
+                    % (receipt.idempotency_key,))
+        for attempt in delivered:
+            matched = any(
+                receipt.idempotency_key == attempt.idempotency_key
+                and receipt.attempt_number == attempt.attempt_number
+                and receipt.delivered_at == attempt.attempted_at
+                and receipt.package_digest == attempt.output_digest
+                for receipt in receipts)
+            if not matched:
+                problems.append(
+                    "delivered attempt without receipt: %s"
+                    % (attempt.idempotency_key,))
     return problems

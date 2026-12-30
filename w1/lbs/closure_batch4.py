@@ -46,8 +46,16 @@ def _is_uint(value):
     return type(value) is int and value >= 0
 
 
+def _has_delimiter(value):
+    # Canonical manifest/package encodings are newline- and
+    # pipe-delimited; an identifier or path carrying either delimiter
+    # (or a carriage return) could forge extra fields or lines.
+    return "\n" in value or "\r" in value or "|" in value
+
+
 def _is_name(value):
-    return type(value) is str and len(value) > 0 and value == value.strip()
+    return (type(value) is str and len(value) > 0
+            and value == value.strip() and not _has_delimiter(value))
 
 
 def _digest_bytes(data):
@@ -85,6 +93,8 @@ def _path_problems(path):
         problems.append("path must use forward slashes")
     if "\x00" in path:
         problems.append("path must not contain NUL")
+    if _has_delimiter(path):
+        problems.append("path must not contain newline or pipe")
     for segment in path.split("/"):
         if segment == "" or segment == "." or segment == "..":
             problems.append("path segments must be plain names")
@@ -134,9 +144,9 @@ def build_manifest(package_id, policy_version, files):
     invalid, duplicate, or empty package definition.
     """
     if not _is_name(package_id):
-        raise ValueError("package_id required")
+        raise ValueError("package_id required without newline or pipe")
     if not _is_name(policy_version):
-        raise ValueError("policy_version required")
+        raise ValueError("policy_version required without newline or pipe")
     if type(files) is not tuple or len(files) == 0:
         raise ValueError("package must contain at least one file")
     seen = []
@@ -161,7 +171,16 @@ def build_manifest(package_id, policy_version, files):
 
 
 def manifest_canonical_bytes(manifest):
-    """Canonical manifest bytes; identical inputs reproduce them."""
+    """Canonical manifest bytes; identical inputs reproduce them.
+
+    A presented manifest that fails manifest_problems (including a
+    newline/pipe in package_id, policy_version, or an entry path) is
+    refused rather than serialized, so a forged manifest cannot
+    inject extra canonical lines or fields.
+    """
+    problems = manifest_problems(manifest)
+    if problems:
+        raise ValueError("; ".join(problems))
     body = _manifest_body(manifest.package_id, manifest.policy_version,
                           manifest.entries)
     return (body + "\n" + manifest.manifest_digest + "\n").encode()
@@ -173,9 +192,9 @@ def manifest_problems(manifest):
         return ["Manifest required"]
     problems = []
     if not _is_name(manifest.package_id):
-        problems.append("package_id required")
+        problems.append("package_id required without newline or pipe")
     if not _is_name(manifest.policy_version):
-        problems.append("policy_version required")
+        problems.append("policy_version required without newline or pipe")
     if type(manifest.entries) is not tuple or len(manifest.entries) == 0:
         problems.append("manifest must contain at least one entry")
         return problems
@@ -228,7 +247,7 @@ def seal_package(manifest, registry, *, authority, sealed_at):
     if problems:
         raise ValueError("; ".join(problems))
     if not _is_name(authority):
-        raise ValueError("authority required")
+        raise ValueError("authority required without newline or pipe")
     if not _is_uint(sealed_at):
         raise ValueError("sealed_at must be a non-negative integer")
     decision = authorize(registry, authority, SEAL_SCOPE, sealed_at)
@@ -288,7 +307,7 @@ def verify_package(sealed, files, registry=None):
         return VerificationReport(REJECTED, ("SealedPackage required",))
     problems = manifest_problems(sealed.manifest)
     if not _is_name(sealed.authority):
-        problems.append("authority required")
+        problems.append("authority required without newline or pipe")
     if not _is_uint(sealed.sealed_at):
         problems.append("sealed_at must be a non-negative integer")
     if not _is_hex_digest(sealed.seal_digest):

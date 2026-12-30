@@ -4,26 +4,30 @@ Executes locally what can be executed without an independent
 reviewer, authenticated identities, or an owner adoption decision:
 a Batch 6 review subject binds one exact artifact digest and
 policy version, distinct reviewer labels must reach quorum on that
-exact digest, approvals recorded for changed content are stale,
+exact digest, policy version, and subject digest, approvals
+recorded for changed content or another policy are stale,
 the author label cannot review, one label counts once with its
 latest decision controlling, any current REJECT or
 REQUEST_CHANGES blocks, and a local adoption record is produced
 only when quorum is present together with an owner decision
-reference. An evidence bundle carrying this exercise at
-integration kind still leaves both G8 steps as gaps, because
-G8-1 and G8-2 each require independent evidence.
+reference and an explicit evaluated_at time. An evidence bundle
+carrying this exercise at integration kind still leaves both
+G8 steps as gaps, because G8-1 and G8-2 each require
+independent evidence.
 
 Known limitations, demonstrated not hidden: reviewer and owner
 identities are labels, so directly constructed approval records
-and any non-empty owner reference produce a local ADOPTED record;
-the same owner reference is not bound to one subject, digest, or
-policy; approvals do not bind the policy version or subject
-digest, so changing only the policy reuses them; evaluation does
-not recompute the subject digest, so a manually altered subject
-carrying the old digest is still evaluated; aliases count as
-distinct reviewers; and caller-supplied decision times have no
-trusted-time or future bound, so a future-dated approval can
-override an earlier rejection. The artifact digest is supplied
+carrying the subject's policy-version and subject-digest binding
+labels, together with any non-empty owner reference, produce a
+local ADOPTED record; the same owner reference is not bound to
+one subject, digest, or policy; and aliases count as distinct
+reviewers. Policy-only changes no longer reuse approvals,
+evaluation recomputes the subject digest so a manually altered
+subject carrying the old digest is not adopted, and a decision
+dated after the explicit evaluated_at is rejected and blocks
+instead of overriding an earlier rejection. Decision times and
+evaluated_at are still caller-supplied, with no trusted clock.
+The artifact digest is supplied
 by the caller and is not recomputed here from specification
 bytes. Independent review sign-off on the exact specification
 digest and later owner adoption remain required. D-ADOPTION
@@ -49,6 +53,7 @@ _SUBJECT_ID = "local-spec-review"
 _AUTHOR = "local-author"
 _POLICY = "policy-v1"
 _OWNER_REF = "local-owner-ref"
+_EVALUATED_AT = 1000
 _DIGEST = (
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -96,6 +101,12 @@ def _quorum(subject):
     )
 
 
+def _evaluate(subject, decisions, owner_ref=""):
+    return evaluate_adoption(
+        subject, decisions, owner_ref,
+        evaluated_at=_EVALUATED_AT)
+
+
 def _refused(call):
     try:
         call()
@@ -113,17 +124,21 @@ def run_local_exercise():
     try:
         subject = _subject()
         quorum = _quorum(subject)
-        adopted = evaluate_adoption(subject, quorum, _OWNER_REF)
+        adopted = _evaluate(subject, quorum, _OWNER_REF)
         other_subject = make_review_subject(
             "other-review", _DIGEST, _POLICY, _AUTHOR, 2)
         exact_ok = (
             adopted.status == ADOPTED
             and adopted.approvals == ("reviewer-a", "reviewer-b")
             and adopted.artifact_digest == _DIGEST
+            and adopted.evaluated_at == _EVALUATED_AT
             and evaluate_adoption(
+                subject, quorum, _OWNER_REF).status
+            == NOT_ADOPTED
+            and _evaluate(
                 subject, quorum[:1], _OWNER_REF).status
             == NOT_ADOPTED
-            and evaluate_adoption(
+            and _evaluate(
                 subject, _quorum(other_subject),
                 _OWNER_REF).status == NOT_ADOPTED)
 
@@ -131,8 +146,8 @@ def run_local_exercise():
         # approvals for the earlier digest are stale and cannot
         # ride on the changed subject, even with an owner ref.
         changed = _subject(digest=_CHANGED_DIGEST)
-        stale = evaluate_adoption(changed, quorum, _OWNER_REF)
-        explicit_stale = evaluate_adoption(
+        stale = _evaluate(changed, quorum, _OWNER_REF)
+        explicit_stale = _evaluate(
             subject,
             (record_review_decision(
                 subject, "reviewer-a", APPROVE, 10,
@@ -149,7 +164,8 @@ def run_local_exercise():
         # directly constructed author decision is filtered out.
         # Repeating one reviewer label cannot manufacture quorum.
         fabricated_author = ReviewDecision(
-            _SUBJECT_ID, _DIGEST, _AUTHOR, APPROVE, 12)
+            _SUBJECT_ID, _DIGEST, _AUTHOR, APPROVE, 12,
+            "", subject.policy_version, subject.subject_digest)
         duplicates = (
             _approval(subject, "reviewer-a", 10),
             _approval(subject, "reviewer-a", 11),
@@ -157,10 +173,10 @@ def run_local_exercise():
         author_ok = (
             _refused(lambda: record_review_decision(
                 subject, _AUTHOR, APPROVE, 10))
-            and evaluate_adoption(
+            and _evaluate(
                 subject, quorum[:1] + (fabricated_author,),
                 _OWNER_REF).status == NOT_ADOPTED
-            and evaluate_adoption(
+            and _evaluate(
                 subject, duplicates, _OWNER_REF).status
             == NOT_ADOPTED)
 
@@ -176,25 +192,25 @@ def run_local_exercise():
         changes_requested = quorum + (
             record_review_decision(
                 subject, "reviewer-c", REQUEST_CHANGES, 20),)
-        rejected_record = evaluate_adoption(
+        rejected_record = _evaluate(
             subject, rejected, _OWNER_REF)
         latest_ok = (
             rejected_record.status == NOT_ADOPTED
             and "reviewer-a: REJECT" in rejected_record.blockers
-            and evaluate_adoption(
+            and _evaluate(
                 subject, superseded, _OWNER_REF).status == ADOPTED
-            and evaluate_adoption(
+            and _evaluate(
                 subject, changes_requested,
                 _OWNER_REF).status == NOT_ADOPTED)
 
         # Quorum alone is not a local adoption record: a
         # non-empty owner decision reference is also required.
         owner_ok = (
-            evaluate_adoption(subject, quorum).status
+            _evaluate(subject, quorum).status
             == NOT_ADOPTED
-            and evaluate_adoption(
+            and _evaluate(
                 subject, quorum, "   ").status == NOT_ADOPTED
-            and evaluate_adoption(
+            and _evaluate(
                 subject, quorum, _OWNER_REF).status == ADOPTED)
 
         # This exercise is integration evidence. Both G8 steps
@@ -216,15 +232,21 @@ def run_local_exercise():
             and gaps["G8-2"].present_kinds == (EVIDENCE_KIND,))
 
         # Limitation: approval records can be constructed
-        # directly under invented reviewer labels. No identity,
-        # signature, or independent party is authenticated.
+        # directly under invented reviewer labels, copying the
+        # subject's policy-version and subject-digest binding
+        # labels. No identity, signature, or independent party
+        # is authenticated.
         forged_decisions = (
             ReviewDecision(_SUBJECT_ID, _DIGEST,
-                           "invented-reviewer-a", APPROVE, 10),
+                           "invented-reviewer-a", APPROVE, 10,
+                           "", subject.policy_version,
+                           subject.subject_digest),
             ReviewDecision(_SUBJECT_ID, _DIGEST,
-                           "invented-reviewer-b", APPROVE, 11),
+                           "invented-reviewer-b", APPROVE, 11,
+                           "", subject.policy_version,
+                           subject.subject_digest),
         )
-        forged = evaluate_adoption(
+        forged = _evaluate(
             subject, forged_decisions,
             "invented-owner-ref").status == ADOPTED
 
@@ -232,45 +254,46 @@ def run_local_exercise():
         # label. The same reference adopts a different subject
         # and digest; it is bound to neither.
         owner_unbound = (
-            evaluate_adoption(
+            _evaluate(
                 subject, quorum, _OWNER_REF).status == ADOPTED
-            and evaluate_adoption(
+            and _evaluate(
                 changed, _quorum(changed),
                 _OWNER_REF).status == ADOPTED)
 
-        # Limitation: decisions bind subject id and artifact
-        # digest, not policy version or subject digest. A
-        # policy-only change therefore reuses prior approvals.
+        # Decisions bind subject id, artifact digest, policy
+        # version, and subject digest, so a policy-only change
+        # makes prior approvals stale; this flag is False.
         policy_changed = _subject(policy="policy-v2")
         policy_reuse = (
             policy_changed.subject_digest != subject.subject_digest
-            and evaluate_adoption(
+            and _evaluate(
                 policy_changed, quorum,
                 _OWNER_REF).status == ADOPTED)
 
-        # Limitation: evaluation does not recompute the subject
-        # digest from subject fields. A manually altered subject
-        # retaining the original digest is still evaluated.
+        # Evaluation recomputes the subject digest from subject
+        # fields, so a manually altered subject retaining the
+        # original digest is not adopted; this flag is False.
         altered_subject = ReviewSubject(
             subject.subject_id, subject.artifact_digest,
             "policy-v2", "different-author", 1,
             subject.subject_digest)
-        subject_unverified = evaluate_adoption(
+        subject_unverified = _evaluate(
             altered_subject, quorum[:1],
             _OWNER_REF).status == ADOPTED
 
         # Limitation: distinct labels are treated as distinct
         # reviewers, so aliases for one party can reach quorum.
-        aliases = evaluate_adoption(
+        aliases = _evaluate(
             subject,
             (_approval(subject, "reviewer-a", 10),
              _approval(subject, "reviewer-a-alias", 11)),
             _OWNER_REF).status == ADOPTED
 
-        # Limitation: decision times are caller-supplied with
-        # no trusted clock or future bound. A future-dated
-        # approval supersedes an earlier rejection locally.
-        future_time = evaluate_adoption(
+        # A decision dated after the explicit evaluated_at is
+        # rejected and blocks, so it cannot supersede an
+        # earlier rejection; this flag is False. Both times
+        # remain caller-supplied, with no trusted clock.
+        future_time = _evaluate(
             subject,
             (record_review_decision(
                 subject, "reviewer-a", REJECT, 20),
@@ -311,12 +334,12 @@ def run_local_exercise():
     if policy_reuse:
         reasons.append(
             "policy-only change reuses prior approvals: "
-            "decisions do not bind policy version or subject "
-            "digest (OPEN-G8)")
+            "policy-version or subject-digest binding is not "
+            "enforced (OPEN-G8)")
     if subject_unverified:
         reasons.append(
             "altered subject carrying the original subject "
-            "digest is evaluated: subject digest is not "
+            "digest is adopted: subject digest is not "
             "recomputed during evaluation (OPEN-G8)")
     if aliases:
         reasons.append(
@@ -325,13 +348,15 @@ def run_local_exercise():
             "(OPEN-G8)")
     if future_time:
         reasons.append(
-            "future-dated approval supersedes rejection: "
-            "decision times are caller-supplied without trusted "
-            "time (OPEN-G8)")
+            "approval dated after evaluated_at supersedes "
+            "rejection: the explicit evaluation time is not "
+            "enforced (OPEN-G8)")
     reasons.append(
         "independent review sign-off on the exact specification "
         "digest and later owner adoption remain required; "
         "D-ADOPTION option A is deferral, not adoption; "
+        "decision times and evaluated_at are caller-supplied "
+        "without a trusted clock, and "
         "the caller-supplied artifact digest is not recomputed "
         "from specification bytes here, and this in-process "
         "exercise is not independent evidence (OPEN-G8)")
