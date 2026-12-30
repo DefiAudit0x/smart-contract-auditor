@@ -16,7 +16,7 @@ SOURCE = "local-clock-a"
 
 def capture(**over):
     fields = dict(capture_id="cap-1", source_ref="pkg-a",
-                  content_digest="digest-a", observed_at=1000,
+                  content_digest="d16e57a0", observed_at=1000,
                   expires_at=1100, clock_source=SOURCE,
                   uncertainty=2)
     fields.update(over)
