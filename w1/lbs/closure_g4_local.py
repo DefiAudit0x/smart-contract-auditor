@@ -84,7 +84,7 @@ def _capture(observed_at=1000, expires_at=1100, uncertainty=2,
              clock_source=_SOURCE):
     return CaptureRecord(
         capture_id="cap-1", source_ref="pkg-a",
-        content_digest="digest-a", observed_at=observed_at,
+        content_digest="d16e57a0", observed_at=observed_at,
         expires_at=expires_at, clock_source=clock_source,
         uncertainty=uncertainty)
 
