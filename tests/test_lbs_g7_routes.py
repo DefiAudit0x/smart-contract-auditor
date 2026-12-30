@@ -46,6 +46,23 @@ class TestG7RouteInventory(unittest.TestCase):
         self.assertGreater(inv['non_model_bound_routes'], 0, "Expected at least one non model-bound route")
         self.assertGreater(inv['model_provider_calls'], 0, "Expected at least one model provider call")
 
+        # Explicit scan scope output: excluded patterns/paths, critical
+        # scanners, and limitations are reported, not implicit.
+        from w1.lbs.g7_route_inventory import (
+            CRITICAL_SCANNER_NAMES, SCAN_LIMITATIONS, SKIP_PATTERNS)
+        from w1.lbs.closure_g7_local import INVENTORY_KEY_COVERAGE
+        self.assertEqual(inv['excluded_patterns'], SKIP_PATTERNS)
+        self.assertEqual(inv['critical_scanners'], CRITICAL_SCANNER_NAMES)
+        self.assertEqual(inv['scan_limitations'], SCAN_LIMITATIONS)
+        self.assertTrue(all('OPEN-G7' in x for x in SCAN_LIMITATIONS))
+        excluded = dict(inv['excluded_paths'])
+        self.assertEqual(excluded['web_ui.py'], 'web_ui.py')
+        self.assertEqual(
+            excluded['static_analysis/ast_analyzer.py'], 'static_analysis')
+        self.assertNotIn('w1/lbs/deployment.py', excluded)
+        # Every inventory key is documented exactly once in closure G7.
+        self.assertEqual(set(inv), set(INVENTORY_KEY_COVERAGE))
+
         # No boundary order failures
         self.assertEqual(
             len(inv['boundary_order_failures']),
@@ -332,7 +349,7 @@ class TestG7MechanicalScanCoverage(unittest.TestCase):
 
 
 class TestG7DirectProviderCallScan(unittest.TestCase):
-    """New direct provider calls under w1/ or agents/ must be classified."""
+    """New direct provider calls in the production tree must be classified."""
 
     def test_repo_direct_calls_all_classified(self):
         from w1.lbs.g7_route_inventory import scan_direct_provider_calls
@@ -358,12 +375,38 @@ class TestG7DirectProviderCallScan(unittest.TestCase):
              ("agents/validation.py", "validate_report",
               "call_model_with_fallback"),
              ("agents/validation.py", "self_critique",
+              "call_model_with_fallback"),
+             ("agentic_auditor.py", "analyze_project_agentic",
+              "call_model_with_fallback"),
+             ("api_routes.py", "api_fuzz", "call_model"),
+             ("api_routes.py", "api_fix", "call_model"),
+             ("auto_fix.py", "_apply_fix_to_code",
+              "call_model_with_fallback"),
+             ("diff_audit.py", "run_diff_audit",
+              "call_model_with_fallback"),
+             ("diff_auditor.py", "analyze_diff",
+              "call_model_with_fallback"),
+             ("hierarchical_base.py", "HierarchicalAuditor._run_agent",
+              "call_model_with_fallback"),
+             ("hierarchical_base.py", "HierarchicalAuditor._w1_call",
+              "call_model_with_fallback"),
+             ("invariant_generator.py", "generate_invariant_tests",
+              "call_model_with_fallback"),
+             ("move_audit.py", "move_hierarchical_audit.move_run_agent",
+              "call_model"),
+             ("multiaudit.py", "multi_audit", "call_model"),
+             ("proof_generator.py", "generate_poc",
+              "call_model_with_fallback"),
+             ("verify_findings.py", "verify_finding",
               "call_model_with_fallback")},
         )
-        # Pinning is not closing: every agents/ site stays a legacy bypass
-        # or provider-implementation dispatch with no LBS boundaries.
+        # Exact occurrence count: multiaudit call + callback reference and
+        # the two move_audit / pipeline repeats are separate sites.
+        self.assertEqual(len(calls), 29)
+        # Pinning is not closing: every legacy site stays a bypass or
+        # provider-implementation dispatch with no LBS boundaries.
         for d in calls:
-            if d.path.startswith("agents/"):
+            if not d.path.startswith("w1/"):
                 self.assertIn("OPEN-G7", d.classification)
 
     def test_inventory_fails_on_unclassified_bypass(self):
@@ -410,10 +453,11 @@ class TestG7OutputCallerScan(unittest.TestCase):
         self.assertTrue(callers, "scan found no output sites; scan is broken")
         self.assertEqual([o for o in callers if o.classification is None], [])
         self.assertTrue(all(o.path.startswith("w1/lbs/") for o in callers))
-        self.assertIn(("w1/lbs/export.py", "DeliveryPayload"),
-                      {(o.path, o.entry_point) for o in callers})
-        self.assertIn(("w1/lbs/delivery.py", "release"),
-                      {(o.path, o.entry_point) for o in callers})
+        self.assertEqual(
+            {(o.path, o.qualname, o.entry_point) for o in callers},
+            {("w1/lbs/delivery.py", "DeliveryPayload", "ReleasedRecord"),
+             ("w1/lbs/delivery.py", "deliver", "release"),
+             ("w1/lbs/export.py", "", "DeliveryPayload")})
 
     def test_external_caller_detected_unclassified(self):
         import tempfile
@@ -2337,7 +2381,7 @@ class TestG7BareExceptScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_BARE_EXCEPT))
-        self.assertEqual(len(sites), 19)
+        self.assertEqual(len(sites), 20)
 
     def test_unpinned_bare_except_detected_safe_ignored(self):
         import tempfile
@@ -2410,7 +2454,7 @@ class TestG7ExceptionSwallowScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_EXCEPTION_SWALLOW))
-        self.assertEqual(len(sites), 101)
+        self.assertEqual(len(sites), 98)
 
     def test_unpinned_exception_swallow_detected_safe_ignored(self):
         import tempfile
@@ -2529,7 +2573,7 @@ class TestG7IntrospectionScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_INTROSPECTION))
-        self.assertEqual(len(sites), 7)
+        self.assertEqual(len(sites), 12)
 
     def test_unpinned_introspection_detected_safe_ignored(self):
         import tempfile
@@ -3283,7 +3327,7 @@ class TestG7RecordDerivationScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_RECORD_DERIVATION))
-        self.assertEqual(len(sites), 52)
+        self.assertEqual(len(sites), 58)
 
     def test_unpinned_record_derivation_detected_safe_ignored(self):
         import tempfile
@@ -3395,7 +3439,7 @@ class TestG7ContextManagerScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_CONTEXT_MANAGER))
-        self.assertEqual(len(sites), 38)
+        self.assertEqual(len(sites), 40)
 
     def test_unpinned_context_manager_detected_safe_ignored(self):
         import tempfile
@@ -3605,7 +3649,7 @@ class TestG7LossyTextScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_LOSSY_TEXT))
-        self.assertEqual(len(sites), 82)
+        self.assertEqual(len(sites), 9)
 
     def test_unpinned_lossy_text_detected_safe_ignored(self):
         import tempfile
@@ -3709,7 +3753,7 @@ class TestG7JsonDecodingScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_JSON_DECODING))
-        self.assertEqual(len(sites), 77)
+        self.assertEqual(len(sites), 78)
 
     def test_unpinned_json_decoding_detected_safe_ignored(self):
         import tempfile
@@ -3760,7 +3804,7 @@ class TestG7NumericCoercionScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_NUMERIC_COERCION))
-        self.assertEqual(len(sites), 105)
+        self.assertEqual(len(sites), 109)
 
     def test_unpinned_numeric_coercion_detected_safe_ignored(self):
         import tempfile
@@ -3817,7 +3861,7 @@ class TestG7StringCoercionScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_STRING_COERCION))
-        self.assertEqual(len(sites), 258)
+        self.assertEqual(len(sites), 198)
 
     def test_unpinned_string_coercion_detected_safe_ignored(self):
         import tempfile
@@ -4024,7 +4068,7 @@ class TestG7ZipTruncationScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_ZIP_TRUNCATION))
-        self.assertEqual(len(sites), 18)
+        self.assertEqual(len(sites), 20)
 
     def test_unpinned_zip_truncation_detected_safe_ignored(self):
         import tempfile
@@ -4674,7 +4718,7 @@ class TestG7MissingListSeparatorScan(unittest.TestCase):
         self.assertEqual([s for s in sites if s.classification is None], [])
         self.assertEqual({(s.path, s.mechanism) for s in sites},
                          set(KNOWN_MISSING_LIST_SEPARATOR))
-        self.assertEqual(len(sites), 0)
+        self.assertEqual(len(sites), 1)
 
     def test_unpinned_missing_list_separator_detected_safe_ignored(self):
         import tempfile
@@ -8068,6 +8112,229 @@ class TestG7AstraBatch51Inventory(unittest.TestCase):
             self.assertEqual(
                 [f for f in inv["boundary_order_failures"]
                  if substr in f], [])
+
+
+class TestG7ScanScopeFailClosedAndCoverage(unittest.TestCase):
+    """Bounded G7 gaps: relative-parts skip, explicit exclusions,
+    fail-closed critical scanners, callback/re-export/leakage forms,
+    and BYPASS_KEYS coverage of every inventory key.  G7 stays OPEN;
+    Q6 stays GATE FAIL / DO NOT QUALIFY."""
+
+    def test_skip_patterns_match_relative_parts_only(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import _skip_pattern_for
+        with tempfile.TemporaryDirectory() as td:
+            # Ancestor components must not exclude the tree.
+            root = Path(td) / "static" / "examples" / "repo"
+            cases = {
+                "w1/lbs/deployment.py": None,
+                "w1/lbs/deploy.py": None,
+                "foo/static_helper.py": None,
+                "foo/templates_utils.py": None,
+                "tests/test_web_ui.py": None,
+                "web_ui.py": "web_ui.py",
+                "pkg/web_ui.py": "web_ui.py",
+                "deploy/x.py": "deploy",
+                "static/x.py": "static",
+                "static_analysis/x.py": "static_analysis",
+                "benchmarks/x.py": "benchmarks",
+                "knowledge_base/x.py": "knowledge_base",
+            }
+            for rel, expected in cases.items():
+                with self.subTest(rel=rel):
+                    self.assertEqual(
+                        _skip_pattern_for(root / rel, root), expected)
+
+    def test_excluded_paths_output_exact_synthetic(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import excluded_paths
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel in ("app.py", "web_ui.py", "deploy/x.py",
+                        "static_analysis/y.py",
+                        "w1/lbs/deployment.py"):
+                fp = root / rel
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text("x = 1\n")
+            self.assertEqual(
+                excluded_paths(root),
+                (("deploy/x.py", "deploy"),
+                 ("static_analysis/y.py", "static_analysis"),
+                 ("web_ui.py", "web_ui.py")))
+
+    def test_critical_scanners_fail_closed_on_parse_and_read_errors(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs import g7_route_inventory as g
+        # Every named critical scanner exists.
+        for name in g.CRITICAL_SCANNER_NAMES:
+            self.assertTrue(callable(getattr(g, name)), name)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "broken.py").write_text("def broken(:\n")
+            for name in g.CRITICAL_SCANNER_NAMES:
+                fn = getattr(g, name)
+                if name in ("scan_route_registrations",
+                            "scan_model_provider_calls"):
+                    continue  # no root param; covered via _parse below
+                with self.subTest(scanner=name, kind="syntax"):
+                    with self.assertRaises(g.InventoryScanError):
+                        fn(root)
+            (root / "broken.py").write_bytes(b"x = '\xff'\n")
+            for name in ("scan_direct_provider_calls",
+                         "scan_output_callers", "scan_network_egress",
+                         "scan_http_responses", "scan_logging_output"):
+                with self.subTest(scanner=name, kind="utf8"):
+                    with self.assertRaises(g.InventoryScanError):
+                        getattr(g, name)(root)
+            # Directory named *.py: read error, not a silent skip.
+            (root / "broken.py").unlink()
+            (root / "broken.py").mkdir()
+            with self.assertRaises(g.InventoryScanError):
+                g.scan_direct_provider_calls(root)
+            with self.assertRaises(g.InventoryScanError):
+                g._parse_python_file(root / "broken.py", root)
+
+    def test_direct_provider_callback_and_alias_forms_exact(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_direct_provider_calls
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "app.py").write_text(
+                "from agents.llm_client import call_model as cm\n"
+                "from agents import llm_client as lc\n"
+                "def go(pool, register):\n"
+                "    cm('m', 'p')\n"
+                "    fn = lc.call_model_with_fallback\n"
+                "    fn('p')\n"
+                "    pool.submit(cm, 'm')\n"
+                "    register(callback=lc._call_groq)\n"
+                "    handlers = [cm]\n"
+                "    return getattr(lc, 'async_call_model')\n"
+                "def make():\n"
+                "    return cm\n")
+            (root / "w1" / "lbs").mkdir(parents=True)
+            (root / "w1" / "lbs" / "deployment.py").write_text(
+                "def go():\n    return call_model('m', 'p')\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_x.py").write_text(
+                "def go():\n    return call_model('m', 'p')\n")
+            (root / "static_analysis").mkdir()
+            (root / "static_analysis" / "x.py").write_text(
+                "def go():\n    return call_model('m', 'p')\n")
+            calls = scan_direct_provider_calls(root)
+        self.assertEqual(
+            {(d.path, d.qualname, d.called, d.classification)
+             for d in calls},
+            {("app.py", "go", "call_model", None),
+             ("app.py", "go", "call_model_with_fallback", None),
+             ("app.py", "go", "_call_groq", None),
+             ("app.py", "go", "async_call_model", None),
+             ("app.py", "make", "call_model", None),
+             ("w1/lbs/deployment.py", "go", "call_model", None)})
+
+    def test_output_reexport_and_leakage_forms_exact(self):
+        import tempfile
+        from pathlib import Path
+        from w1.lbs.g7_route_inventory import scan_output_callers
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "pkg").mkdir()
+            (root / "pkg" / "__init__.py").write_text(
+                "from w1.lbs.delivery import deliver\n")
+            (root / "pkg" / "mod.py").write_text(
+                "from w1.lbs import export as ex\n"
+                "export_claim = ex.export_claim\n")
+            (root / "app.py").write_text(
+                "from pkg import deliver\n"
+                "from pkg.mod import export_claim\n"
+                "import w1.lbs.delivery\n"
+                "from w1 import lbs\n"
+                "def go(handler, logger, path, session):\n"
+                "    payload = deliver(store=None)\n"
+                "    logger.info(payload.report_bytes)\n"
+                "    handler.wfile.write(payload.report_bytes)\n"
+                "    path.write_text(str(payload))\n"
+                "    print(payload)\n"
+                "    session.post('https://x',"
+                " data=payload.report_bytes)\n"
+                "    text = export_claim(payload)\n"
+                "    logger.warning(text)\n"
+                "    w1.lbs.delivery.deliver(store=None)\n"
+                "    lbs.delivery.deliver(store=None)\n"
+                "    fn = getattr(lbs.delivery, 'deliver')\n"
+                "    return fn\n")
+            (root / "star.py").write_text(
+                "from w1.lbs.consent import *\n")
+            (root / "w1" / "lbs").mkdir(parents=True)
+            (root / "w1" / "lbs" / "ok.py").write_text(
+                "from ..lbs.delivery import deliver\n"
+                "def go(logger):\n"
+                "    payload = deliver(store=None)\n"
+                "    logger.info(payload)\n")
+            callers = scan_output_callers(root)
+        self.assertEqual(
+            {(o.path, o.qualname, o.entry_point,
+              o.classification is None) for o in callers},
+            {("pkg/__init__.py", "", "deliver", True),
+             ("pkg/mod.py", "", "export_claim", True),
+             ("app.py", "", "deliver", True),
+             ("app.py", "", "export_claim", True),
+             ("app.py", "go", "deliver->logging.info", True),
+             ("app.py", "go", "deliver->write", True),
+             ("app.py", "go", "deliver->write_text", True),
+             ("app.py", "go", "deliver->print", True),
+             ("app.py", "go", "deliver->http.post", True),
+             ("app.py", "go", "export_claim->logging.warning", True),
+             ("app.py", "go", "deliver", True),
+             ("star.py", "", "release", True),
+             ("star.py", "", "ReleasedRecord", True),
+             ("w1/lbs/ok.py", "", "deliver", False),
+             ("w1/lbs/ok.py", "go", "deliver->logging.info", False)})
+
+    def test_bypass_keys_cover_and_document_all_inventory_keys(self):
+        from types import SimpleNamespace
+        from w1.lbs.closure_g7_local import (
+            BYPASS_KEYS, COUNT_KEYS, ENFORCEMENT_FAIL, ENFORCEMENT_OK,
+            FAILURE_KEYS, INVENTORY_KEY_COVERAGE, NON_BYPASS_SITE_KEYS,
+            ROUTE_KEYS, SCOPE_KEYS, SITE_KEYS, evaluate_inventory)
+        categories = [SITE_KEYS, ROUTE_KEYS, COUNT_KEYS, FAILURE_KEYS,
+                      SCOPE_KEYS]
+        # Partition: disjoint, and together exactly the documented keys.
+        seen = []
+        for category in categories:
+            seen.extend(category)
+        self.assertEqual(len(seen), len(set(seen)))
+        self.assertEqual(set(seen), set(INVENTORY_KEY_COVERAGE))
+        self.assertTrue(set(BYPASS_KEYS) <= set(SITE_KEYS))
+        self.assertEqual(set(NON_BYPASS_SITE_KEYS),
+                         set(SITE_KEYS) - set(BYPASS_KEYS))
+        for key in BYPASS_KEYS:
+            self.assertIn("bypass", INVENTORY_KEY_COVERAGE[key])
+        # Undocumented key fails closed; Q6/steps unchanged.
+        inv = {key: [] for key in BYPASS_KEYS}
+        inv["boundary_order_failures"] = []
+        result = evaluate_inventory(inv)
+        self.assertEqual(result.enforcement, ENFORCEMENT_OK)
+        self.assertEqual(result.steps_closed, 0)
+        self.assertIn("DO NOT QUALIFY", result.q6)
+        inv["mystery_sites"] = []
+        result = evaluate_inventory(inv)
+        self.assertEqual(result.enforcement, ENFORCEMENT_FAIL)
+        self.assertEqual(result.undocumented_inventory_keys,
+                         ("mystery_sites",))
+        # Unclassified non-bypass site key also fails closed.
+        del inv["mystery_sites"]
+        inv["zip_truncation_sites"] = [
+            SimpleNamespace(classification=None)]
+        result = evaluate_inventory(inv)
+        self.assertEqual(result.enforcement, ENFORCEMENT_FAIL)
+        self.assertEqual(result.non_bypass_unclassified_sites, 1)
+        self.assertIn("zip_truncation_sites", result.checked_site_keys)
+
 
 
 if __name__ == "__main__":

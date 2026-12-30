@@ -39,6 +39,13 @@ class ClosingStep:
     required_evidence: str  # one of EVIDENCE_KINDS
     owner_decision: str = ""  # decision-register id, "" if none
     evidence_refs: tuple = ()
+    # Kind of each evidence ref, parallel to evidence_refs, when the
+    # register actually knows it. Empty means the refs carry no kind
+    # data in the register; a ref may instead declare its kind with
+    # a "<kind>:" prefix. Declared kinds are validated for
+    # CLOSED/INDEPENDENTLY_VERIFIED steps (see validate_register);
+    # undeclared refs are never upgraded by inference.
+    evidence_kinds: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -249,6 +256,33 @@ DECISION_REGISTER = (
 )
 
 
+def _evidence_strength(kind):
+    for index, known in enumerate(EVIDENCE_KINDS):
+        if known == kind:
+            return index
+    return -1
+
+
+def _declared_evidence_kinds(step):
+    """Evidence kinds the register actually carries for a step.
+
+    Sources, in order: the explicit ``evidence_kinds`` tuple, and
+    any evidence ref declaring its kind with a "<kind>:" prefix.
+    Refs without either carry no kind data and contribute nothing;
+    their kind is unknown, not assumed to satisfy the requirement.
+    """
+    kinds = []
+    if type(step.evidence_kinds) is tuple:
+        kinds.extend(step.evidence_kinds)
+    if type(step.evidence_refs) is tuple:
+        for ref in step.evidence_refs:
+            if type(ref) is str:
+                prefix, separator, _rest = ref.partition(":")
+                if separator and prefix in EVIDENCE_KINDS:
+                    kinds.append(prefix)
+    return kinds
+
+
 def validate_register(gates=GATE_REQUIREMENTS, decisions=DECISION_REGISTER):
     """Fail closed on any inconsistent register state. Returns problems."""
     problems = []
@@ -289,6 +323,39 @@ def validate_register(gates=GATE_REQUIREMENTS, decisions=DECISION_REGISTER):
                 problems.append(step.step_id + ": CLOSED without evidence refs")
             if step.status == INDEPENDENTLY_VERIFIED and not step.evidence_refs:
                 problems.append(step.step_id + ": verified without evidence refs")
+            if type(step.evidence_refs) is not tuple or any(
+                    type(ref) is not str or not ref
+                    for ref in step.evidence_refs):
+                problems.append(step.step_id +
+                                ": evidence refs must be non-empty strings")
+            if type(step.evidence_kinds) is not tuple:
+                problems.append(step.step_id + ": evidence kinds must be a tuple")
+            elif step.evidence_kinds and (
+                    type(step.evidence_refs) is not tuple or
+                    len(step.evidence_kinds) != len(step.evidence_refs)):
+                problems.append(step.step_id +
+                                ": evidence kinds do not match evidence refs")
+            for kind in _declared_evidence_kinds(step):
+                if kind not in EVIDENCE_KINDS:
+                    problems.append(step.step_id +
+                                    ": unknown declared evidence kind")
+            if step.status in (CLOSED, INDEPENDENTLY_VERIFIED) and \
+                    step.required_evidence in EVIDENCE_KINDS:
+                declared = [kind for kind in
+                            _declared_evidence_kinds(step)
+                            if kind in EVIDENCE_KINDS]
+                # Only when kind data is available: a step closed or
+                # verified on evidence declared weaker than required
+                # (e.g. synthetic for an independent requirement) is
+                # inconsistent. Undeclared refs carry no kind data to
+                # check and are not treated as qualifying by kind.
+                if declared and max(_evidence_strength(kind)
+                                    for kind in declared) < \
+                        _evidence_strength(step.required_evidence):
+                    problems.append(
+                        step.step_id + ": " + step.status +
+                        " on evidence weaker than required " +
+                        step.required_evidence)
     if len(set(step_ids)) != len(step_ids):
         problems.append("duplicate step id")
     for decision in decisions:
@@ -324,15 +391,23 @@ def closure_report(gates=GATE_REQUIREMENTS, decisions=DECISION_REGISTER):
         closed = sum(1 for s in gate.steps if s.status == CLOSED)
         total_steps += len(gate.steps)
         closed_steps += closed
+        step_rows = []
+        for s in gate.steps:
+            row = {"id": s.step_id, "title": s.title, "status": s.status,
+                   "required_evidence": s.required_evidence,
+                   "owner_decision": s.owner_decision or None,
+                   "evidence_refs": list(s.evidence_refs)}
+            # Only when kind data is actually carried, so the
+            # canonical register JSON is unchanged while no step
+            # declares evidence kinds.
+            if s.evidence_kinds:
+                row["evidence_kinds"] = list(s.evidence_kinds)
+            step_rows.append(row)
         gate_rows.append({
             "gate": gate.gate_id, "title": gate.title,
             "status": gate_status(gate),
             "steps_total": len(gate.steps), "steps_closed": closed,
-            "steps": [{"id": s.step_id, "title": s.title, "status": s.status,
-                       "required_evidence": s.required_evidence,
-                       "owner_decision": s.owner_decision or None,
-                       "evidence_refs": list(s.evidence_refs)}
-                      for s in gate.steps],
+            "steps": step_rows,
         })
     all_closed = len(gates) > 0 and all(r["status"] == CLOSED for r in gate_rows)
     return {
@@ -356,15 +431,39 @@ def closure_report(gates=GATE_REQUIREMENTS, decisions=DECISION_REGISTER):
     }
 
 
+_JSON_ESCAPES = {
+    '"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f",
+    "\n": "\\n", "\r": "\\r", "\t": "\\t",
+}
+
+
+def _json_string(value):
+    # Escape quotes, backslashes, and every control character, so
+    # register text carrying newlines/tabs/other controls still
+    # produces valid JSON instead of raw control bytes in a string.
+    parts = ['"']
+    for char in value:
+        escape = _JSON_ESCAPES.get(char)
+        if escape is not None:
+            parts.append(escape)
+        elif ord(char) < 0x20:
+            parts.append("\\u%04x" % ord(char))
+        else:
+            parts.append(char)
+    parts.append('"')
+    return "".join(parts)
+
+
 def _json_text(value, depth=0):
-    # Hand-rolled for the register's controlled ASCII data only; keeps
+    # Hand-rolled for the register's controlled data only; keeps
     # this module free of serialization entry points pinned elsewhere.
     pad = "  " * depth
     inner = "  " * (depth + 1)
     if isinstance(value, dict):
         if not value:
             return "{}"
-        items = [inner + '"' + key + '": ' + _json_text(value[key], depth + 1)
+        items = [inner + _json_string(key) + ": "
+                 + _json_text(value[key], depth + 1)
                  for key in sorted(value)]
         return "{\n" + ",\n".join(items) + "\n" + pad + "}"
     if isinstance(value, list):
@@ -378,9 +477,9 @@ def _json_text(value, depth=0):
         return "true" if value else "false"
     if isinstance(value, int):
         return "%d" % value
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return _json_string(value)
 
 
-def register_json():
+def register_json(gates=GATE_REQUIREMENTS, decisions=DECISION_REGISTER):
     """Canonical machine-readable register (checked against the .json file)."""
-    return _json_text(closure_report()) + "\n"
+    return _json_text(closure_report(gates, decisions)) + "\n"

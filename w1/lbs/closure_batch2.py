@@ -19,7 +19,12 @@ Local enforcement mechanisms only; no real authority is created:
   (Batch 1 shape) comes from a registered, unexpired, unrevoked
   producer scoped to its record type, under the current policy
   version, with a payload digest equal to a caller-recomputed digest.
-  It verifies no signature and recomputes no digest itself. Real
+  When an authority registry is supplied, the producer's registered
+  key_version must also be that authority's current root version, or
+  its previous root version inside the bounded rotation overlap, so
+  a producer registered under a retired root cannot ride on a grant
+  issued under a newer root. It verifies no signature and recomputes
+  no digest itself. Real
   producer evidence remains OPEN-G6. D-PRODUCERS option A was
   settled 2026-12-30 and closes no step.
 
@@ -275,19 +280,27 @@ class ProducerRegistry:
     current_policy_version: str = ""
 
 
-def register_producer(registry, producer):
+def producer_problems(producer):
     if type(producer) is not ProducerRegistration:
-        raise ValueError("ProducerRegistration required")
+        return ["ProducerRegistration required"]
+    problems = []
     if not _is_name(producer.producer_namespace):
-        raise ValueError("producer_namespace required")
+        problems.append("producer_namespace required")
     if not _unique_names(producer.record_types):
-        raise ValueError("record_types must be unique non-empty names")
+        problems.append("record_types must be unique non-empty names")
     if type(producer.key_version) is not int or producer.key_version < 1:
-        raise ValueError("key_version must be a positive integer")
+        problems.append("key_version must be a positive integer")
     if (not _is_uint(producer.registered_at)
             or not _is_uint(producer.expires_at)
             or not producer.registered_at < producer.expires_at):
-        raise ValueError("producer must expire after registration")
+        problems.append("producer must expire after registration")
+    return problems
+
+
+def register_producer(registry, producer):
+    problems = producer_problems(producer)
+    if problems:
+        raise ValueError(problems[0])
     for existing in registry.producers:
         if existing.producer_namespace == producer.producer_namespace:
             raise ValueError("duplicate producer_namespace")
@@ -311,11 +324,17 @@ def enforce_producer(registry, header, *, now, recomputed_digest,
     ``recomputed_digest`` is the caller's independent recomputation of
     the payload digest; this function only compares it. When an
     AuthorityRegistry and required_scope are given, the producer
-    namespace must also hold a live grant for that scope.
+    namespace must also hold a live grant for that scope and the
+    producer's registered key_version must be the authority's current
+    root version (or its previous root version inside the bounded
+    rotation overlap). Without an authority there is no root version
+    to bind the producer key_version to, so that check cannot run.
     """
     problems = validate_envelope_header(header)
     if problems:
         return Decision(DENIED, tuple(problems))
+    if type(registry) is not ProducerRegistry:
+        return Decision(DENIED, ("ProducerRegistry required",))
     if not _is_uint(now):
         return Decision(DENIED, ("now must be a non-negative integer",))
     if header.issued_at > now:
@@ -331,10 +350,15 @@ def enforce_producer(registry, header, *, now, recomputed_digest,
         return Decision(DENIED, ("producer revoked",))
     producer = None
     for candidate in registry.producers:
-        if candidate.producer_namespace == header.producer_namespace:
+        if (type(candidate) is ProducerRegistration
+                and candidate.producer_namespace
+                == header.producer_namespace):
             producer = candidate
     if producer is None:
         return Decision(DENIED, ("producer not registered",))
+    producer_defects = producer_problems(producer)
+    if producer_defects:
+        return Decision(DENIED, tuple(producer_defects))
     if header.record_type not in producer.record_types:
         return Decision(DENIED, ("producer not scoped to record type",))
     if now < producer.registered_at:
@@ -347,8 +371,34 @@ def enforce_producer(registry, header, *, now, recomputed_digest,
         if authority is None or required_scope is None:
             return Decision(DENIED, ("authority and required_scope "
                                      "must be given together",))
+        if type(authority) is not AuthorityRegistry:
+            return Decision(DENIED, ("AuthorityRegistry required",))
+        if (type(authority.root_version) is not int
+                or authority.root_version < 1
+                or (authority.previous_root_version is not None
+                    and (type(authority.previous_root_version) is not int
+                         or authority.previous_root_version < 1))
+                or (authority.overlap_until is not None
+                    and not _is_uint(authority.overlap_until))):
+            return Decision(DENIED, ("authority registry is not "
+                                     "consistent",))
+        for grant in authority.grants:
+            if grant_problems(grant):
+                return Decision(DENIED, ("authority registry is not "
+                                         "consistent",))
         grant_decision = authorize(authority, header.producer_namespace,
                                    required_scope, now)
         if not grant_decision.allowed:
             return Decision(DENIED, grant_decision.reasons)
+        if producer.key_version == authority.root_version:
+            pass
+        elif (producer.key_version == authority.previous_root_version
+                and authority.overlap_until is not None
+                and now < authority.overlap_until):
+            pass
+        else:
+            return Decision(
+                DENIED,
+                ("producer key_version is not the current authority "
+                 "root version",))
     return Decision(ALLOWED, ("producer " + header.producer_namespace,))

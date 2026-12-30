@@ -15,6 +15,7 @@ from w1.lbs.closure_batch5 import (
     FAILED_RETRYABLE,
     TRANSPORT_DELIVERED,
     TRANSPORT_FAILED,
+    DeliveryAttempt,
     DeliveryLedger,
     add_approval,
     approval_problems,
@@ -250,6 +251,111 @@ class RevocationTests(unittest.TestCase):
         problems = reconcile_ledger(revoked)
         self.assertIn("attempt after release revocation: rel-1",
                       problems)
+
+
+class DelimiterTests(unittest.TestCase):
+    def test_newline_and_pipe_rejected_in_approval_identifiers(self):
+        for bad in ("rel\n1", "rel\r1", "rel|1"):
+            with self.assertRaises(ValueError):
+                approval(release_id=bad)
+            with self.assertRaises(ValueError):
+                approval(approver=bad)
+        with self.assertRaises(ValueError):
+            approval(channel="stable|evil",
+                     channels=("stable|evil",))
+        approved = approval()
+        for forged in (replace(approved, package_id="pkg|evil"),
+                       replace(approved, channel="stable\nevil")):
+            self.assertTrue(approval_problems(forged))
+
+    def test_newline_and_pipe_rejected_in_attempt_and_revocation(self):
+        ledger = ledger_with_approval()
+        for bad in ("key\n1", "key|1"):
+            result = attempt(ledger, key=bad)
+            self.assertEqual(result.outcome, DENIED)
+            self.assertEqual(result.ledger.attempts, ())
+        result = attempt(ledger, release_id="rel|1")
+        self.assertEqual(result.outcome, DENIED)
+        with self.assertRaises(ValueError):
+            revoke_release(ledger, "rel|1", revoked_at=250,
+                           reason="withdrawn")
+        with self.assertRaises(ValueError):
+            revoke_channel(ledger, "stable\nevil", revoked_at=250,
+                           reason="closed")
+
+
+class ReconcileTests(unittest.TestCase):
+    def test_orphan_attempt_flagged(self):
+        ledger = ledger_with_approval()
+        orphan = DeliveryAttempt(
+            "rel-x", "key-x", 1, ledger.approvals[0].package_digest,
+            300, TRANSPORT_FAILED)
+        forged = replace(ledger, attempts=(orphan,))
+        self.assertIn("orphan attempt without approval: rel-x",
+                      reconcile_ledger(forged))
+
+    def test_duplicate_approval_flagged(self):
+        ledger = ledger_with_approval()
+        forged = replace(
+            ledger, approvals=ledger.approvals + ledger.approvals)
+        self.assertIn("duplicate approval for release: rel-1",
+                      reconcile_ledger(forged))
+
+    def test_non_monotonic_attempt_time_flagged(self):
+        first = attempt(ledger_with_approval(),
+                        outcome=TRANSPORT_FAILED)
+        rolled = DeliveryAttempt(
+            "rel-1", "key-1", 2,
+            first.ledger.approvals[0].package_digest, 299,
+            TRANSPORT_FAILED)
+        forged = replace(first.ledger,
+                         attempts=first.ledger.attempts + (rolled,))
+        self.assertIn("non-monotonic attempt time for release: "
+                      "rel-1", reconcile_ledger(forged))
+
+    def test_attempt_before_backoff_due_flagged(self):
+        first = attempt(ledger_with_approval(),
+                        outcome=TRANSPORT_FAILED)
+        early = DeliveryAttempt(
+            "rel-1", "key-1", 2,
+            first.ledger.approvals[0].package_digest, 330,
+            TRANSPORT_FAILED)
+        forged = replace(first.ledger,
+                         attempts=first.ledger.attempts + (early,))
+        problems = reconcile_ledger(forged)
+        self.assertIn("attempt before retry backoff due for "
+                      "release: rel-1", problems)
+        self.assertNotIn("non-monotonic attempt time for release: "
+                         "rel-1", problems)
+        # The same retry at the due instant reconciles cleanly.
+        due = replace(early, attempted_at=360)
+        clean = replace(first.ledger,
+                        attempts=first.ledger.attempts + (due,))
+        self.assertEqual(reconcile_ledger(clean), [])
+
+    def test_attempt_number_gap_flagged(self):
+        ledger = ledger_with_approval()
+        gap = DeliveryAttempt(
+            "rel-1", "key-1", 2, ledger.approvals[0].package_digest,
+            300, TRANSPORT_FAILED)
+        forged = replace(ledger, attempts=(gap,))
+        self.assertIn("attempt numbers not sequential for release: "
+                      "rel-1", reconcile_ledger(forged))
+
+    def test_receipt_and_delivered_attempt_must_match(self):
+        delivered = attempt(ledger_with_approval())
+        no_attempt = replace(delivered.ledger, attempts=())
+        self.assertIn("receipt without matching delivered attempt: "
+                      "key-1", reconcile_ledger(no_attempt))
+        no_receipt = replace(delivered.ledger, receipts=())
+        self.assertIn("delivered attempt without receipt: key-1",
+                      reconcile_ledger(no_receipt))
+        second = replace(delivered.receipt, idempotency_key="key-2")
+        twice = replace(
+            delivered.ledger,
+            receipts=delivered.ledger.receipts + (second,))
+        self.assertIn("release delivered more than once: rel-1",
+                      reconcile_ledger(twice))
 
 
 if __name__ == "__main__":

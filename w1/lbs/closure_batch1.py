@@ -4,13 +4,18 @@ Three definition-only pieces, no authority created by any of them:
 
 - K13 provider MATCH contract: typed MATCH / MISMATCH / INCONCLUSIVE
   evaluation of a provider response against required variants and
-  constraints. The owner settled D-K13-STANDARD option A on
+  constraints. Contract and response both carry a mandatory
+  stage / subject / nonce binding, so a response bound to one
+  stage, subject, or challenge nonce cannot be replayed for
+  another. The owner settled D-K13-STANDARD option A on
   2026-12-30; provider evidence is still required, and ambiguous
-  or incomplete responses never
-  become MATCH.
+  or incomplete responses never become MATCH.
 - G9 policy migration dry-run: versioned policy rules and a dry-run
-  compatibility report over records. There is deliberately no apply
-  function; a dry run mutates nothing and authorizes no migration.
+  compatibility report over records. Empty required values, every
+  copy of a duplicated record id, and unknown fields on
+  target-version records (unless the policy allows unknown fields)
+  are blocked. There is deliberately no apply function; a dry run
+  mutates nothing and authorizes no migration.
   D-COMPAT-POLICY option A was settled 2026-12-30; the actual
   signed policy and independent review are still required.
 - G6 successor envelope definitions: the header fields every successor
@@ -57,6 +62,13 @@ class K13Contract:
     required: tuple = ()  # of VariantRequirement
     allow_extra_variants: bool = False
     require_evidence: bool = True
+    # Mandatory binding: the exact stage, subject, and challenge
+    # nonce this contract instance is issued for. All three must be
+    # non-empty strings and the response must echo them exactly;
+    # there is no unbound MATCH.
+    stage_id: str = ""
+    subject_id: str = ""
+    nonce: str = ""
 
 
 @dataclass(frozen=True)
@@ -66,6 +78,11 @@ class ProviderResponse:
     variants: tuple = ()  # of ProviderVariant
     complete: bool = False
     evidence_refs: tuple = ()
+    # Mandatory binding echo; see K13Contract. A response bound to a
+    # different stage, subject, or nonce is a replay, never a MATCH.
+    stage_id: str = ""
+    subject_id: str = ""
+    nonce: str = ""
 
 
 @dataclass(frozen=True)
@@ -76,13 +93,25 @@ class K13Decision:
     extra_variants: tuple = ()
 
 
+def _is_nonempty_str(value):
+    return type(value) is str and value != "" and value == value.strip()
+
+
 def _constraint_map(constraints):
-    """name -> value, or None on duplicate names / malformed entries."""
+    """name -> value, or None on duplicate names / malformed entries.
+
+    Strict types: a tuple of Constraint with a non-empty string name
+    and a string value. Anything else is malformed, never coerced.
+    """
+    if type(constraints) is not tuple:
+        return None
     result = {}
     for item in constraints:
         if type(item) is not Constraint:
             return None
-        if not item.name or item.name in result:
+        if not _is_nonempty_str(item.name) or item.name in result:
+            return None
+        if type(item.value) is not str:
             return None
         result[item.name] = item.value
     return result
@@ -92,11 +121,22 @@ def _contract_problems(contract):
     problems = []
     if type(contract) is not K13Contract:
         return ["contract type required"]
-    if not contract.contract_version:
+    if not _is_nonempty_str(contract.contract_version):
         problems.append("contract version required")
+    if type(contract.allow_extra_variants) is not bool:
+        problems.append("allow_extra_variants must be bool")
+    if type(contract.require_evidence) is not bool:
+        problems.append("require_evidence must be bool")
+    for field in ("stage_id", "subject_id", "nonce"):
+        if not _is_nonempty_str(getattr(contract, field)):
+            problems.append("contract binding required: " + field)
+    if type(contract.required) is not tuple:
+        problems.append("required variants must be a tuple")
+        return problems
     seen = []
     for req in contract.required:
-        if type(req) is not VariantRequirement or not req.variant_id:
+        if type(req) is not VariantRequirement or \
+                not _is_nonempty_str(req.variant_id):
             problems.append("malformed variant requirement")
             continue
         if req.variant_id in seen:
@@ -113,9 +153,14 @@ def evaluate_k13(contract, response):
     MATCH requires: compatible contract version, a complete response,
     every required variant present with every required constraint
     satisfied, no extra variants unless allowed, no unknown
-    constraints, and evidence references when the contract requires
-    them. Incomplete or ambiguous input is INCONCLUSIVE, never MATCH.
-    A complete response that contradicts the contract is MISMATCH.
+    constraints, evidence references when the contract requires
+    them, and an exact stage / subject / nonce binding echo.
+    Field types are strict: provider identity and every evidence
+    reference must be non-empty strings and ``complete`` must be a
+    bool; truthy substitutes are malformed, never coerced.
+    Incomplete or ambiguous input is INCONCLUSIVE, never MATCH.
+    A response bound to a different stage, subject, or nonce is a
+    replay and is MISMATCH, as is any other complete contradiction.
     """
     problems = _contract_problems(contract)
     if problems:
@@ -125,16 +170,39 @@ def evaluate_k13(contract, response):
     if not contract.required:
         return K13Decision(INCONCLUSIVE,
                            ("empty required set cannot prove MATCH",))
-    if not response.provider_id:
-        return K13Decision(INCONCLUSIVE, ("provider identity absent",))
+    if not _is_nonempty_str(response.provider_id):
+        return K13Decision(INCONCLUSIVE,
+                           ("provider identity absent or malformed",))
+    if type(response.contract_version) is not str:
+        return K13Decision(INCONCLUSIVE,
+                           ("contract version malformed",))
     if response.contract_version != contract.contract_version:
         return K13Decision(MISMATCH, ("contract version incompatible",))
+    if type(response.complete) is not bool:
+        return K13Decision(INCONCLUSIVE, ("complete must be bool",))
+    if type(response.evidence_refs) is not tuple or any(
+            not _is_nonempty_str(ref) for ref in response.evidence_refs):
+        return K13Decision(INCONCLUSIVE,
+                           ("evidence references malformed",))
     if contract.require_evidence and not response.evidence_refs:
         return K13Decision(INCONCLUSIVE, ("evidence references absent",))
+    binding = (response.stage_id, response.subject_id, response.nonce)
+    if any(not _is_nonempty_str(part) for part in binding):
+        return K13Decision(
+            INCONCLUSIVE,
+            ("stage/subject/nonce binding absent or malformed",))
+    if binding != (contract.stage_id, contract.subject_id,
+                   contract.nonce):
+        return K13Decision(
+            MISMATCH,
+            ("stage/subject/nonce binding mismatch: replay refused",))
+    if type(response.variants) is not tuple:
+        return K13Decision(INCONCLUSIVE, ("variants must be a tuple",))
 
     offered = {}
     for variant in response.variants:
-        if type(variant) is not ProviderVariant or not variant.variant_id:
+        if type(variant) is not ProviderVariant or \
+                not _is_nonempty_str(variant.variant_id):
             return K13Decision(INCONCLUSIVE, ("malformed provider variant",))
         if variant.variant_id in offered:
             return K13Decision(
@@ -154,6 +222,11 @@ def evaluate_k13(contract, response):
             inconclusive = True
     if extra and not contract.allow_extra_variants:
         reasons.append("extra variants not allowed: " + ", ".join(extra))
+    for variant_id in extra:
+        if _constraint_map(offered[variant_id].constraints) is None:
+            reasons.append("malformed constraints offered for: "
+                           + variant_id)
+            inconclusive = True
 
     for req in contract.required:
         variant = offered.get(req.variant_id)
@@ -200,6 +273,7 @@ K13_CONFORMANCE_CASES = (
     "constraint-absent-complete", "constraint-absent-incomplete",
     "constraint-unsatisfied", "unknown-constraint",
     "incomplete-response", "malformed-variant",
+    "binding-absent", "binding-mismatch-replay", "strict-field-types",
 )
 
 # ----------------------------------------------------------------- G9
@@ -253,17 +327,38 @@ class MigrationReport:
         return total
 
 
+def _field_name_list(value):
+    """List of field names, or None if not a tuple of non-empty strs."""
+    if type(value) is not tuple:
+        return None
+    names = []
+    for name in value:
+        if not _is_nonempty_str(name):
+            return None
+        names.append(name)
+    return names
+
+
 def validate_migration_policy(policy):
     """Fail closed on a self-contradictory policy. Returns problems."""
     if type(policy) is not MigrationPolicy:
         return ["MigrationPolicy required"]
     problems = []
-    if not policy.from_version or not policy.to_version:
+    if not _is_nonempty_str(policy.from_version) or \
+            not _is_nonempty_str(policy.to_version):
         problems.append("policy versions required")
-    if policy.from_version == policy.to_version:
+    elif policy.from_version == policy.to_version:
         problems.append("migration versions must differ")
-    required = list(policy.required_fields)
-    dropped = list(policy.dropped_fields)
+    if type(policy.allow_unknown_fields) is not bool:
+        problems.append("allow_unknown_fields must be bool")
+    required = _field_name_list(policy.required_fields)
+    if required is None:
+        problems.append("required fields must be non-empty strings")
+        required = []
+    dropped = _field_name_list(policy.dropped_fields)
+    if dropped is None:
+        problems.append("dropped fields must be non-empty strings")
+        dropped = []
     if len(set(required)) != len(required):
         problems.append("duplicate required field")
     if len(set(dropped)) != len(dropped):
@@ -271,14 +366,17 @@ def validate_migration_policy(policy):
     for name in dropped:
         if name in required:
             problems.append("field both required and dropped: " + name)
+    if type(policy.renames) is not tuple:
+        problems.append("renames must be a tuple")
+        return problems
     rename_old = []
     rename_new = []
     for rename in policy.renames:
-        if type(rename) is not FieldRename:
+        if type(rename) is not FieldRename or \
+                not _is_nonempty_str(rename.old_name) or \
+                not _is_nonempty_str(rename.new_name):
             problems.append("malformed rename")
             continue
-        if not rename.old_name or not rename.new_name:
-            problems.append("rename names required")
         if rename.old_name == rename.new_name:
             problems.append("rename to itself: " + rename.old_name)
         if rename.old_name in rename_old:
@@ -287,18 +385,29 @@ def validate_migration_policy(policy):
             problems.append("duplicate rename target: " + rename.new_name)
         if rename.old_name in dropped:
             problems.append("renamed field also dropped: " + rename.old_name)
+        if rename.new_name in dropped:
+            problems.append("rename target also dropped: " + rename.new_name)
         rename_old.append(rename.old_name)
         rename_new.append(rename.new_name)
     return problems
 
 
-def _record_entry(policy, record, seen_ids):
-    if type(record) is not PolicyRecord or not record.record_id:
+def _empty_required(policy, fields):
+    """Required fields present in ``fields`` with an empty value."""
+    return tuple(sorted(
+        name for name in policy.required_fields
+        if name in fields and fields[name].strip() == ""))
+
+
+def _record_entry(policy, record, duplicate_ids):
+    if type(record) is not PolicyRecord or \
+            not _is_nonempty_str(record.record_id):
         return MigrationEntry("", BLOCKED, ("malformed record",))
-    if record.record_id in seen_ids:
+    # Every copy of a duplicated id is blocked: no copy may migrate
+    # or pass as compatible while its identity is ambiguous.
+    if record.record_id in duplicate_ids:
         return MigrationEntry(record.record_id, BLOCKED,
                               ("duplicate record id",))
-    seen_ids.append(record.record_id)
     if record.version not in (policy.from_version, policy.to_version):
         return MigrationEntry(record.record_id, BLOCKED,
                               ("record version outside policy",))
@@ -306,19 +415,33 @@ def _record_entry(policy, record, seen_ids):
     if fields is None:
         return MigrationEntry(record.record_id, BLOCKED,
                               ("malformed or duplicate fields",))
-    if record.version == policy.to_version:
-        missing = tuple(sorted(n for n in policy.required_fields
-                               if n not in fields))
-        if missing:
-            return MigrationEntry(record.record_id, BLOCKED,
-                                  ("required fields missing: "
-                                   + ", ".join(missing),))
-        return MigrationEntry(record.record_id, COMPATIBLE, (),
-                              tuple(sorted(fields)))
-
     renames = {}
     for rename in policy.renames:
         renames[rename.old_name] = rename.new_name
+    if record.version == policy.to_version:
+        reasons = []
+        missing = tuple(sorted(n for n in policy.required_fields
+                               if n not in fields))
+        if missing:
+            reasons.append("required fields missing: "
+                           + ", ".join(missing))
+        empty = _empty_required(policy, fields)
+        if empty:
+            reasons.append("required fields empty: " + ", ".join(empty))
+        if not policy.allow_unknown_fields:
+            # At the target version only required fields and rename
+            # targets are known. Dropped fields, rename sources, and
+            # anything else are unknown and block compatibility.
+            known = set(policy.required_fields) | set(renames.values())
+            unknown = tuple(sorted(n for n in fields if n not in known))
+            if unknown:
+                reasons.append("unknown field: " + ", ".join(unknown))
+        if reasons:
+            return MigrationEntry(record.record_id, BLOCKED,
+                                  tuple(reasons))
+        return MigrationEntry(record.record_id, COMPATIBLE, (),
+                              tuple(sorted(fields)))
+
     known = list(policy.required_fields) + list(policy.dropped_fields)
     known = known + list(renames) + list(renames.values())
     reasons = []
@@ -339,6 +462,10 @@ def _record_entry(policy, record, seen_ids):
     if missing:
         reasons.append("required fields missing after migration: "
                        + ", ".join(missing))
+    empty = _empty_required(policy, resulting)
+    if empty:
+        reasons.append("required fields empty after migration: "
+                       + ", ".join(empty))
     if reasons:
         return MigrationEntry(record.record_id, BLOCKED, tuple(reasons))
     return MigrationEntry(record.record_id, MIGRATABLE, (),
@@ -349,16 +476,27 @@ def dry_run_migration(policy, records):
     """Dry-run report only. Mutates nothing; authorizes no migration.
 
     Records already at the target version with every required field
-    are compatible; source-version records that survive drops and
-    renames with every required field are migratable; everything else
-    is blocked with reasons. Applying a migration is a separate,
-    owner-authorized step that does not exist in this module.
+    present and non-empty, and no unknown fields unless the policy
+    allows them, are compatible; source-version records that survive
+    drops and renames with every required field present and
+    non-empty are migratable; everything else is blocked with
+    reasons, including every copy of a duplicated record id.
+    Applying a migration is a separate, owner-authorized step that
+    does not exist in this module.
     """
     problems = validate_migration_policy(policy)
     if problems:
         raise ValueError("invalid migration policy: " + "; ".join(problems))
-    seen_ids = []
-    entries = tuple(_record_entry(policy, record, seen_ids)
+    if type(records) is str or records is None:
+        raise TypeError("records must be an iterable of PolicyRecord")
+    records = tuple(records)
+    counts = {}
+    for record in records:
+        if type(record) is PolicyRecord and \
+                _is_nonempty_str(record.record_id):
+            counts[record.record_id] = counts.get(record.record_id, 0) + 1
+    duplicate_ids = {rid for rid, total in counts.items() if total > 1}
+    entries = tuple(_record_entry(policy, record, duplicate_ids)
                     for record in records)
     return MigrationReport(True, entries)
 

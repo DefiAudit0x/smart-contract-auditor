@@ -86,6 +86,95 @@ class TestClosureRegister(unittest.TestCase):
         self.assertEqual(report["q6"], "PASS")
         self.assertEqual(report["gates_closed"], 1)
 
+    def test_closed_on_weaker_declared_evidence_is_a_problem(self):
+        for status in (closure.CLOSED,
+                       closure.INDEPENDENTLY_VERIFIED):
+            gate = closure.GateRequirement("G1", "t", (
+                closure.ClosingStep(
+                    "G1-1", "t", status, "independent",
+                    evidence_refs=("lbs:evidence:1",),
+                    evidence_kinds=("synthetic",)),))
+            problems = closure.validate_register((gate,), ())
+            self.assertTrue(
+                any("weaker than required independent" in p
+                    for p in problems), problems)
+            self.assertNotEqual(
+                closure.closure_report((gate,), ())["q6"], "PASS")
+
+    def test_closed_on_qualifying_declared_evidence_passes(self):
+        gate = closure.GateRequirement("G1", "t", (
+            closure.ClosingStep(
+                "G1-1", "t", closure.CLOSED, "live",
+                evidence_refs=("lbs:evidence:1",),
+                evidence_kinds=("independent",)),))
+        self.assertEqual(closure.validate_register((gate,), ()), [])
+        report = closure.closure_report((gate,), ())
+        self.assertEqual(report["q6"], "PASS")
+        self.assertEqual(
+            report["gates"][0]["steps"][0]["evidence_kinds"],
+            ["independent"])
+
+    def test_kind_declared_in_ref_prefix_is_checked(self):
+        gate = closure.GateRequirement("G1", "t", (
+            closure.ClosingStep(
+                "G1-1", "t", closure.CLOSED, "independent",
+                evidence_refs=("synthetic:evidence:1",)),))
+        problems = closure.validate_register((gate,), ())
+        self.assertTrue(any("weaker than required" in p
+                            for p in problems), problems)
+        gate = closure.GateRequirement("G1", "t", (
+            closure.ClosingStep(
+                "G1-1", "t", closure.CLOSED, "independent",
+                evidence_refs=("independent:evidence:1",)),))
+        self.assertEqual(closure.validate_register((gate,), []), [])
+
+    def test_declared_evidence_kinds_must_match_refs(self):
+        gate = closure.GateRequirement("G1", "t", (
+            closure.ClosingStep(
+                "G1-1", "t", closure.CLOSED, "live",
+                evidence_refs=("lbs:evidence:1",),
+                evidence_kinds=("live", "live")),))
+        problems = closure.validate_register((gate,), ())
+        self.assertTrue(any("do not match" in p for p in problems))
+        gate = closure.GateRequirement("G1", "t", (
+            closure.ClosingStep(
+                "G1-1", "t", closure.CLOSED, "live",
+                evidence_refs=("lbs:evidence:1",),
+                evidence_kinds=("bogus",)),))
+        problems = closure.validate_register((gate,), ())
+        self.assertTrue(any("unknown declared evidence kind" in p
+                            for p in problems))
+
+    def test_malformed_evidence_refs_are_a_problem(self):
+        for refs in ("independent:evidence:1", ("",), (1,)):
+            gate = closure.GateRequirement("G1", "t", (
+                closure.ClosingStep(
+                    "G1-1", "t", closure.CLOSED, "independent",
+                    evidence_refs=refs),))
+            problems = closure.validate_register((gate,), ())
+            self.assertTrue(any("evidence refs must be" in p
+                                for p in problems), problems)
+
+    def test_json_escapes_control_characters(self):
+        gate = closure.GateRequirement("G1", "t\n\"\\\t\x01\x1f", (
+            closure.ClosingStep("G1-1", "line\r\nbreak\x08\x0c",
+                                closure.IMPLEMENTED, "live"),))
+        text = closure.register_json((gate,), ())
+        parsed = json.loads(text)
+        self.assertEqual(parsed["gates"][0]["title"],
+                         "t\n\"\\\t\x01\x1f")
+        self.assertEqual(parsed["gates"][0]["steps"][0]["title"],
+                         "line\r\nbreak\x08\x0c")
+        # No raw control character survives inside a JSON string;
+        # only structural newlines remain.
+        self.assertNotIn("\x01", text)
+        self.assertNotIn("\t", text)
+        self.assertIn("\\u0001", text)
+        self.assertIn("\\t", text)
+        # Keys are escaped too.
+        keyed = closure._json_text({"a\nb\x02": 1})
+        self.assertEqual(json.loads(keyed), {"a\nb\x02": 1})
+
     def test_awaiting_owner_needs_decision_entry(self):
         gate = closure.GateRequirement("G2", "t", (
             closure.ClosingStep("G2-1", "t",

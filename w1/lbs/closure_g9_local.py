@@ -5,16 +5,19 @@ compatibility policy, an authenticated migration decision, real
 storage, or an independent no-invention review: a Batch 1 dry run
 classifies target-version records as compatible, source-version
 records surviving declared drops and renames as migratable, and
-unknown, incomplete, later-duplicate, malformed, out-of-policy,
-or rename-colliding records as blocked. Invalid policies fail
-closed. A Batch 6 plan binds the versions, dispositions, resulting
-field names, and exact snapshot records into a local plan digest;
-in-memory cutover requires no blocked entries, a non-empty
-approval reference, and approval of that exact digest, and a
-changed snapshot or forged digest is refused when the rebuilt
-dry run no longer matches. Reconciliation checks record count, identity,
-target version, and migratable field names, rollback returns the
-exact snapshot, and migrated records dry-run as compatible. An
+unknown, incomplete, empty-required-value, duplicated (every
+copy), malformed, out-of-policy, or rename-colliding records as
+blocked. Invalid policies fail closed. A Batch 6 plan binds the
+full policy rules, versions, dispositions, resulting field names,
+exact snapshot records, and expected migrated records into a
+local plan digest; in-memory cutover requires no blocked
+entries, a non-empty approval reference, and approval of that
+exact digest, and a changed snapshot, forged digest, swapped
+policy, or tampered plan entries or version is refused when the
+rebuilt plan no longer matches. Reconciliation checks record
+count, identity, target version, and field names and values,
+compatible records included, rollback returns the exact
+snapshot, and migrated records dry-run as compatible. An
 evidence bundle carrying this exercise at integration kind still
 leaves both G9 steps as gaps, because G9-1 and G9-2 each require
 independent evidence.
@@ -25,19 +28,14 @@ drop meaningful fields or allow unknown fields and still cut
 over; the approval reference is only a non-empty label, is not
 bound to an owner, policy, or plan, and the same or an invented
 reference applies different plans when their digests are supplied;
-the plan digest does not bind the policy rules themselves, so a
-different policy with the same versions and resulting field names
-can reuse an approved plan while producing a different value;
-presented plan entries and source version are not compared with
-the rebuilt plan, so altering them while retaining the original
-digest still applies and can drop a required output field;
-reconciliation does not compare field values and does not check
-compatible records' field names, so forged values and invented
-compatible fields reconcile; required-field checks test names
-only, so empty required values pass; and cutover and rollback are
-in-memory tuple operations with no storage, atomicity, crash, or
-partial-write evidence. The plan digest is a local
-non-cryptographic checksum, not a signature. A signed
+and cutover and rollback are in-memory tuple operations with no
+storage, atomicity, crash, or partial-write evidence. The plan
+digest now binds the policy rules, so a swapped policy cannot
+reuse an approved plan; tampered entries or source version
+retaining the original digest are refused; forged values and
+invented compatible fields do not reconcile; and empty required
+values are blocked and refused at cutover. The plan digest is a
+local non-cryptographic checksum, not a signature. A signed
 compatibility policy and independent no-invention review and
 migration decision/evidence remain required. D-COMPAT-POLICY
 option A was settled 2026-12-30, so this
@@ -186,11 +184,10 @@ def run_local_exercise():
             if not _dry_run_refused(invalid):
                 invalid_refused = False
 
-        # Unsafe record shapes are blocked with reasons; the
-        # first of a duplicate pair remains migratable and the
-        # later occurrence is blocked. One blocked entry refuses
-        # the whole cutover even when the exact plan digest and
-        # a reference are given.
+        # Unsafe record shapes are blocked with reasons; every
+        # copy of a duplicate pair is blocked. One blocked entry
+        # refuses the whole cutover even when the exact plan
+        # digest and a reference are given.
         blocked_records = (
             PolicyRecord("unknown", "v1", (
                 Constraint("id", "3"), Constraint("title", "X"),
@@ -215,9 +212,9 @@ def run_local_exercise():
         blocked_report = dry_run_migration(policy, blocked_records)
         blocked_plan = build_migration_plan(policy, blocked_records)
         every_blocked = (
-            blocked_report.count(BLOCKED) == 7
-            and blocked_report.count(MIGRATABLE) == 1
-            and blocked_report.entries[2].disposition == MIGRATABLE
+            blocked_report.count(BLOCKED) == 8
+            and blocked_report.count(MIGRATABLE) == 0
+            and blocked_report.entries[2].disposition == BLOCKED
             and blocked_report.entries[3].disposition == BLOCKED)
         for entry in blocked_report.entries:
             if entry.disposition == BLOCKED and entry.reasons == ():
@@ -244,15 +241,18 @@ def run_local_exercise():
         changed_plan = build_migration_plan(policy, changed_records)
         tampered_snapshot = MigrationPlan(
             plan.from_version, plan.to_version, plan.entries,
-            changed_records, plan.plan_digest)
+            changed_records, plan.plan_digest,
+            plan.expected_records)
         tampered_entries = MigrationPlan(
             plan.from_version, plan.to_version,
             (MigrationEntry("r1", MIGRATABLE, (), ("id",)),
              plan.entries[1]),
-            plan.snapshot, plan.plan_digest)
+            plan.snapshot, plan.plan_digest,
+            plan.expected_records)
         forged_digest = MigrationPlan(
             plan.from_version, plan.to_version, plan.entries,
-            plan.snapshot, _CHANGED_DIGEST)
+            plan.snapshot, _CHANGED_DIGEST,
+            plan.expected_records)
         approval_ok = (
             changed_plan.plan_digest != plan.plan_digest
             and apply_cutover(
@@ -378,12 +378,13 @@ def run_local_exercise():
                 plan, policy, "invented-owner-ref",
                 plan.plan_digest).status == CUTOVER_APPLIED)
 
-        # Limitation: the plan digest binds versions, entries,
-        # resulting field names, and snapshot values, but not
-        # the policy rules. This second policy drops the title
-        # and renames legacy to name instead; it yields the same
-        # entry and digest, so approval of the first plan also
-        # applies the second policy and changes the value.
+        # The plan digest binds the full policy rules as well
+        # as versions, entries, resulting field names, snapshot
+        # values, and expected records. This second policy
+        # drops the title and renames legacy to name instead;
+        # it yields the same entry but a different digest, so
+        # approval of the first plan does not apply it and the
+        # swapped cutover is refused; this flag is False.
         swapped_policy = MigrationPolicy(
             "v1", "v2", required_fields=("id", "name"),
             dropped_fields=("title",),
@@ -395,41 +396,30 @@ def run_local_exercise():
             first_plan, swapped_policy, _APPROVAL_REF,
             first_plan.plan_digest)
         policy_rules_unbound = (
-            swapped_plan.entries == first_plan.entries
-            and swapped_plan.plan_digest == first_plan.plan_digest
-            and swapped_cutover.status == CUTOVER_APPLIED
-            and swapped_cutover.records == (
-                PolicyRecord("r1", "v2", (
-                    Constraint("id", "1"),
-                    Constraint("name", "Old"))),)
-            and reconcile_migration(
-                first_plan, swapped_cutover.records).ok)
+            swapped_cutover.status == CUTOVER_APPLIED
+            or swapped_plan.plan_digest == first_plan.plan_digest)
 
-        # Limitation: cutover compares only the rebuilt digest
-        # with the presented digest. It does not compare the
-        # presented entries or source version with the rebuilt
-        # plan, so retaining the original digest while altering
-        # either still applies; altered entries can omit the
-        # required name field and reconcile against themselves.
+        # Cutover compares the presented versions, entries,
+        # expected records, and digest with the rebuilt plan,
+        # so retaining the original digest while altering the
+        # entries or source version is refused with no records;
+        # this flag is False.
         tampered_entry_cutover = apply_cutover(
             tampered_entries, policy, _APPROVAL_REF,
             plan.plan_digest)
         tampered_version = MigrationPlan(
             "v0", plan.to_version, plan.entries, plan.snapshot,
-            plan.plan_digest)
+            plan.plan_digest, plan.expected_records)
         tampered_plan = (
             tampered_entry_cutover.status == CUTOVER_APPLIED
-            and tampered_entry_cutover.records[0] == PolicyRecord(
-                "r1", "v2", (Constraint("id", "1"),))
-            and reconcile_migration(
-                tampered_entries,
-                tampered_entry_cutover.records).ok
-            and apply_cutover(
+            or apply_cutover(
                 tampered_version, policy, _APPROVAL_REF,
                 plan.plan_digest).status == CUTOVER_APPLIED)
 
-        # Limitation: reconciliation compares shape, not values,
-        # and compatible field names are not compared at all.
+        # Reconciliation compares field names and values,
+        # compatible records included, so forged values and an
+        # invented compatible field do not reconcile; this
+        # flag is False.
         forged_records = (
             PolicyRecord("r1", "v2", (
                 Constraint("id", "999"),
@@ -442,8 +432,9 @@ def run_local_exercise():
         reconciliation_values = reconcile_migration(
             plan, forged_records).ok
 
-        # Limitation: required fields are checked by name only;
-        # empty identity and name values migrate and reconcile.
+        # Required fields must be present and non-empty: empty
+        # identity and name values do not migrate and the
+        # cutover is refused; this flag is False.
         empty_records = (
             PolicyRecord("r1", "v1", (
                 Constraint("id", ""), Constraint("title", ""),
@@ -456,10 +447,7 @@ def run_local_exercise():
             empty_plan, policy, _APPROVAL_REF,
             empty_plan.plan_digest)
         empty_values = (
-            plan_blocked(empty_plan) == ()
-            and empty_cutover.status == CUTOVER_APPLIED
-            and reconcile_migration(
-                empty_plan, empty_cutover.records).ok)
+            empty_cutover.status == CUTOVER_APPLIED)
     except Exception:  # fail closed, never raise out
         reasons.append("exercise error")
 
@@ -492,10 +480,8 @@ def run_local_exercise():
             "not authenticated (OPEN-G9)")
     if policy_rules_unbound:
         reasons.append(
-            "a different policy with the same resulting field "
-            "names reuses the approved plan digest and changes "
-            "the migrated value: policy rules are not bound "
-            "into the plan digest (OPEN-G9)")
+            "a swapped policy reuses the approved plan: policy "
+            "rules are not bound into the plan digest (OPEN-G9)")
     if tampered_plan:
         reasons.append(
             "altered plan entries or source version retaining "
@@ -509,8 +495,8 @@ def run_local_exercise():
             "or compatible field names (OPEN-G9)")
     if empty_values:
         reasons.append(
-            "empty required values migrate and reconcile: "
-            "required-field checks test names only (OPEN-G9)")
+            "empty required values migrate: required-field "
+            "values are not checked (OPEN-G9)")
     reasons.append(
         "signed compatibility policy and independent "
         "no-invention review and migration decision/evidence "

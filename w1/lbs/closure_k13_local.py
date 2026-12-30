@@ -6,34 +6,40 @@ contractual boundary standard: the Batch 1 proposed contract
 returns MATCH only for a complete response carrying every
 required variant with every required constraint satisfied, no
 refused extra variants, no unknown constraints, a compatible
-contract version, a provider identity, and evidence references
-when required. Incomplete or ambiguous responses (empty required
-set, absent identity or evidence, duplicate or malformed
-variants, unknown constraints, anything not marked complete)
-are INCONCLUSIVE, never MATCH; complete contradictions
-(incompatible version, missing variants, refused extras, absent
-or unsatisfied constraints) are MISMATCH. Invalid contracts
-fail closed. Two locally built stage responses can both MATCH,
-variant and constraint order does not change the outcome, and
-an evidence bundle carrying this exercise at integration kind
-still leaves all five K13 steps as gaps, because they require
-live or independent evidence.
+contract version, a provider identity, evidence references
+when required, and an exact stage / subject / nonce binding
+echo. Incomplete or ambiguous responses (empty required
+set, absent identity or evidence, absent or malformed binding,
+duplicate or malformed variants, unknown constraints, anything
+not marked complete) are INCONCLUSIVE, never MATCH; complete
+contradictions (incompatible version, a binding for a different
+stage, subject, or nonce, missing variants, refused extras,
+absent or unsatisfied constraints) are MISMATCH. Invalid
+contracts, including contracts without the binding, fail
+closed. Two locally built stage responses, each bound to its
+own stage and nonce, can both MATCH, variant and constraint
+order does not change the outcome, and an evidence bundle
+carrying this exercise at integration kind still leaves all
+five K13 steps as gaps, because they require live or
+independent evidence.
 
 Known limitations, demonstrated not hidden: the provider
 identity is an unauthenticated label, so an invented provider
-MATCHes; evidence references are unchecked labels, so invented,
-empty, or non-text references MATCH and bind to no provider,
-variant, or subject; the contract itself is unauthenticated, so
+MATCHes; a non-empty invented evidence reference is likewise
+an unauthenticated label bound to no provider, variant, or
+subject, although empty or non-text references are now
+INCONCLUSIVE; the contract itself is unauthenticated, so
 an invented weaker contract (fewer required variants, extras
 allowed, evidence not required) MATCHes the same response, and
-the version is only a label; completeness is self-asserted, so
-a response that omits an extra variant it really has still
-MATCHes once marked complete; nothing binds a response to a
-stage, subject, or moment, so one response replayed for both
-stages MATCHes twice; and field types are not strictly checked,
-so non-text identities and truthy non-boolean completeness
-MATCH. No provider was contacted and no stage was run against
-a deployment. D-K13-STANDARD option A was settled 2026-12-30,
+the version is only a label; and completeness is self-asserted,
+so a response that omits an extra variant it really has still
+MATCHes once marked complete. Replay is no longer accepted:
+a response bound to one stage, subject, or nonce is MISMATCH
+under a contract issued for another, and field types are
+strict, so non-text identities and truthy non-boolean
+completeness are INCONCLUSIVE. No provider was contacted and
+no stage was run against a deployment. D-K13-STANDARD option
+A was settled 2026-12-30,
 but provider and independent MATCH evidence remain required, so
 this integration-kind
 local exercise closes no step: K13 remains OPEN, 0 steps
@@ -85,15 +91,23 @@ class K13LocalResult:
     reasons: tuple
 
 
-def _contract():
-    return K13Contract("k13-v1", required=(
-        VariantRequirement("stage-a", (
-            Constraint("model", "local-model"),
-            Constraint("boundary", "single-upload"))),
-        VariantRequirement("stage-b", (
-            Constraint("model", "local-model"),
-            Constraint("boundary", "single-upload"))),
-    ))
+def _contract(**overrides):
+    fields = {
+        "contract_version": "k13-v1",
+        "required": (
+            VariantRequirement("stage-a", (
+                Constraint("model", "local-model"),
+                Constraint("boundary", "single-upload"))),
+            VariantRequirement("stage-b", (
+                Constraint("model", "local-model"),
+                Constraint("boundary", "single-upload"))),
+        ),
+        "stage_id": "stage-1",
+        "subject_id": "subject-1",
+        "nonce": "nonce-1",
+    }
+    fields.update(overrides)
+    return K13Contract(**fields)
 
 
 def _variants():
@@ -114,6 +128,9 @@ def _response(**overrides):
         "variants": _variants(),
         "complete": True,
         "evidence_refs": ("local-evidence-ref",),
+        "stage_id": "stage-1",
+        "subject_id": "subject-1",
+        "nonce": "nonce-1",
     }
     fields.update(overrides)
     return ProviderResponse(**fields)
@@ -141,27 +158,35 @@ def run_local_exercise():
         contract = _contract()
 
         # Exact responses MATCH, and two separately built stage
-        # responses both MATCH under the same contract.
+        # responses both MATCH, each under a contract bound to
+        # its own stage and nonce for the same subject.
         exact = evaluate_k13(contract, _response())
         stage_one = _response(
             evidence_refs=("stage-one-ref",))
+        stage_two_contract = _contract(
+            stage_id="stage-2", nonce="nonce-2")
         stage_two = _response(
-            evidence_refs=("stage-two-ref",))
+            evidence_refs=("stage-two-ref",),
+            stage_id="stage-2", nonce="nonce-2")
         match_ok = (
             exact.outcome == MATCH
             and exact.reasons == ()
             and exact.missing_variants == ()
             and exact.extra_variants == ()
             and _outcome(contract, stage_one) == MATCH
-            and _outcome(contract, stage_two) == MATCH)
+            and _outcome(stage_two_contract, stage_two) == MATCH)
 
         # Incomplete or ambiguous input is INCONCLUSIVE,
         # never MATCH.
         ambiguous = (
             # Empty required set cannot prove MATCH.
-            (K13Contract("k13-v1"), _response()),
+            (_contract(required=()), _response()),
             (contract, _response(provider_id="")),
             (contract, _response(evidence_refs=())),
+            (contract, _response(stage_id="")),
+            (contract, _response(subject_id="")),
+            (contract, _response(nonce="")),
+            (contract, _response(nonce=123)),
             (contract, _response(
                 variants=_variants() + _variants()[:1])),
             (contract, _response(
@@ -199,6 +224,9 @@ def run_local_exercise():
             Constraint("model", "local-model"),))
         contradictions = (
             _response(contract_version="k13-v0"),
+            _response(stage_id="stage-2"),
+            _response(subject_id="subject-2"),
+            _response(nonce="nonce-2"),
             _response(variants=_variants()[:1]),
             _response(variants=_variants() + (extra,)),
             _response(variants=(
@@ -215,9 +243,7 @@ def run_local_exercise():
         for case_response in contradictions:
             if _outcome(contract, case_response) != MISMATCH:
                 mismatch_ok = False
-        allowing = K13Contract(
-            "k13-v1", required=contract.required,
-            allow_extra_variants=True)
+        allowing = _contract(allow_extra_variants=True)
         allowed = evaluate_k13(
             allowing, _response(variants=_variants() + (extra,)))
         mismatch_ok = (
@@ -228,12 +254,14 @@ def run_local_exercise():
         # Self-contradictory contracts fail closed.
         invalid_contracts = (
             K13Contract(""),
-            K13Contract("k13-v1", required=(
+            _contract(stage_id=""),
+            _contract(subject_id=""),
+            _contract(nonce=""),
+            _contract(required=(
                 VariantRequirement("stage-a"),
                 VariantRequirement("stage-a"))),
-            K13Contract("k13-v1", required=(
-                VariantRequirement(""),)),
-            K13Contract("k13-v1", required=(
+            _contract(required=(VariantRequirement(""),)),
+            _contract(required=(
                 VariantRequirement("stage-a", (
                     Constraint("model", "a"),
                     Constraint("model", "b"))),)),
@@ -253,9 +281,8 @@ def run_local_exercise():
                 Constraint("boundary", "single-upload"),
                 Constraint("model", "local-model"))),
         ))
-        swapped_contract = K13Contract(
-            "k13-v1", required=(
-                contract.required[1], contract.required[0]))
+        swapped_contract = _contract(required=(
+            contract.required[1], contract.required[0]))
         partial = evaluate_k13(contract, _response(variants=(
             ProviderVariant("stage-z"), ProviderVariant("stage-y"))))
         order_ok = (
@@ -289,15 +316,14 @@ def run_local_exercise():
             contract, _response(
                 provider_id="invented-provider")) == MATCH
 
-        # Limitation: evidence references are unchecked
-        # labels. Invented, empty, and non-text references all
-        # MATCH and bind to nothing.
+        # Empty or non-text evidence references no longer
+        # MATCH: both are INCONCLUSIVE, so this flag is False.
+        # A non-empty invented reference still MATCHes as an
+        # unauthenticated label; that remains in the reasons.
         unchecked_refs = (
             _outcome(contract, _response(
-                evidence_refs=("invented-ref",))) == MATCH
-            and _outcome(contract, _response(
                 evidence_refs=("",))) == MATCH
-            and _outcome(contract, _response(
+            or _outcome(contract, _response(
                 evidence_refs=(123,))) == MATCH)
 
         # Limitation: the contract is unauthenticated. An
@@ -310,7 +336,9 @@ def run_local_exercise():
             evidence_refs=())
         weak_contract = K13Contract(
             "invented-v9", required=contract.required[:1],
-            allow_extra_variants=True, require_evidence=False)
+            allow_extra_variants=True, require_evidence=False,
+            stage_id="stage-1", subject_id="subject-1",
+            nonce="nonce-1")
         weaker_contract = (
             _outcome(contract, weak_response) == MISMATCH
             and _outcome(weak_contract, weak_response) == MATCH)
@@ -324,21 +352,27 @@ def run_local_exercise():
                 complete=False)) == INCONCLUSIVE
             and _outcome(contract, _response()) == MATCH)
 
-        # Limitation: nothing binds a response to a stage,
-        # subject, or moment. One response replayed as both
-        # stages MATCHes twice.
+        # Replay no longer MATCHes: the stage-1 response is
+        # MISMATCH under the stage-2 contract, as are subject
+        # and nonce substitutions, and an absent binding is
+        # INCONCLUSIVE. This flag is therefore False.
         replayed = _response()
         replay = (
-            _outcome(contract, replayed) == MATCH
-            and _outcome(contract, replayed) == MATCH)
+            _outcome(stage_two_contract, replayed) == MATCH
+            or _outcome(contract, _response(
+                subject_id="subject-2")) == MATCH
+            or _outcome(contract, _response(
+                nonce="nonce-2")) == MATCH
+            or _outcome(contract, _response(
+                stage_id="")) == MATCH)
 
-        # Limitation: field types are not strictly checked.
-        # A non-text provider identity and a truthy
-        # non-boolean completeness flag MATCH.
+        # Field types are strict: a non-text provider identity
+        # and a truthy non-boolean completeness flag are both
+        # INCONCLUSIVE, so this flag is False.
         loose_types = (
             _outcome(contract, _response(
                 provider_id=123)) == MATCH
-            and _outcome(contract, _response(
+            or _outcome(contract, _response(
                 complete=1)) == MATCH)
     except Exception:  # fail closed, never raise out
         reasons.append("exercise error")
@@ -367,9 +401,8 @@ def run_local_exercise():
             "identity is an unauthenticated label (OPEN-K13)")
     if unchecked_refs:
         reasons.append(
-            "invented, empty, or non-text evidence references "
-            "MATCH: references are unchecked labels bound to "
-            "no provider, variant, or subject (OPEN-K13)")
+            "empty or non-text evidence references MATCH: "
+            "malformed references are not refused (OPEN-K13)")
     if weaker_contract:
         reasons.append(
             "an invented weaker contract MATCHes a refused "
@@ -381,15 +414,17 @@ def run_local_exercise():
             "omitted variants cannot be detected (OPEN-K13)")
     if replay:
         reasons.append(
-            "one response replayed for both stages MATCHes "
-            "twice: no stage, subject, or moment binding "
+            "a response replayed under another stage, subject, "
+            "or nonce MATCHes: binding is not enforced "
             "(OPEN-K13)")
     if loose_types:
         reasons.append(
-            "non-text identity and truthy non-boolean "
-            "completeness MATCH: field types are not strictly "
+            "non-text identity or truthy non-boolean "
+            "completeness MATCHes: field types are not strictly "
             "checked (OPEN-K13)")
     reasons.append(
+        "provider identity, non-empty evidence references, and "
+        "the contract itself remain unauthenticated labels; "
         "no provider was contacted, no deployment variant or "
         "known submitted subset was exercised; "
         "D-K13-STANDARD option A is settled, but provider and "

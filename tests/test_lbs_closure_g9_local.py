@@ -123,9 +123,10 @@ class G9LocalExerciseTests(unittest.TestCase):
                 Constraint("id", "11"),)),
         )
         report = dry_run_migration(policy(), blocked)
-        self.assertEqual(report.count(BLOCKED), 7)
-        self.assertEqual(report.count(MIGRATABLE), 1)
-        self.assertEqual(report.entries[2].disposition, MIGRATABLE)
+        # Every copy of a duplicated record id is blocked.
+        self.assertEqual(report.count(BLOCKED), 8)
+        self.assertEqual(report.count(MIGRATABLE), 0)
+        self.assertEqual(report.entries[2].disposition, BLOCKED)
         self.assertEqual(report.entries[3].disposition, BLOCKED)
         for entry in report.entries:
             if entry.disposition == BLOCKED:
@@ -264,13 +265,13 @@ class G9LocalExerciseTests(unittest.TestCase):
 
     def test_policy_digest_and_reconciliation_limitations(self):
         result = run_local_exercise()
-        self.assertTrue(
+        self.assertFalse(
             result.plan_digest_does_not_bind_policy_rules)
-        self.assertTrue(
+        self.assertFalse(
             result.tampered_plan_entries_or_version_accepted)
-        self.assertTrue(
+        self.assertFalse(
             result.reconciliation_ignores_values_and_compatible_fields)
-        self.assertTrue(result.empty_required_values_accepted)
+        self.assertFalse(result.empty_required_values_accepted)
         swapped = MigrationPolicy(
             "v1", "v2", required_fields=("id", "name"),
             dropped_fields=("title",),
@@ -278,18 +279,13 @@ class G9LocalExerciseTests(unittest.TestCase):
         first_plan = build_migration_plan(policy(), records()[:1])
         swapped_plan = build_migration_plan(swapped, records()[:1])
         self.assertEqual(swapped_plan.entries, first_plan.entries)
-        self.assertEqual(swapped_plan.plan_digest,
-                         first_plan.plan_digest)
+        self.assertNotEqual(swapped_plan.plan_digest,
+                            first_plan.plan_digest)
         cutover = apply_cutover(
             first_plan, swapped, APPROVAL_REF,
             first_plan.plan_digest)
-        self.assertEqual(cutover.status, CUTOVER_APPLIED)
-        self.assertEqual(cutover.records, (
-            PolicyRecord("r1", "v2", (
-                Constraint("id", "1"),
-                Constraint("name", "Old"))),))
-        self.assertTrue(
-            reconcile_migration(first_plan, cutover.records).ok)
+        self.assertEqual(cutover.status, CUTOVER_REFUSED)
+        self.assertEqual(cutover.records, ())
         plan = build_migration_plan(policy(), records())
         tampered_entries = MigrationPlan(
             plan.from_version, plan.to_version,
@@ -299,11 +295,8 @@ class G9LocalExerciseTests(unittest.TestCase):
         tampered_cutover = apply_cutover(
             tampered_entries, policy(), APPROVAL_REF,
             plan.plan_digest)
-        self.assertEqual(tampered_cutover.status, CUTOVER_APPLIED)
-        self.assertEqual(tampered_cutover.records[0], PolicyRecord(
-            "r1", "v2", (Constraint("id", "1"),)))
-        self.assertTrue(reconcile_migration(
-            tampered_entries, tampered_cutover.records).ok)
+        self.assertEqual(tampered_cutover.status, CUTOVER_REFUSED)
+        self.assertEqual(tampered_cutover.records, ())
         tampered_version = MigrationPlan(
             "v0", plan.to_version, plan.entries, plan.snapshot,
             plan.plan_digest)
@@ -311,7 +304,7 @@ class G9LocalExerciseTests(unittest.TestCase):
             apply_cutover(
                 tampered_version, policy(), APPROVAL_REF,
                 plan.plan_digest).status,
-            CUTOVER_APPLIED)
+            CUTOVER_REFUSED)
         forged = (
             PolicyRecord("r1", "v2", (
                 Constraint("id", "999"),
@@ -321,7 +314,7 @@ class G9LocalExerciseTests(unittest.TestCase):
                 Constraint("name", "Other"),
                 Constraint("invented", "X"))),
         )
-        self.assertTrue(reconcile_migration(plan, forged).ok)
+        self.assertFalse(reconcile_migration(plan, forged).ok)
         empty = (
             PolicyRecord("r1", "v1", (
                 Constraint("id", ""), Constraint("title", ""),
@@ -330,13 +323,12 @@ class G9LocalExerciseTests(unittest.TestCase):
                 Constraint("id", ""), Constraint("name", ""))),
         )
         empty_plan = build_migration_plan(policy(), empty)
-        self.assertEqual(plan_blocked(empty_plan), ())
+        self.assertEqual(plan_blocked(empty_plan), ("r1", "r2"))
         empty_cutover = apply_cutover(
             empty_plan, policy(), APPROVAL_REF,
             empty_plan.plan_digest)
-        self.assertEqual(empty_cutover.status, CUTOVER_APPLIED)
-        self.assertTrue(reconcile_migration(
-            empty_plan, empty_cutover.records).ok)
+        self.assertEqual(empty_cutover.status, CUTOVER_REFUSED)
+        self.assertEqual(empty_cutover.records, ())
 
 
 if __name__ == "__main__":

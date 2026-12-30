@@ -7,7 +7,12 @@ fabricates no evidence.
 import unittest
 from dataclasses import replace
 
-from w1.lbs.closure import DECISION_REGISTER, GATE_REQUIREMENTS
+from w1.lbs.closure import (
+    AWAITING_OWNER_DECISION,
+    CLOSED,
+    DECISION_REGISTER,
+    GATE_REQUIREMENTS,
+)
 from w1.lbs.closure_batch6 import EvidenceItem, build_evidence_bundle
 from w1.lbs.closure_batch7 import (
     ACCEPTED_FOR_REVIEW,
@@ -36,6 +41,17 @@ def pending(decision_ids):
                 decided_on="", choice_text="")
         if d.decision_id in decision_ids else d
         for d in DECISION_REGISTER)
+
+
+def gates_awaiting(decision_ids):
+    # A register consistent with those decisions still pending:
+    # steps linked to a pending decision await the owner.
+    return tuple(
+        replace(gate, steps=tuple(
+            replace(step, status=AWAITING_OWNER_DECISION)
+            if step.owner_decision in decision_ids else step
+            for step in gate.steps))
+        for gate in GATE_REQUIREMENTS)
 
 
 def bundle_for(step_id, kind):
@@ -112,6 +128,7 @@ class PlanTests(unittest.TestCase):
     def test_pending_decision_blocks_even_with_evidence(self):
         plan = plan_campaign(
             bundle_for("G1-2", "independent"),
+            gates=gates_awaiting({"D-SEALING-AUTHORITY"}),
             decisions=pending({"D-SEALING-AUTHORITY"}))
         item = item_for(plan, "G1-2")
         self.assertEqual(item.state, BLOCKED_BY_DECISION)
@@ -132,6 +149,7 @@ class PlanTests(unittest.TestCase):
 
     def test_settled_decision_unblocks(self):
         blocked_plan = plan_campaign(
+            gates=gates_awaiting({"D-SEALING-AUTHORITY"}),
             decisions=pending({"D-SEALING-AUTHORITY"}))
         self.assertEqual(item_for(blocked_plan, "G1-2").state,
                          BLOCKED_BY_DECISION)
@@ -146,6 +164,23 @@ class PlanTests(unittest.TestCase):
     def test_invalid_bundle_type_rejected(self):
         with self.assertRaises(ValueError):
             plan_campaign(bundle="not-a-bundle")
+
+    def test_invalid_register_refused_not_planned_over(self):
+        # Pending decision but the linked step is not awaiting the
+        # owner: an inconsistent register, refused outright.
+        with self.assertRaises(ValueError):
+            plan_campaign(
+                decisions=pending({"D-SEALING-AUTHORITY"}))
+        # A step closed without evidence refs is likewise refused,
+        # even though the campaign catalog itself is valid.
+        gates = tuple(
+            replace(gate, steps=tuple(
+                replace(step, status=CLOSED)
+                if step.step_id == "G7-3" else step
+                for step in gate.steps))
+            for gate in GATE_REQUIREMENTS)
+        with self.assertRaises(ValueError):
+            plan_campaign(gates=gates)
 
 
 class IntakeTests(unittest.TestCase):
@@ -187,6 +222,40 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(result.status, REJECTED_AT_INTAKE)
         self.assertTrue(any("D-SEALING-AUTHORITY" in r
                             for r in result.reasons))
+
+    def test_step_owner_decision_blocks_intake_without_catalog(self):
+        # G1-1's own owner decision is D-SEALING-AUTHORITY; strip it
+        # from the exercise prerequisites and intake must still
+        # block while that decision is pending.
+        exercises = tuple(
+            replace(exercise, decision_ids=())
+            if exercise.exercise_id == "EX-G1-REPRO" else exercise
+            for exercise in CAMPAIGN_EXERCISES)
+        exercise = exercise_for_step("G1-1", exercises)
+        submission = EvidenceSubmission(
+            "G1-1", "independent", "ext-1", INDEPENDENT,
+            "ext-2", INDEPENDENT, DIGEST,
+            exercise.required_artifacts, "pkg-4")
+        result = evaluate_submission(
+            submission, DIGEST, exercises=exercises,
+            decisions=pending({"D-SEALING-AUTHORITY"}))
+        self.assertEqual(result.status, REJECTED_AT_INTAKE)
+        self.assertTrue(any("D-SEALING-AUTHORITY" in r
+                            for r in result.reasons))
+        # Once settled, the same package passes intake.
+        settled = evaluate_submission(
+            submission, DIGEST, exercises=exercises)
+        self.assertEqual(settled.status, ACCEPTED_FOR_REVIEW)
+        # An owner decision missing from the register entirely also
+        # blocks intake rather than being silently ignored.
+        unknown = evaluate_submission(
+            submission, DIGEST, exercises=exercises,
+            decisions=tuple(
+                d for d in DECISION_REGISTER
+                if d.decision_id != "D-SEALING-AUTHORITY"))
+        self.assertEqual(unknown.status, REJECTED_AT_INTAKE)
+        self.assertTrue(any("unknown decision" in r
+                            for r in unknown.reasons))
 
     def test_unknown_step_rejected(self):
         result = evaluate_submission(

@@ -10,7 +10,8 @@ no evidence and closes nothing:
   package must contain, and which owner decisions must be settled
   before the exercise can even start.
 - ``plan_campaign`` builds the checklist from the live register
-  state: a step whose owner decision is still pending is
+  state, refusing an inconsistent register (validate_register) or
+  catalog outright: a step whose owner decision is still pending is
   BLOCKED_BY_DECISION, a step with no qualifying evidence is
   READY_TO_RUN or EVIDENCE_INSUFFICIENT, and a step with evidence
   of at least the required kind present in a Batch 6 bundle is
@@ -24,9 +25,10 @@ no evidence and closes nothing:
   package: fail-closed on weaker-than-required kind, missing
   required artifacts, a submitter reviewing their own package, an
   independent-kind package submitted or reviewed by a party who is
-  not named independent, or a package not bound to the exact
-  artifact digest under review. Passing intake means only
-  ACCEPTED_FOR_REVIEW.
+  not named independent, a package not bound to the exact
+  artifact digest under review, or a still-pending owner decision
+  linked to the step itself (even if the exercise catalog omits
+  it). Passing intake means only ACCEPTED_FOR_REVIEW.
 
 There is no function here that marks a step verified or closed;
 that remains a recorded owner decision over independently
@@ -39,6 +41,7 @@ from .closure import (
     DECISION_REGISTER,
     EVIDENCE_KINDS,
     GATE_REQUIREMENTS,
+    validate_register,
 )
 from .closure_batch6 import EvidenceBundle
 
@@ -272,9 +275,17 @@ def plan_campaign(bundle=None, exercises=CAMPAIGN_EXERCISES,
     ``bundle`` is an optional Batch 6 EvidenceBundle of submitted
     evidence. Pending owner decisions block first, whatever the
     bundle holds, so evidence cannot outrun its own authorization.
+    An inconsistent register (validate_register) or campaign
+    catalog is refused outright rather than planned over, so a
+    checklist is never built on a register that fails its own
+    consistency rules.
     """
     if bundle is not None and type(bundle) is not EvidenceBundle:
         raise ValueError("EvidenceBundle or None required")
+    register_problems = validate_register(gates, decisions)
+    if len(register_problems) > 0:
+        raise ValueError("closure register invalid: " +
+                         "; ".join(register_problems))
     problems = validate_campaign(exercises, gates, decisions)
     if len(problems) > 0:
         raise ValueError("campaign catalog invalid: " +
@@ -359,8 +370,18 @@ def evaluate_submission(submission, expected_digest,
                        step.required_evidence)
     pending = [d.decision_id for d in decisions
                if d.status == "pending"]
-    for decision_id in exercise.decision_ids:
-        if decision_id in pending:
+    # The step's own owner decision blocks intake even when the
+    # exercise catalog does not list it as a prerequisite, so a
+    # catalog omission cannot let evidence outrun authorization.
+    blocking = list(exercise.decision_ids)
+    if step.owner_decision and \
+            step.owner_decision not in blocking:
+        blocking.append(step.owner_decision)
+    known = [d.decision_id for d in decisions]
+    for decision_id in blocking:
+        if decision_id not in known:
+            reasons.append("unknown decision: " + decision_id)
+        elif decision_id in pending:
             reasons.append("blocking decision pending: " +
                            decision_id)
     if not _is_name(submission.submitter) or \

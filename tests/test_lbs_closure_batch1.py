@@ -15,7 +15,8 @@ def contract(**kw):
     base = dict(
         contract_version="k13-v1",
         required=(b1.VariantRequirement(
-            "v1", (b1.Constraint("profile", "strict"),)),))
+            "v1", (b1.Constraint("profile", "strict"),)),),
+        stage_id="stage-1", subject_id="subject-1", nonce="nonce-1")
     base.update(kw)
     return b1.K13Contract(**base)
 
@@ -25,7 +26,8 @@ def response(**kw):
         provider_id="provider-1", contract_version="k13-v1",
         variants=(b1.ProviderVariant(
             "v1", (b1.Constraint("profile", "strict"),)),),
-        complete=True, evidence_refs=("lbs:evidence:1",))
+        complete=True, evidence_refs=("lbs:evidence:1",),
+        stage_id="stage-1", subject_id="subject-1", nonce="nonce-1")
     base.update(kw)
     return b1.ProviderResponse(**base)
 
@@ -97,9 +99,47 @@ class TestK13Contract(unittest.TestCase):
         with self.assertRaises(ValueError):
             b1.evaluate_k13(dup, response())
 
+    def test_strict_field_types_never_match(self):
+        cases = (
+            response(provider_id=123),
+            response(provider_id="   "),
+            response(complete=1),
+            response(complete="true"),
+            response(evidence_refs=("",)),
+            response(evidence_refs=("   ",)),
+            response(evidence_refs=(123,)),
+            response(evidence_refs="lbs:evidence:1"),
+            response(evidence_refs=["lbs:evidence:1"]),
+        )
+        for case in cases:
+            self.assertEqual(
+                b1.evaluate_k13(contract(), case).outcome,
+                b1.INCONCLUSIVE, case)
+
+    def test_binding_mandatory_and_replay_refused(self):
+        # Absent or malformed binding echo: ambiguous, never MATCH.
+        for kw in (dict(stage_id=""), dict(subject_id=""),
+                   dict(nonce=""), dict(nonce=123)):
+            self.assertEqual(
+                b1.evaluate_k13(contract(), response(**kw)).outcome,
+                b1.INCONCLUSIVE, kw)
+        # Well-formed binding for another stage, subject, or nonce
+        # is a replay: MISMATCH, even with everything else exact.
+        for kw in (dict(stage_id="stage-2"),
+                   dict(subject_id="subject-2"),
+                   dict(nonce="nonce-2")):
+            self.assertEqual(
+                b1.evaluate_k13(contract(), response(**kw)).outcome,
+                b1.MISMATCH, kw)
+        # A contract issued without the binding is invalid outright.
+        for kw in (dict(stage_id=""), dict(subject_id=""),
+                   dict(nonce="")):
+            with self.assertRaises(ValueError):
+                b1.evaluate_k13(contract(**kw), response())
+
     def test_conformance_cases_named(self):
-        self.assertEqual(len(b1.K13_CONFORMANCE_CASES), 16)
-        self.assertEqual(len(set(b1.K13_CONFORMANCE_CASES)), 16)
+        self.assertEqual(len(b1.K13_CONFORMANCE_CASES), 19)
+        self.assertEqual(len(set(b1.K13_CONFORMANCE_CASES)), 19)
 
 
 def policy(**kw):
@@ -158,6 +198,47 @@ class TestG9MigrationDryRun(unittest.TestCase):
         self.assertEqual(b1.validate_migration_policy(policy()), [])
         self.assertTrue(b1.validate_migration_policy(
             policy(to_version="v1")))
+
+    def test_empty_required_values_blocked(self):
+        report = b1.dry_run_migration(policy(), (
+            record("r1", "v1", ("id", ""), ("holder", "o")),
+            record("r2", "v1", ("id", "2"), ("holder", "  ")),
+            record("r3", "v2", ("id", "3"), ("owner", "")),
+            record("r4", "v2", ("id", ""), ("owner", "o")),
+        ))
+        self.assertEqual(report.count(b1.BLOCKED), 4)
+        self.assertTrue(all(e.reasons for e in report.entries))
+
+    def test_all_duplicate_record_id_copies_blocked(self):
+        report = b1.dry_run_migration(policy(), (
+            record("r1", "v1", ("id", "1"), ("holder", "o")),
+            record("r2", "v2", ("id", "2"), ("owner", "o")),
+            record("r1", "v2", ("id", "1"), ("owner", "o")),
+            record("r2", "v1", ("id", "2"), ("holder", "o")),
+            record("r3", "v2", ("id", "3"), ("owner", "o")),
+        ))
+        self.assertEqual(
+            [e.disposition for e in report.entries],
+            [b1.BLOCKED, b1.BLOCKED, b1.BLOCKED, b1.BLOCKED,
+             b1.COMPATIBLE])
+
+    def test_unknown_fields_block_compatible(self):
+        report = b1.dry_run_migration(policy(), (
+            record("r1", "v2", ("id", "1"), ("owner", "o"),
+                   ("mystery", "m")),
+            record("r2", "v2", ("id", "2"), ("owner", "o"),
+                   ("legacy", "x")),
+            record("r3", "v2", ("id", "3"), ("owner", "o"),
+                   ("holder", "p")),
+        ))
+        self.assertEqual(report.count(b1.BLOCKED), 3)
+        allowed = b1.dry_run_migration(
+            policy(allow_unknown_fields=True), (
+                record("r1", "v2", ("id", "1"), ("owner", "o"),
+                       ("mystery", "m")),))
+        self.assertEqual(allowed.count(b1.COMPATIBLE), 1)
+        self.assertEqual(allowed.entries[0].resulting_fields,
+                         ("id", "mystery", "owner"))
 
     def test_no_apply_function(self):
         self.assertFalse(hasattr(b1, "apply_migration"))
