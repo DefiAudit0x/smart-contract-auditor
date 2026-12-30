@@ -14,8 +14,9 @@ expensive, so it runs only when include_g7_inventory=True (or a
 G7 runner is injected); otherwise G7 is reported NOT_RUN and the
 combined outcome is incomplete, never ok.
 
-This is integration-kind local evidence only. Owner decisions,
-live delivery/capture/migration evidence, independent review and
+This is integration-kind local evidence only. The ten owner
+decisions are settled, but live delivery/capture/migration
+evidence, independent review and
 recompute, and a qualified K13 provider remain pending, so every
 branch remains OPEN, 0/35 steps close, and Q6 remains
 GATE FAIL / DO NOT QUALIFY.
@@ -226,8 +227,8 @@ def run_combined_local_exercises(include_g7_inventory=False,
     else:
         outcome = COMBINED_OK
     reasons.append(
-        "local exercises close no step: owner decisions, live and "
-        "independent evidence remain pending")
+        "local exercises close no step: owner decisions are "
+        "settled, but live and independent evidence remain required")
     return CombinedLocalResult(
         status=LOCAL_ONLY,
         outcome=outcome,

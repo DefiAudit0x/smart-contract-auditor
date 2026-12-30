@@ -33,8 +33,9 @@ stage, subject, or moment, so one response replayed for both
 stages MATCHes twice; and field types are not strictly checked,
 so non-text identities and truthy non-boolean completeness
 MATCH. No provider was contacted and no stage was run against
-a deployment. The approved contractual boundary standard
-(D-K13-STANDARD) remains pending, so this integration-kind
+a deployment. D-K13-STANDARD option A was settled 2026-12-30,
+but provider and independent MATCH evidence remain required, so
+this integration-kind
 local exercise closes no step: K13 remains OPEN, 0 steps
 close, Q6 remains GATE FAIL / DO NOT QUALIFY.
 """
@@ -390,9 +391,9 @@ def run_local_exercise():
             "checked (OPEN-K13)")
     reasons.append(
         "no provider was contacted, no deployment variant or "
-        "known submitted subset was exercised, and the "
-        "approved contractual boundary standard "
-        "(D-K13-STANDARD) remains pending (OPEN-K13)")
+        "known submitted subset was exercised; "
+        "D-K13-STANDARD option A is settled, but provider and "
+        "independent MATCH evidence remain required (OPEN-K13)")
     return K13LocalResult(
         status=LOCAL_ONLY,
         outcome=EXERCISE_OK if all(checks) else EXERCISE_FAIL,

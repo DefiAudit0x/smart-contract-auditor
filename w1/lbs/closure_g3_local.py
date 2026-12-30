@@ -17,7 +17,8 @@ recovers cleanly against itself even though newer entries were
 anchored after the snapshot, because nothing here pins the
 latest head in independent custody. Independent custody,
 power-loss evidence, and multiwriter evidence remain pending
-(OPEN-G3, D-ANCHOR), so this integration-kind local exercise
+(OPEN-G3; D-ANCHOR-INFRA option A settled 2026-12-30), so this
+integration-kind local exercise
 closes no step: G3 remains OPEN, 0 steps close, Q6 remains
 GATE FAIL / DO NOT QUALIFY.
 """

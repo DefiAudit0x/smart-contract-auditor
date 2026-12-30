@@ -26,7 +26,9 @@ trusted-time or future bound, so a future-dated approval can
 override an earlier rejection. The artifact digest is supplied
 by the caller and is not recomputed here from specification
 bytes. Independent review sign-off on the exact specification
-digest and owner adoption (D-ADOPTION) remain pending, so this
+digest and later owner adoption remain required. D-ADOPTION
+option A, settled 2026-12-30, is deferral until that review, so
+this
 integration-kind local exercise closes no step: G8 remains OPEN,
 0 steps close, Q6 remains GATE FAIL / DO NOT QUALIFY.
 """
@@ -328,7 +330,8 @@ def run_local_exercise():
             "time (OPEN-G8)")
     reasons.append(
         "independent review sign-off on the exact specification "
-        "digest and owner adoption (D-ADOPTION) remain pending; "
+        "digest and later owner adoption remain required; "
+        "D-ADOPTION option A is deferral, not adoption; "
         "the caller-supplied artifact digest is not recomputed "
         "from specification bytes here, and this in-process "
         "exercise is not independent evidence (OPEN-G8)")

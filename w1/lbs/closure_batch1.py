@@ -4,19 +4,21 @@ Three definition-only pieces, no authority created by any of them:
 
 - K13 provider MATCH contract: typed MATCH / MISMATCH / INCONCLUSIVE
   evaluation of a provider response against required variants and
-  constraints. The semantics here are proposed, pending the owner
-  decision D-K13-STANDARD; ambiguous or incomplete responses never
+  constraints. The owner settled D-K13-STANDARD option A on
+  2026-12-30; provider evidence is still required, and ambiguous
+  or incomplete responses never
   become MATCH.
 - G9 policy migration dry-run: versioned policy rules and a dry-run
   compatibility report over records. There is deliberately no apply
   function; a dry run mutates nothing and authorizes no migration.
-  The target policy itself is pending D-COMPAT-POLICY.
+  D-COMPAT-POLICY option A was settled 2026-12-30; the actual
+  signed policy and independent review are still required.
 - G6 successor envelope definitions: the header fields every successor
   envelope must carry, bound to producer namespace, policy version and
   source reference, with fail-closed header validation. This defines
   the envelope shape only; it signs nothing, proves no producer
-  authority, and recomputes no digest. Producers remain pending
-  D-PRODUCERS.
+  authority, and recomputes no digest. D-PRODUCERS option A was
+  settled 2026-12-30; live producer evidence is still required.
 
 G6, G9 and K13 remain OPEN. Q6 remains GATE FAIL / DO NOT QUALIFY.
 Passing these local tests closes no gate and no closing step.

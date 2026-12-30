@@ -8,20 +8,23 @@ Local mechanisms only; no independent infrastructure is created:
   the chain and reconciles a local tail against the anchor, reporting
   forks and uncertain (unanchored) suffixes instead of guessing. It
   proves no independent custody, power-loss behaviour, or real
-  multiwriter deployment. Those remain OPEN-G3 (pending D-ANCHOR).
+  multiwriter deployment. Those remain OPEN-G3. D-ANCHOR-INFRA
+  option A was settled 2026-12-30 and closes no step.
 - G4 capture/clock: a clock adapter that only accepts readings from a
   named source with a bounded uncertainty, rejects rollback against a
   durable fence, and validates capture freshness
   (observed_at <= now < expires_at, age and uncertainty bounded).
-  It approves no real clock source and captures nothing live.
-  Trusted source and live evidence remain OPEN-G4 (pending
-  D-TRUSTED-CLOCK / D-CAPTURE).
+  It deploys no real clock source and captures nothing live.
+  Trusted-source deployment and live evidence remain OPEN-G4.
+  D-TRUSTED-CLOCK and D-CAPTURE-METHOD option A were settled
+  2026-12-30 and close no step.
 - G2 durability completion: a consent event ledger (grant/deny/
   withdraw) whose whole state encodes to checksummed bytes for atomic
   caller persistence; restoring it preserves latest-wins semantics,
   expiry, and rollback rejection across restart. It authenticates no
   consenting party and provides no UI. Identity/schema/UI remain
-  OPEN-G2 (pending D-CONSENT-SEMANTICS).
+  OPEN-G2. D-CONSENT-SEMANTICS option A was settled 2026-12-30
+  and closes no step.
 
 G2, G3 and G4 remain OPEN. Q6 remains GATE FAIL / DO NOT QUALIFY.
 Passing these local tests closes no gate and no closing step.
