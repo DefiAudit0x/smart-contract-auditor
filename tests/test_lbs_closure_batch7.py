@@ -30,10 +30,12 @@ DIGEST = "a" * 64
 OTHER = "b" * 64
 
 
-def settled(decision_ids):
+def pending(decision_ids):
     return tuple(
-        replace(d, status="settled") if d.decision_id in decision_ids
-        else d for d in DECISION_REGISTER)
+        replace(d, status="pending", chosen_option="",
+                decided_on="", choice_text="")
+        if d.decision_id in decision_ids else d
+        for d in DECISION_REGISTER)
 
 
 def bundle_for(step_id, kind):
@@ -94,17 +96,23 @@ class PlanTests(unittest.TestCase):
         self.assertIn("DO NOT QUALIFY", plan.q6)
         states = {item.state for item in plan.items}
         self.assertNotIn(EVIDENCE_SUBMITTED_AWAITING_REVIEW, states)
-        # Only G7 has no pending owner decision prerequisite.
+        # All ten packet decisions settled 2026-12-30, so no step is
+        # blocked by a decision. Ready means only that the evidence
+        # exercise may run; it closes nothing.
         ready = [i.step_id for i in plan.items
                  if i.state == READY_TO_RUN]
-        self.assertEqual(sorted(ready),
-                         ["G7-1", "G7-2", "G7-3", "G7-4"])
+        self.assertEqual(len(ready), 35)
         blocked = [i for i in plan.items
                    if i.state == BLOCKED_BY_DECISION]
-        self.assertEqual(len(blocked), 31)
+        self.assertEqual(len(blocked), 0)
+        self.assertEqual(dict(plan.counts)[READY_TO_RUN], 35)
+        self.assertEqual(
+            dict(plan.counts)[BLOCKED_BY_DECISION], 0)
 
     def test_pending_decision_blocks_even_with_evidence(self):
-        plan = plan_campaign(bundle_for("G1-2", "independent"))
+        plan = plan_campaign(
+            bundle_for("G1-2", "independent"),
+            decisions=pending({"D-SEALING-AUTHORITY"}))
         item = item_for(plan, "G1-2")
         self.assertEqual(item.state, BLOCKED_BY_DECISION)
         self.assertIn("D-SEALING-AUTHORITY",
@@ -123,9 +131,13 @@ class PlanTests(unittest.TestCase):
                          EVIDENCE_INSUFFICIENT)
 
     def test_settled_decision_unblocks(self):
-        decisions = settled({"D-SEALING-AUTHORITY"})
-        plan = plan_campaign(decisions=decisions)
+        blocked_plan = plan_campaign(
+            decisions=pending({"D-SEALING-AUTHORITY"}))
+        self.assertEqual(item_for(blocked_plan, "G1-2").state,
+                         BLOCKED_BY_DECISION)
+        plan = plan_campaign()
         self.assertEqual(item_for(plan, "G1-2").state, READY_TO_RUN)
+        self.assertEqual(plan.gates_closed, 0)
 
     def test_counts_sum_to_35(self):
         plan = plan_campaign(bundle_for("G7-3", "integration"))
@@ -169,7 +181,9 @@ class IntakeTests(unittest.TestCase):
             "G1-2", "independent", "ext-1", INDEPENDENT,
             "ext-2", INDEPENDENT, DIGEST,
             exercise.required_artifacts, "pkg-2")
-        result = evaluate_submission(submission, DIGEST)
+        result = evaluate_submission(
+            submission, DIGEST,
+            decisions=pending({"D-SEALING-AUTHORITY"}))
         self.assertEqual(result.status, REJECTED_AT_INTAKE)
         self.assertTrue(any("D-SEALING-AUTHORITY" in r
                             for r in result.reasons))
@@ -180,14 +194,12 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(result.status, REJECTED_AT_INTAKE)
 
     def test_independent_step_needs_independent_reviewer(self):
-        decisions = settled({"D-SEALING-AUTHORITY"})
         exercise = exercise_for_step("G1-2")
         submission = EvidenceSubmission(
             "G1-2", "independent", "ext-1", INDEPENDENT,
             "op-1", OPERATOR, DIGEST,
             exercise.required_artifacts, "pkg-3")
-        result = evaluate_submission(submission, DIGEST,
-                                     decisions=decisions)
+        result = evaluate_submission(submission, DIGEST)
         self.assertEqual(result.status, REJECTED_AT_INTAKE)
         self.assertTrue(any("independent reviewer" in r
                             for r in result.reasons))
