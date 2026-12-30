@@ -3,10 +3,19 @@ import unittest
 from w1.lbs.closure_batch6 import (
     ADOPTED, APPROVE, NOT_ADOPTED, REJECT, REQUEST_CHANGES,
     EvidenceItem, ReviewDecision, ReviewSubject,
-    build_evidence_bundle, bundle_gaps, evaluate_adoption,
+    build_evidence_bundle, bundle_gaps,
     make_review_subject, record_review_decision)
+from w1.lbs.closure_batch6 import (
+    evaluate_adoption as _evaluate_adoption)
 from w1.lbs.closure_g8_local import (
     EVIDENCE_KIND, EXERCISE_OK, LOCAL_ONLY, run_local_exercise)
+
+def evaluate_adoption(subject, decisions, owner_decision_ref="",
+                      evaluated_at=1000):
+    return _evaluate_adoption(subject, decisions,
+                              owner_decision_ref,
+                              evaluated_at=evaluated_at)
+
 
 DIGEST = "a" * 64
 CHANGED = "b" * 64
@@ -160,9 +169,13 @@ class G8LocalExerciseTests(unittest.TestCase):
         subj = subject()
         forged = (
             ReviewDecision(subj.subject_id, DIGEST,
-                           "invented-reviewer-a", APPROVE, 10),
+                           "invented-reviewer-a", APPROVE, 10,
+                           "", subj.policy_version,
+                           subj.subject_digest),
             ReviewDecision(subj.subject_id, DIGEST,
-                           "invented-reviewer-b", APPROVE, 11),
+                           "invented-reviewer-b", APPROVE, 11,
+                           "", subj.policy_version,
+                           subj.subject_digest),
         )
         self.assertEqual(
             evaluate_adoption(
@@ -181,9 +194,9 @@ class G8LocalExerciseTests(unittest.TestCase):
 
     def test_binding_and_time_limitations(self):
         result = run_local_exercise()
-        self.assertTrue(result.policy_change_reuses_approvals)
-        self.assertTrue(result.subject_digest_not_verified)
-        self.assertTrue(result.future_decision_time_accepted)
+        self.assertFalse(result.policy_change_reuses_approvals)
+        self.assertFalse(result.subject_digest_not_verified)
+        self.assertFalse(result.future_decision_time_accepted)
         subj = subject()
         policy_changed = subject(policy="policy-v2")
         self.assertNotEqual(policy_changed.subject_digest,
@@ -191,14 +204,14 @@ class G8LocalExerciseTests(unittest.TestCase):
         self.assertEqual(
             evaluate_adoption(
                 policy_changed, quorum(subj), OWNER_REF).status,
-            ADOPTED)
+            NOT_ADOPTED)
         altered = ReviewSubject(
             subj.subject_id, subj.artifact_digest, "policy-v2",
             "different-author", 1, subj.subject_digest)
         self.assertEqual(
             evaluate_adoption(
                 altered, quorum(subj)[:1], OWNER_REF).status,
-            ADOPTED)
+            NOT_ADOPTED)
         future = (
             record_review_decision(
                 subj, "reviewer-a", REJECT, 20),
@@ -207,7 +220,7 @@ class G8LocalExerciseTests(unittest.TestCase):
         )
         self.assertEqual(
             evaluate_adoption(subj, future, OWNER_REF).status,
-            ADOPTED)
+            NOT_ADOPTED)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,9 @@ def contract(**overrides):
                 Constraint("model", "local-model"),
                 Constraint("boundary", "single-upload"))),
         ),
+        "stage_id": "stage-1",
+        "subject_id": "subject-1",
+        "nonce": "nonce-1",
     }
     fields.update(overrides)
     return K13Contract(**fields)
@@ -46,6 +49,9 @@ def response(**overrides):
         "variants": variants(),
         "complete": True,
         "evidence_refs": ("local-evidence-ref",),
+        "stage_id": "stage-1",
+        "subject_id": "subject-1",
+        "nonce": "nonce-1",
     }
     fields.update(overrides)
     return ProviderResponse(**fields)
@@ -90,7 +96,7 @@ class K13LocalExerciseTests(unittest.TestCase):
 
     def test_ambiguous_never_match(self):
         cases = (
-            (K13Contract("k13-v1"), response()),
+            (contract(required=()), response()),
             (contract(), response(provider_id="")),
             (contract(), response(evidence_refs=())),
             (contract(), response(
@@ -195,18 +201,20 @@ class K13LocalExerciseTests(unittest.TestCase):
     def test_limitations_demonstrated_not_hidden(self):
         result = run_local_exercise()
         self.assertTrue(result.invented_provider_accepted)
-        self.assertTrue(result.evidence_refs_unchecked_labels)
+        self.assertFalse(result.evidence_refs_unchecked_labels)
         self.assertTrue(
             result.invented_weaker_contract_accepted)
         self.assertTrue(result.completeness_self_asserted)
-        self.assertTrue(result.stage_replay_accepted)
-        self.assertTrue(
+        self.assertFalse(result.stage_replay_accepted)
+        self.assertFalse(
             result.field_types_not_strictly_checked)
         # The same facts, checked directly.
         self.assertEqual(outcome(contract(), response(
             provider_id="invented-provider")), MATCH)
         self.assertEqual(outcome(contract(), response(
-            evidence_refs=("",))), MATCH)
+            evidence_refs=("",))), INCONCLUSIVE)
+        self.assertEqual(outcome(contract(), response(
+            stage_id="stage-2")), MISMATCH)
         weak = response(
             contract_version="invented-v9",
             variants=variants()[:1],
@@ -215,9 +223,11 @@ class K13LocalExerciseTests(unittest.TestCase):
         self.assertEqual(outcome(K13Contract(
             "invented-v9",
             required=contract().required[:1],
-            require_evidence=False), weak), MATCH)
+            require_evidence=False,
+            stage_id="stage-1", subject_id="subject-1",
+            nonce="nonce-1"), weak), MATCH)
         self.assertEqual(outcome(contract(), response(
-            provider_id=123, complete=1)), MATCH)
+            provider_id=123, complete=1)), INCONCLUSIVE)
 
 
 if __name__ == "__main__":

@@ -26,11 +26,11 @@ def header(**over):
     return EnvelopeHeader(**base)
 
 
-def producers():
+def producers(key_version=1):
     registry = ProducerRegistry(current_policy_version="policy-v2")
     return register_producer(registry, ProducerRegistration(
         producer_namespace="producer-a", record_types=("Result",),
-        key_version=1, registered_at=10, expires_at=100))
+        key_version=key_version, registered_at=10, expires_at=100))
 
 
 class GrantTests(unittest.TestCase):
@@ -152,6 +152,49 @@ class ProducerTests(unittest.TestCase):
         self.assertFalse(enforce_producer(
             producers(), header(), now=60, recomputed_digest=DIGEST,
             authority=authority).allowed)
+
+    def test_producer_key_version_must_match_authority_root(self):
+        authority = issue_grant(AuthorityRegistry(), grant())
+        # A live grant under root version 1 does not authorize a
+        # producer registered under a different key version.
+        decision = enforce_producer(
+            producers(key_version=2), header(), now=60,
+            recomputed_digest=DIGEST, authority=authority,
+            required_scope="produce")
+        self.assertFalse(decision.allowed)
+        self.assertIn("producer key_version is not the current "
+                      "authority root version", decision.reasons)
+        self.assertFalse(enforce_producer(
+            producers(), header(), now=60, recomputed_digest=DIGEST,
+            authority="not-a-registry",
+            required_scope="produce").allowed)
+
+    def test_producer_key_version_retires_with_root_overlap(self):
+        authority = issue_grant(AuthorityRegistry(), grant())
+        rotated = rotate_root(authority, 2, now=60, overlap_until=80)
+        # Inside the bounded overlap the previous-version producer
+        # (and its previous-version grant) still enforce.
+        self.assertTrue(enforce_producer(
+            producers(), header(), now=79, recomputed_digest=DIGEST,
+            authority=rotated, required_scope="produce").allowed)
+        # After the overlap, even a renewed grant under the new root
+        # cannot carry a producer still registered under the retired
+        # root version.
+        renewed = issue_grant(rotated, grant(
+            grant_id="g2", key_version=2, issued_at=60,
+            expires_at=200))
+        decision = enforce_producer(
+            producers(), header(issued_at=85), now=90,
+            recomputed_digest=DIGEST, authority=renewed,
+            required_scope="produce")
+        self.assertFalse(decision.allowed)
+        self.assertIn("producer key_version is not the current "
+                      "authority root version", decision.reasons)
+        # Re-registering under the new root version enforces again.
+        self.assertTrue(enforce_producer(
+            producers(key_version=2), header(issued_at=85), now=90,
+            recomputed_digest=DIGEST, authority=renewed,
+            required_scope="produce").allowed)
 
     def test_bad_header_shape_denied(self):
         self.assertFalse(enforce_producer(

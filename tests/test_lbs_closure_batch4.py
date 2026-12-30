@@ -78,6 +78,47 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(manifest_problems(tampered))
 
 
+class DelimiterTests(unittest.TestCase):
+    def test_newline_and_pipe_rejected_in_path(self):
+        for path in ("src/a\nb.py", "src/a\rb.py", "src/a|b.py",
+                     "a\n1|deadbeef"):
+            with self.assertRaises(ValueError):
+                build_manifest("pkg-1", "policy-v1",
+                               (PackageFile(path, b"x"),))
+
+    def test_newline_and_pipe_rejected_in_package_and_policy(self):
+        for bad in ("pkg\n1", "pkg\r1", "pkg|1"):
+            with self.assertRaises(ValueError):
+                build_manifest(bad, "policy-v1", FILES)
+            with self.assertRaises(ValueError):
+                build_manifest("pkg-1", bad, FILES)
+
+    def test_forged_manifest_with_delimiters_flagged(self):
+        manifest = build_manifest("pkg-1", "policy-v1", FILES)
+        for forged in (replace(manifest, package_id="pkg|evil"),
+                       replace(manifest, policy_version="v1\nevil")):
+            self.assertTrue(manifest_problems(forged))
+            with self.assertRaises(ValueError):
+                manifest_canonical_bytes(forged)
+        entry = replace(manifest.entries[0], path="src/a|b.py")
+        forged = replace(manifest,
+                         entries=(entry,) + manifest.entries[1:])
+        self.assertTrue(any("newline or pipe" in problem
+                            for problem in manifest_problems(forged)))
+
+    def test_newline_and_pipe_rejected_in_authority(self):
+        manifest = build_manifest("pkg-1", "policy-v1", FILES)
+        for bad in ("sealer\n100", "sealer\r100", "sealer|100"):
+            with self.assertRaises(ValueError):
+                seal_package(manifest, registry_with_sealer(),
+                             authority=bad, sealed_at=100)
+        sealed = replace(sealed_package(), authority="sealer|evil")
+        report = verify_package(sealed, FILES)
+        self.assertEqual(report.outcome, REJECTED)
+        self.assertTrue(any("authority" in problem
+                            for problem in report.problems))
+
+
 class SealTests(unittest.TestCase):
     def test_seal_and_verify_round_trip(self):
         sealed = sealed_package()
