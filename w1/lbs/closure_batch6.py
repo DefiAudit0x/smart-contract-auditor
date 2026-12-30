@@ -13,7 +13,8 @@ review, an owner adoption, or a production migration:
   current REJECT or REQUEST_CHANGES blocks adoption. Adoption is
   recorded only with a quorum of current approvals plus an explicit
   owner decision reference; the record is a local workflow record,
-  not the owner adoption itself (D-ADOPTION pending, G8 OPEN).
+  not the owner adoption itself. D-ADOPTION option A, settled
+  2026-12-30, defers adoption until independent review; G8 OPEN.
 - G9 migration workflow: a migration plan is built from the Batch 1
   dry-run report and binds the policy versions, per-record
   dispositions, and a plan digest. Cutover applies the plan to
@@ -23,8 +24,9 @@ review, an owner adoption, or a production migration:
   re-checks the migrated records against the dry-run expectation
   (counts, versions, resulting fields), and rollback restores the
   exact pre-cutover records from the plan snapshot. No storage is
-  touched and no real migration is authorized (D-COMPAT-POLICY
-  pending, G9 OPEN).
+  touched and no real migration is authorized by this module.
+  D-COMPAT-POLICY option A was settled 2026-12-30; signed policy,
+  independent review and migration evidence remain required.
 - Evidence bundle: a canonical bundle manifest lists evidence items
   per closing step with their evidence kind, and
   ``bundle_gaps`` compares a bundle against the Batch 0 register:

@@ -39,7 +39,8 @@ in-memory tuple operations with no storage, atomicity, crash, or
 partial-write evidence. The plan digest is a local
 non-cryptographic checksum, not a signature. A signed
 compatibility policy and independent no-invention review and
-migration decision (D-COMPAT-POLICY) remain pending, so this
+migration decision/evidence remain required. D-COMPAT-POLICY
+option A was settled 2026-12-30, so this
 integration-kind local exercise closes no step: G9 remains OPEN,
 0 steps close, Q6 remains GATE FAIL / DO NOT QUALIFY.
 """
@@ -512,8 +513,9 @@ def run_local_exercise():
             "required-field checks test names only (OPEN-G9)")
     reasons.append(
         "signed compatibility policy and independent "
-        "no-invention review and migration decision "
-        "(D-COMPAT-POLICY) remain pending; cutover and rollback "
+        "no-invention review and migration decision/evidence "
+        "remain required; D-COMPAT-POLICY option A is settled; "
+        "cutover and rollback "
         "are in-memory only with no storage, atomicity, crash, "
         "or partial-write evidence, and the plan digest is a "
         "non-cryptographic checksum, not a signature (OPEN-G9)")

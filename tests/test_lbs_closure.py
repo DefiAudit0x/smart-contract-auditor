@@ -33,11 +33,42 @@ class TestClosureRegister(unittest.TestCase):
         self.assertEqual(len(set(ids)), len(ids))
         self.assertEqual(report["steps_total"], 35)
 
-    def test_retention_settled_rest_pending(self):
+    def test_all_owner_decisions_settled_none_pending(self):
         report = closure.closure_report()
-        self.assertEqual(report["decisions_settled"], ["D-RETENTION"])
-        self.assertIn("D-ROOT-CUSTODY", report["decisions_pending"])
-        self.assertNotIn("D-RETENTION", report["decisions_pending"])
+        self.assertEqual(report["decisions_pending"], [])
+        self.assertEqual(len(report["decisions_settled"]), 11)
+        self.assertIn("D-RETENTION", report["decisions_settled"])
+        packet_ids = [
+            "D-SEALING-AUTHORITY", "D-CONSENT-SEMANTICS",
+            "D-ANCHOR-INFRA", "D-CAPTURE-METHOD", "D-TRUSTED-CLOCK",
+            "D-ROOT-CUSTODY", "D-PRODUCERS", "D-ADOPTION",
+            "D-COMPAT-POLICY", "D-K13-STANDARD",
+        ]
+        details = {d["id"]: d for d in report["decision_details"]}
+        for decision_id in packet_ids:
+            detail = details[decision_id]
+            self.assertEqual(detail["status"], "settled")
+            self.assertEqual(detail["chosen_option"], "A")
+            self.assertEqual(detail["decided_on"], "2026-12-30")
+            self.assertTrue(detail["choice_text"])
+            self.assertIn("still required", detail["note"])
+            self.assertIn("no step closed", detail["note"])
+        # Option A for adoption is deferral until independent review,
+        # not adoption itself.
+        self.assertIn("not adoption", details["D-ADOPTION"]["note"])
+        statuses = [step["status"] for gate in report["gates"]
+                    for step in gate["steps"]]
+        self.assertNotIn(closure.AWAITING_OWNER_DECISION, statuses)
+        self.assertEqual(report["steps_closed"], 0)
+        self.assertEqual(report["gates_closed"], 0)
+        self.assertEqual(report["q6"], closure.Q6_DISPOSITION)
+
+    def test_settled_decision_requires_date_and_choice_text(self):
+        decision = closure.DecisionEntry(
+            "D-TEST", "t", "settled", ("G1",))
+        problems = closure.validate_register(
+            closure.GATE_REQUIREMENTS[:1], (decision,))
+        self.assertTrue(any("settled without" in p for p in problems))
 
     def test_closed_without_evidence_is_a_problem(self):
         gate = closure.GateRequirement("G1", "t", (

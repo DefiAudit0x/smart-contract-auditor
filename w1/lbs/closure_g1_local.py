@@ -10,8 +10,9 @@ alone, and requires a tampered package to be rejected.
 
 The verifier is a second code path over the same local checksum
 spec; it is not another party, not a signature check, and not
-signed independent recompute evidence. Sealing authority remains
-pending (D-SEALING-AUTHORITY). G1-2 and G1-3 require independent
+signed independent recompute evidence. D-SEALING-AUTHORITY option
+A was settled 2026-12-30, but G1-1 still requires independent
+evidence. G1-2 and G1-3 also require independent
 evidence and G1-4 requires live evidence, so this integration-
 kind local exercise closes no step: G1 remains OPEN, 0 steps
 close, Q6 remains GATE FAIL / DO NOT QUALIFY.
@@ -312,7 +313,8 @@ def run_local_exercise(package_id, policy_version, files, registry,
         probe = recompute_package_bytes(bytes(mutated))
         tamper_rejected = probe.outcome == RECOMPUTED_REJECTED
     reasons = [
-        "sealing authority decision D-SEALING-AUTHORITY pending",
+        "D-SEALING-AUTHORITY settled option A; independent sealing "
+        "evidence still required",
         "no signed independent recompute by another party",
         "no live TOCTOU-safe acquisition evidence",
     ]

@@ -19,8 +19,9 @@ an older registry snapshot revives a revoked grant and the
 pre-rotation root, because nothing anchors the latest registry
 outside caller storage; and the caller supplies the instant,
 so rolling that instant back revives an expired grant. Root
-custody (D-ROOT-CUSTODY), live scoped issuance and rotation
-evidence, and independent review remain pending, so this
+custody evidence under settled D-ROOT-CUSTODY option A, live
+scoped issuance and rotation evidence, and independent review
+remain required, so this
 integration-kind local exercise closes no step: G5 remains
 OPEN, 0 steps close, Q6 remains GATE FAIL / DO NOT QUALIFY.
 """
@@ -224,9 +225,9 @@ def run_local_exercise():
             "expired grant: no trusted time binds evaluation "
             "(OPEN-G5)")
     reasons.append(
-        "root custody arrangement (D-ROOT-CUSTODY), live "
-        "scoped issuance and rotation evidence, and "
-        "independent review remain pending; in-process "
+        "D-ROOT-CUSTODY settled option A; custody, live scoped "
+        "issuance and rotation evidence, and independent review "
+        "remain required; in-process "
         "exercise is not live evidence (OPEN-G5)")
     ok = all(checks)
     return G5LocalResult(

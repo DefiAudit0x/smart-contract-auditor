@@ -1,6 +1,6 @@
 """G4 local exercise: trusted capture admission end to end.
 
-Executes locally what can be executed without an approved capture
+Executes locally what can be executed without a deployed capture
 method, a real trusted clock source, or live capture evidence: a
 Batch 3 clock adapter admits readings from one named source with
 bounded uncertainty, a capture record is admitted only against an
@@ -17,9 +17,9 @@ trusted name and it is accepted; one far-future reading poisons
 the fence and then legitimate readings are rejected as rollback;
 and replaying an older valid adapter state snapshot revives
 rollback, because nothing pins the latest state outside caller
-storage. Approved capture method (D-CAPTURE-METHOD), trusted
-clock source (D-TRUSTED-CLOCK), and live capture evidence remain
-pending, so this integration-kind local exercise closes no step:
+storage. D-CAPTURE-METHOD and D-TRUSTED-CLOCK option A were settled
+2026-12-30, but independent/live capture and clock evidence remain
+required, so this integration-kind local exercise closes no step:
 G4 remains OPEN, 0 steps close, Q6 remains GATE FAIL / DO NOT
 QUALIFY.
 """
@@ -226,9 +226,9 @@ def run_local_exercise():
             "latest state is not anchored outside caller "
             "storage (OPEN-G4)")
     reasons.append(
-        "approved capture method (D-CAPTURE-METHOD), trusted "
-        "clock source (D-TRUSTED-CLOCK) and live capture "
-        "evidence remain pending; in-process exercise is not "
+        "D-CAPTURE-METHOD and D-TRUSTED-CLOCK settled option A; "
+        "independent/live capture and clock evidence remain "
+        "required; in-process exercise is not "
         "live evidence (OPEN-G4)")
     ok = all(checks)
     return G4LocalResult(

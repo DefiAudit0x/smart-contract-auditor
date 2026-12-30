@@ -251,17 +251,19 @@ def run_local_exercise():
     if forged_producer:
         reasons.append(
             "any caller can construct a registry carrying an "
-            "authoritative-looking producer: producer authority "
-            "(D-PRODUCERS) is not settled (OPEN-G6)")
+            "authoritative-looking producer: D-PRODUCERS option A "
+            "is settled, but this registry is not authenticated "
+            "live producer evidence (OPEN-G6)")
     if stale_revives:
         reasons.append(
             "stale registry snapshot revives a revoked producer: "
             "latest registry is not anchored outside caller "
             "storage (OPEN-G6)")
     reasons.append(
-        "authoritative producers (D-PRODUCERS), signed envelope "
-        "evidence, live source-object binding, and independent "
-        "recompute remain pending; in-process exercise is not "
+        "D-PRODUCERS settled option A; live authoritative "
+        "producer, signed envelope and source-object evidence, "
+        "and independent recompute remain required; in-process "
+        "exercise is not "
         "live or independent evidence (OPEN-G6)")
     return G6LocalResult(
         status=LOCAL_ONLY,

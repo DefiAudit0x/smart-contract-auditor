@@ -6,19 +6,22 @@ Local enforcement mechanisms only; no real authority is created:
   expiring grants, revocation, and root-key rotation with a bounded
   overlap window. It holds no keys, signs nothing, and proves no
   custody. Root custody, real grant issuance and independent review
-  remain OPEN-G5 (pending D-ROOT-CUSTODY).
+  remain OPEN-G5. D-ROOT-CUSTODY option A was settled 2026-12-30;
+  it authorizes no key/signing operation and closes no step.
 - G2 durable consent fence: a monotonic high-water fence whose state
   encodes to checksummed bytes the caller must persist atomically;
   restoring that state after restart keeps rollback rejection, unlike
   the in-process fence in stage_consent. It does not prove a trusted
   clock, coordinate writers, or authenticate consent. Consent
-  identity/schema/UI remain OPEN-G2 (pending D-CONSENT-SEMANTICS).
+  identity/schema/UI evidence remain OPEN-G2. D-CONSENT-SEMANTICS
+  option A was settled 2026-12-30 and closes no step.
 - G6 producer enforcement: fail-closed checks that an envelope header
   (Batch 1 shape) comes from a registered, unexpired, unrevoked
   producer scoped to its record type, under the current policy
   version, with a payload digest equal to a caller-recomputed digest.
   It verifies no signature and recomputes no digest itself. Real
-  producers remain OPEN-G6 (pending D-PRODUCERS).
+  producer evidence remains OPEN-G6. D-PRODUCERS option A was
+  settled 2026-12-30 and closes no step.
 
 G2, G5 and G6 remain OPEN. Q6 remains GATE FAIL / DO NOT QUALIFY.
 Passing these local tests closes no gate and no closing step.

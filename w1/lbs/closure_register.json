@@ -1,5 +1,141 @@
 {
-  "decisions_pending": [
+  "decision_details": [
+    {
+      "choice_text": "Approved 2026-12-28: evidence-only, acceptance + 90 days, owner/named reviewers, recorded deletion, documented freeze.",
+      "chosen_option": null,
+      "decided_on": "2026-12-28",
+      "gates": [
+        "G8"
+      ],
+      "id": "D-RETENTION",
+      "note": "Evidence-only retention; live/independent closure evidence still required.",
+      "status": "settled",
+      "title": "Retention settlement"
+    },
+    {
+      "choice_text": "مكوّن ختم مخصص منفصل عن المنتج وعن المؤهِّل، يعمل بصلاحية `seal` محدودة النطاق وقصيرة العمر يمنحها الجذر، وقابلة للإلغاء. الختم يربط بصمة الحزمة والصلاحية واللحظة.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "G1"
+      ],
+      "id": "D-SEALING-AUTHORITY",
+      "note": "Approved option A 2026-12-30; signed independent recompute, independent reproducible packaging and live TOCTOU evidence still required; no step closed.",
+      "status": "settled",
+      "title": "Authorized sealing identity"
+    },
+    {
+      "choice_text": "موافقة من طرف موثق الهوية، مربوطة بنطاق دقيق (Run/مرحلة/مخرجات بعينها) ولها انتهاء. الأحدث يفوز: الرفض أو السحب يلغي ما قبله فورًا، وبعد السحب لا تعود الموافقة إلا بمنح جديد صريح، ولا إحياء بانتهاء أو رجوع ساعة.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "G2"
+      ],
+      "id": "D-CONSENT-SEMANTICS",
+      "note": "Approved option A 2026-12-30; live identity/authentication, UI/API and durable-fence evidence still required; no step closed.",
+      "status": "settled",
+      "title": "Consent identity/scope/expiry/revocation semantics"
+    },
+    {
+      "choice_text": "مرساة append-only عند جهة/حساب مستقل فعلًا عن التخزين الأساسي، مع كتابة مشروطة برأس متوقع (CAS) حتى لا يتفرع السجل بصمت، وسلسلة بصمات قابلة للتحقق. نسخة B2 الحالية بقفل Object Lock تبقى نسخة إضافية، لا المرساة الوحيدة، لأن الحساب نفسه يعني سلطة مشتركة.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "G3"
+      ],
+      "id": "D-ANCHOR-INFRA",
+      "note": "Approved option A 2026-12-30; independent custody plus live power-loss and multi-writer evidence still required; existing B2 copy is additional, not the sole anchor; no step closed.",
+      "status": "settled",
+      "title": "Independent anchor infrastructure"
+    },
+    {
+      "choice_text": "رفع واحد لملف `.sol` واحد، UTF-8 صارم، التقاط عبر مجلد مثبت (dir_fd) ورفض الروابط الرمزية والملفات غير العادية والأحجام الزائدة، والبصمة تُحسب لحظة الالتقاط. هذا يطابق نطاق Phase 3 الحالي.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "G4"
+      ],
+      "id": "D-CAPTURE-METHOD",
+      "note": "Approved option A 2026-12-30; independent method evidence and live end-to-end capture evidence still required; no step closed.",
+      "status": "settled",
+      "title": "Approved capture method"
+    },
+    {
+      "choice_text": "مصدر وقت خارجي موثق قدر الإمكان، مع سياج رتيب يرفض رجوع الساعة عبر إعادة التشغيل، وحد عدم يقين معلن يُخصم من نافذة الحداثة، والفشل في الحصول على وقت موثوق يوقف القبول (fail-closed) لا يمرره.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "G4"
+      ],
+      "id": "D-TRUSTED-CLOCK",
+      "note": "Approved option A 2026-12-30; live deployment evidence for the source and rollback fence still required; no step closed.",
+      "status": "settled",
+      "title": "Trusted time source"
+    },
+    {
+      "choice_text": "الجذر خارج الخادم نهائيًا (ورقي/غير متصل كما هو الآن)، ولا يوقّع إلا منحًا محدودة النطاق قصيرة العمر، مع إجراء تدوير وإلغاء واسترداد مكتوب ومجرَّب. أي عملية توقيع أو نقل بالجذر تبقى بقرارك الصريح كل مرة.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "G5"
+      ],
+      "id": "D-ROOT-CUSTODY",
+      "note": "Approved option A 2026-12-30; live grant/rotation evidence and independent review still required. This records custody only and authorizes no key, signing or transfer operation; no step closed.",
+      "status": "settled",
+      "title": "Root custodians and custody arrangement"
+    },
+    {
+      "choice_text": "سجل منتجين مسمّين: منتج واحد موثوق لكل نوع سجل، بصلاحية ونطاق ونسخة سياسة محددة، وقابل للإلغاء والانتهاء، والمظروف يربط المنتج والمصدر والبصمة ومرجع التوقيع. أي منتج غير مسجل أو منتهٍ أو ملغى يُرفض.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "G6"
+      ],
+      "id": "D-PRODUCERS",
+      "note": "Approved option A 2026-12-30; live producer/envelope/source binding and independent recompute evidence still required; no step closed.",
+      "status": "settled",
+      "title": "Authorized producers and identities"
+    },
+    {
+      "choice_text": "لا اعتماد الآن. الاعتماد يكون بعد توقيع مراجعة مستقلة على بصمة المواصفة بالضبط، ويكون الاعتماد مربوطًا بتلك البصمة مع قائمة استثناءات صريحة إن وجدت. أي تغيير مادي بعدها يبطل الاعتماد ويحتاج مراجعة جديدة.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "G8"
+      ],
+      "id": "D-ADOPTION",
+      "note": "Approved option A 2026-12-30: organized deferral, not adoption. Independent review on the exact spec digest and a later recorded adoption still required; no step closed.",
+      "status": "settled",
+      "title": "Owner adoption after independent review"
+    },
+    {
+      "choice_text": "سياسة موقعة ومُصدَّرة بنسخ: متوافق فقط إذا حُفظ المعنى، قابل للترحيل فقط بتحويل صريح مع مطابقة ورجوع كامل، وما عدا ذلك محظور. لا قيم افتراضية مخترعة، ولا تخمين عند الغموض أو تعارض الأسماء أو تكرار المعرفات. الترحيل لا يُنفذ إلا بموافقة مربوطة ببصمة الخطة بالضبط.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "G9"
+      ],
+      "id": "D-COMPAT-POLICY",
+      "note": "Approved option A 2026-12-30; actual signed policy, independent no-invention review and migration decision/evidence still required; no step closed.",
+      "status": "settled",
+      "title": "Target compatibility policy and migration disposition"
+    },
+    {
+      "choice_text": "العقد الحتمي المنفذ محليًا: النتيجة واحدة من MATCH / MISMATCH / INCONCLUSIVE، والدليل الناقص أو الغامض لا يكون MATCH أبدًا، والمطابقة مطلوبة في المرحلتين معًا، مربوطة بمتغير النشر وبالمجموعة الفرعية المعروفة المُسلَّمة.",
+      "chosen_option": "A",
+      "decided_on": "2026-12-30",
+      "gates": [
+        "K13"
+      ],
+      "id": "D-K13-STANDARD",
+      "note": "Approved option A 2026-12-30; qualified provider, independent MATCH in both stages, deployment variant and known subset evidence still required; no step closed.",
+      "status": "settled",
+      "title": "Contractual boundary standard and MATCH semantics"
+    }
+  ],
+  "decisions_pending": [],
+  "decisions_settled": [
+    "D-RETENTION",
     "D-SEALING-AUTHORITY",
     "D-CONSENT-SEMANTICS",
     "D-ANCHOR-INFRA",
@@ -11,9 +147,6 @@
     "D-COMPAT-POLICY",
     "D-K13-STANDARD"
   ],
-  "decisions_settled": [
-    "D-RETENTION"
-  ],
   "gates": [
     {
       "gate": "G1",
@@ -24,7 +157,7 @@
           "id": "G1-1",
           "owner_decision": "D-SEALING-AUTHORITY",
           "required_evidence": "independent",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Authorized sealing party/component"
         },
         {
@@ -65,7 +198,7 @@
           "id": "G2-1",
           "owner_decision": "D-CONSENT-SEMANTICS",
           "required_evidence": "live",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Consenting-party identity/authentication"
         },
         {
@@ -73,7 +206,7 @@
           "id": "G2-2",
           "owner_decision": "D-CONSENT-SEMANTICS",
           "required_evidence": "independent",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Exact consent schema approval"
         },
         {
@@ -106,7 +239,7 @@
           "id": "G3-1",
           "owner_decision": "D-ANCHOR-INFRA",
           "required_evidence": "independent",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Independent anchor topology and custody"
         },
         {
@@ -139,7 +272,7 @@
           "id": "G4-1",
           "owner_decision": "D-CAPTURE-METHOD",
           "required_evidence": "independent",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Approved capture method"
         },
         {
@@ -147,7 +280,7 @@
           "id": "G4-2",
           "owner_decision": "D-TRUSTED-CLOCK",
           "required_evidence": "live",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Trusted clock source"
         },
         {
@@ -172,7 +305,7 @@
           "id": "G5-1",
           "owner_decision": "D-ROOT-CUSTODY",
           "required_evidence": "independent",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Owner root custody arrangement"
         },
         {
@@ -213,7 +346,7 @@
           "id": "G6-1",
           "owner_decision": "D-PRODUCERS",
           "required_evidence": "live",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Authoritative producers"
         },
         {
@@ -303,7 +436,7 @@
           "id": "G8-2",
           "owner_decision": "D-ADOPTION",
           "required_evidence": "independent",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Owner adoption"
         }
       ],
@@ -320,7 +453,7 @@
           "id": "G9-1",
           "owner_decision": "D-COMPAT-POLICY",
           "required_evidence": "independent",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Signed compatibility policy"
         },
         {
@@ -328,7 +461,7 @@
           "id": "G9-2",
           "owner_decision": "D-COMPAT-POLICY",
           "required_evidence": "independent",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "No-invention review and migration decision"
         }
       ],
@@ -377,7 +510,7 @@
           "id": "K13-5",
           "owner_decision": "D-K13-STANDARD",
           "required_evidence": "independent",
-          "status": "AWAITING_OWNER_DECISION",
+          "status": "AWAITING_EXTERNAL_EVIDENCE",
           "title": "Approved contractual boundary standard"
         }
       ],

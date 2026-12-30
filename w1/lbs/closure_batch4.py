@@ -11,8 +11,9 @@ Local mechanisms only; no sealing authority is created:
   (scope ``seal``) from the Batch 2 authority registry at the seal
   instant; the seal binds manifest digest, authority, and instant.
   It is not a cryptographic signature and proves no custody of any
-  real sealing key. Authorized sealing identity remains OPEN-G1
-  (pending D-SEALING-AUTHORITY).
+  real sealing key. Sealing evidence remains OPEN-G1.
+  D-SEALING-AUTHORITY option A was settled 2026-12-30 and closes
+  no step.
 - G1/G6 independent verification: verification rebuilds the manifest
   from presented files and compares entries, manifest digest, and
   seal digest, optionally re-checking that the authority held a live
