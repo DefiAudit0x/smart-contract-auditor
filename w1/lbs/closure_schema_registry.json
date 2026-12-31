@@ -1,0 +1,2266 @@
+{
+  "digest": {
+    "algorithm": "SHA-256",
+    "domains": [
+      "anchor-entry",
+      "anchor-log-state",
+      "consent-fence-state",
+      "consent-ledger-state",
+      "package",
+      "producer-payload",
+      "release",
+      "review-migration"
+    ],
+    "framing": "LBS-CLOSURE/v2/<domain>\\0 + length-prefixed parts"
+  },
+  "open_leaf_schemas": [
+    {
+      "name": "AuthorityGrant",
+      "status": "OPEN"
+    },
+    {
+      "name": "ConsentAuthority",
+      "status": "OPEN"
+    },
+    {
+      "name": "EmergencyAuthority",
+      "status": "OPEN"
+    },
+    {
+      "name": "MigrationAuthority",
+      "status": "OPEN"
+    },
+    {
+      "name": "CompatibilityPolicy",
+      "status": "OPEN"
+    },
+    {
+      "name": "LedgerEvent",
+      "status": "OPEN"
+    },
+    {
+      "name": "WorkerLease",
+      "status": "OPEN"
+    },
+    {
+      "name": "ModelAccessBlockEvent",
+      "status": "OPEN"
+    },
+    {
+      "name": "ProviderStopRequestEvent",
+      "status": "OPEN"
+    },
+    {
+      "name": "QualificationEvidence",
+      "status": "OPEN"
+    },
+    {
+      "name": "TrustRules",
+      "status": "OPEN"
+    },
+    {
+      "name": "ValidityRules",
+      "status": "OPEN"
+    },
+    {
+      "name": "RevocationRules",
+      "status": "OPEN"
+    }
+  ],
+  "prefixes": [
+    "lbs-anchor-log-v1",
+    "lbs-consent-fence-v1",
+    "lbs-consent-ledger-v1",
+    "lbs-envelope-v1",
+    "lbs-evidence-bundle-v1",
+    "lbs-manifest-v1",
+    "lbs-migration-plan-v1",
+    "lbs-package-v1",
+    "lbs-receipt-v1",
+    "lbs-release-v1",
+    "lbs-review-subject-v1"
+  ],
+  "q6": "GATE FAIL / DO NOT QUALIFY",
+  "registry_version": "lbs-closure-schema-registry-v1",
+  "signature": {
+    "algorithm": "Ed25519",
+    "production_custody": false,
+    "public_key_hex_chars": 64,
+    "signature_hex_chars": 128,
+    "verification": "w1.lbs.closure_crypto.verify_ed25519"
+  },
+  "status": "DESIGN_ONLY_NOT_ADOPTED",
+  "steps_closed": 0,
+  "types": [
+    {
+      "fields": [
+        {
+          "name": "step_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "title",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "required_evidence",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "owner_decision",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_refs",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "evidence_kinds",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure",
+      "name": "ClosingStep"
+    },
+    {
+      "fields": [
+        {
+          "name": "decision_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "title",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "gates",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "note",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "chosen_option",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "decided_on",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "choice_text",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure",
+      "name": "DecisionEntry"
+    },
+    {
+      "fields": [
+        {
+          "name": "gate_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "title",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "steps",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure",
+      "name": "GateRequirement"
+    },
+    {
+      "fields": [
+        {
+          "name": "name",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "value",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "Constraint"
+    },
+    {
+      "fields": [
+        {
+          "name": "record_type",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "schema_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "required_fields",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "optional_fields",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "source_ref_required",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "policy_ref_required",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "signature_ref_required",
+          "type": "<class 'bool'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "EnvelopeDefinition"
+    },
+    {
+      "fields": [
+        {
+          "name": "record_type",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "schema_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "producer_namespace",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "policy_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "source_ref",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "payload_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "issued_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "signature_ref",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "EnvelopeHeader"
+    },
+    {
+      "fields": [
+        {
+          "name": "old_name",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "new_name",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "FieldRename"
+    },
+    {
+      "fields": [
+        {
+          "name": "contract_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "required",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "allow_extra_variants",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "require_evidence",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "stage_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "subject_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "nonce",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "K13Contract"
+    },
+    {
+      "fields": [
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "missing_variants",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "extra_variants",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "K13Decision"
+    },
+    {
+      "fields": [
+        {
+          "name": "record_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "disposition",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "resulting_fields",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "MigrationEntry"
+    },
+    {
+      "fields": [
+        {
+          "name": "from_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "to_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "required_fields",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "dropped_fields",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "renames",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "allow_unknown_fields",
+          "type": "<class 'bool'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "MigrationPolicy"
+    },
+    {
+      "fields": [
+        {
+          "name": "dry_run",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "entries",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "MigrationReport"
+    },
+    {
+      "fields": [
+        {
+          "name": "record_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "fields",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "PolicyRecord"
+    },
+    {
+      "fields": [
+        {
+          "name": "provider_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "contract_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "variants",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "complete",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "evidence_refs",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "stage_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "subject_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "nonce",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "ProviderResponse"
+    },
+    {
+      "fields": [
+        {
+          "name": "variant_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "constraints",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "ProviderVariant"
+    },
+    {
+      "fields": [
+        {
+          "name": "variant_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "constraints",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch1",
+      "name": "VariantRequirement"
+    },
+    {
+      "fields": [
+        {
+          "name": "root_version",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "grants",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "revoked",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "overlap_until",
+          "type": "<class 'object'>"
+        },
+        {
+          "name": "previous_root_version",
+          "type": "<class 'object'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch2",
+      "name": "AuthorityRegistry"
+    },
+    {
+      "fields": [
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch2",
+      "name": "Decision"
+    },
+    {
+      "fields": [
+        {
+          "name": "high_water",
+          "type": "<class 'object'>"
+        },
+        {
+          "name": "sequence",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch2",
+      "name": "DurableConsentFence"
+    },
+    {
+      "fields": [
+        {
+          "name": "grant_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "subject",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "scopes",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "issued_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "expires_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "key_version",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "issuer",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch2",
+      "name": "Grant"
+    },
+    {
+      "fields": [
+        {
+          "name": "producer_namespace",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "record_types",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "key_version",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "registered_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "expires_at",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch2",
+      "name": "ProducerRegistration"
+    },
+    {
+      "fields": [
+        {
+          "name": "producers",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "revoked",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "current_policy_version",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch2",
+      "name": "ProducerRegistry"
+    },
+    {
+      "fields": [
+        {
+          "name": "sequence",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "record_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "record_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "previous_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "entry_digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch3",
+      "name": "AnchorEntry"
+    },
+    {
+      "fields": [
+        {
+          "name": "entries",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch3",
+      "name": "AnchorLog"
+    },
+    {
+      "fields": [
+        {
+          "name": "capture_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "source_ref",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "content_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "observed_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "expires_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "clock_source",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "uncertainty",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch3",
+      "name": "CaptureRecord"
+    },
+    {
+      "fields": [
+        {
+          "name": "source",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "observed_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "uncertainty",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch3",
+      "name": "ClockReading"
+    },
+    {
+      "fields": [
+        {
+          "name": "kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "subject",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "scope",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "expires_at",
+          "type": "<class 'object'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch3",
+      "name": "ConsentEvent"
+    },
+    {
+      "fields": [
+        {
+          "name": "events",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "fence",
+          "type": "<class 'object'>"
+        },
+        {
+          "name": "max_future_jump",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch3",
+      "name": "DurableConsentLedger"
+    },
+    {
+      "fields": [
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "anchored_through",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "uncertain_record_ids",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch3",
+      "name": "RecoveryReport"
+    },
+    {
+      "fields": [
+        {
+          "name": "source",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "max_uncertainty",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "fence",
+          "type": "<class 'object'>"
+        },
+        {
+          "name": "max_future_jump",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch3",
+      "name": "TrustedClockAdapter"
+    },
+    {
+      "fields": [
+        {
+          "name": "package_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "policy_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "entries",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "manifest_digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch4",
+      "name": "Manifest"
+    },
+    {
+      "fields": [
+        {
+          "name": "path",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "size",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch4",
+      "name": "ManifestEntry"
+    },
+    {
+      "fields": [
+        {
+          "name": "path",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "content",
+          "type": "<class 'bytes'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch4",
+      "name": "PackageFile"
+    },
+    {
+      "fields": [
+        {
+          "name": "manifest",
+          "type": "<class 'w1.lbs.closure_batch4.Manifest'>"
+        },
+        {
+          "name": "authority",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "sealed_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "seal_digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch4",
+      "name": "SealedPackage"
+    },
+    {
+      "fields": [
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "problems",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch4",
+      "name": "VerificationReport"
+    },
+    {
+      "fields": [
+        {
+          "name": "release_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "idempotency_key",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "attempt_number",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "output_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "attempted_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "transport_outcome",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch5",
+      "name": "DeliveryAttempt"
+    },
+    {
+      "fields": [
+        {
+          "name": "approvals",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "attempts",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "receipts",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "revoked_releases",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "revoked_channels",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch5",
+      "name": "DeliveryLedger"
+    },
+    {
+      "fields": [
+        {
+          "name": "release_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "idempotency_key",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "channel",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "package_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "attempt_number",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "delivered_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "receipt_digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch5",
+      "name": "DeliveryReceipt"
+    },
+    {
+      "fields": [
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "ledger",
+          "type": "<class 'w1.lbs.closure_batch5.DeliveryLedger'>"
+        },
+        {
+          "name": "receipt",
+          "type": "<class 'object'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch5",
+      "name": "DeliveryResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "release_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "package_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "manifest_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "seal_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "package_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "channel",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "approver",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "approved_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "expires_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "max_attempts",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "retry_delay",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "approval_digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch5",
+      "name": "ReleaseApproval"
+    },
+    {
+      "fields": [
+        {
+          "name": "subject",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "revoked_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reason",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch5",
+      "name": "Revocation"
+    },
+    {
+      "fields": [
+        {
+          "name": "subject_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "artifact_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "approvals",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "blockers",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "owner_decision_ref",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "policy_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "subject_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evaluated_at",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch6",
+      "name": "AdoptionRecord"
+    },
+    {
+      "fields": [
+        {
+          "name": "step_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "required_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "present_kinds",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch6",
+      "name": "BundleGap"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "records",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch6",
+      "name": "CutoverResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "items",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "bundle_digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch6",
+      "name": "EvidenceBundle"
+    },
+    {
+      "fields": [
+        {
+          "name": "step_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "ref",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch6",
+      "name": "EvidenceItem"
+    },
+    {
+      "fields": [
+        {
+          "name": "from_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "to_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "entries",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "snapshot",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "plan_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "expected_records",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch6",
+      "name": "MigrationPlan"
+    },
+    {
+      "fields": [
+        {
+          "name": "ok",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "problems",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch6",
+      "name": "Reconciliation"
+    },
+    {
+      "fields": [
+        {
+          "name": "subject_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "artifact_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reviewer",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "decision",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "decided_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "rationale",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "policy_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "subject_digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch6",
+      "name": "ReviewDecision"
+    },
+    {
+      "fields": [
+        {
+          "name": "subject_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "artifact_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "policy_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "author",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "required_approvals",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "subject_digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch6",
+      "name": "ReviewSubject"
+    },
+    {
+      "fields": [
+        {
+          "name": "exercise_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "gate_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "step_ids",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "title",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "actor_role",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "required_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "decision_ids",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "required_artifacts",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch7",
+      "name": "CampaignExercise"
+    },
+    {
+      "fields": [
+        {
+          "name": "items",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "counts",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "q6",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch7",
+      "name": "CampaignPlan"
+    },
+    {
+      "fields": [
+        {
+          "name": "step_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "gate_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "exercise_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "state",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "required_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "present_kinds",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "blocking_decisions",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch7",
+      "name": "ChecklistItem"
+    },
+    {
+      "fields": [
+        {
+          "name": "step_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "submitter",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "submitter_role",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reviewer",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reviewer_role",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "artifact_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "artifacts",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "ref",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch7",
+      "name": "EvidenceSubmission"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_batch7",
+      "name": "IntakeResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "file_count",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "manifest_reproducible",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "package_reproducible",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "recompute_match",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "tamper_rejected",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "q6",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g1_local",
+      "name": "G1LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "problems",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "entry_count",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "manifest_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "seal_digest",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g1_local",
+      "name": "RecomputeReport"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "grant_survives_restart",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "withdraw_survives_restart",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "rollback_rejected_after_restart",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "expired_not_revived",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "tamper_rejected",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "stale_snapshot_revives",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g2_local",
+      "name": "G2LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "head_survives_restart",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "stale_writer_refused",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "replay_idempotent_conflict_refused",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "uncertain_tail_reported",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "fork_reported",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "behind_anchor_recovered",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "tamper_rejected",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "stale_snapshot_rollback_undetected",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g3_local",
+      "name": "G3LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "capture_admitted_fresh",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "untrusted_source_rejected",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "uncertainty_bound_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "rollback_rejected_after_restart",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "expired_future_stale_rejected",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "tamper_rejected",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "forged_source_name_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "far_future_poisons_fence",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "stale_state_replay_revives_rollback",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g4_local",
+      "name": "G4LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "scoped_grant_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "revocation_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "overlap_window_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "rotation_without_overlap_retires",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "second_rotation_retires_older",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "invalid_rotation_refused",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "forged_issuer_label_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "stale_snapshot_revives_revoked",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "clock_rollback_revives_expired",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g5_local",
+      "name": "G5LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "all_record_types_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "payload_tamper_denied",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "producer_state_denied",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "header_defects_denied",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "authority_coupling_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "registration_refusals_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "forged_signature_ref_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "source_ref_swap_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "forged_producer_registry_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "stale_snapshot_revives_revoked",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g6_local",
+      "name": "G6LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "enforcement",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "summaries",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "boundary_failures",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "total_sites",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "unclassified_sites",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "known_legacy_bypasses",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "q6",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "documented_inventory_keys",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "undocumented_inventory_keys",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "checked_site_keys",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "non_bypass_unclassified_sites",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g7_local",
+      "name": "G7LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "key",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "total",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "classified",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "unclassified",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "legacy_bypass",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g7_local",
+      "name": "RouteSummary"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "exact_digest_quorum_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "material_change_invalidates",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "author_and_duplicates_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "latest_decision_and_blockers_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "owner_reference_required",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "integration_evidence_insufficient",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "forged_reviewer_decisions_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "owner_ref_not_bound_or_authenticated",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "policy_change_reuses_approvals",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "subject_digest_not_verified",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "reviewer_aliases_count_separately",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "future_decision_time_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g8_local",
+      "name": "G8LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "dry_run_dispositions_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "invalid_policy_and_blocked_records_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "exact_plan_approval_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "cutover_rollback_and_idempotence_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "reconciliation_shape_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "integration_evidence_insufficient",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "unsigned_invented_policy_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "approval_ref_not_authenticated_or_bound",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "plan_digest_does_not_bind_policy_rules",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "tampered_plan_entries_or_version_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "reconciliation_ignores_values_and_compatible_fields",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "empty_required_values_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_g9_local",
+      "name": "G9LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "exact_match_and_both_stages_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "ambiguous_never_match_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "complete_contradictions_mismatch_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "invalid_contract_refused",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "order_independence_enforced",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "integration_evidence_insufficient",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "invented_provider_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "evidence_refs_unchecked_labels",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "invented_weaker_contract_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "completeness_self_asserted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "stage_replay_accepted",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "field_types_not_strictly_checked",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_k13_local",
+      "name": "K13LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "status",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "summaries",
+          "type": "<class 'tuple'>"
+        },
+        {
+          "name": "exercises_run",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "exercises_ok",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "exercises_failed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "exercises_not_run",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "q6",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_local_all",
+      "name": "CombinedLocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "branch",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "outcome",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "ok",
+          "type": "<class 'bool'>"
+        },
+        {
+          "name": "evidence_kind",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "steps_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "gates_closed",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "reasons",
+          "type": "<class 'tuple'>"
+        }
+      ],
+      "module": "w1.lbs.closure_local_all",
+      "name": "ExerciseSummary"
+    }
+  ]
+}

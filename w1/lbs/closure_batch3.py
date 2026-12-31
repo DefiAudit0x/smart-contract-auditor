@@ -50,6 +50,7 @@ Passing these local tests closes no gate and no closing step.
 """
 from dataclasses import dataclass, replace
 
+from .closure_crypto import sha256_digest
 from .closure_batch2 import ALLOWED, DENIED, Decision, DurableConsentFence
 
 
@@ -102,10 +103,7 @@ def _future_jump_exceeded(high_water, value, cap):
 
 
 def _checksum(text):
-    total = 0
-    for char in text:
-        total = (total * 131 + ord(char)) % 4294967296
-    return total
+    return sha256_digest("consent-ledger-state", (text,))
 
 
 def _parse_uint(text):
@@ -142,9 +140,7 @@ class AnchorLog:
 
 
 def _entry_digest(sequence, record_id, record_digest, previous_digest):
-    body = "|".join((f"{sequence}", record_id, record_digest,
-                     previous_digest))
-    return f"{_checksum(body):08x}"
+    return sha256_digest("anchor-entry", (sequence, record_id, record_digest, previous_digest))
 
 
 def anchor_append(log, record_id, record_digest, *, expected_head):
@@ -564,8 +560,7 @@ class DurableConsentLedger:
         if len(lines) < 3 or lines[0] != _LEDGER_MAGIC:
             raise ValueError("unknown ledger state format")
         body = "\n".join(lines[:-1])
-        if not _is_uint_text(lines[-1]) \
-                or _checksum(body) != _parse_uint(lines[-1]):
+        if _checksum(body) != lines[-1]:
             raise ValueError("ledger state checksum mismatch")
         fence = DurableConsentFence.decode_state(lines[1].encode())
         events = []

@@ -35,7 +35,7 @@ reuse an approved plan; tampered entries or source version
 retaining the original digest are refused; forged values and
 invented compatible fields do not reconcile; and empty required
 values are blocked and refused at cutover. The plan digest is a
-local non-cryptographic checksum, not a signature. A signed
+SHA-256 digest (not a signature), not a signature. A signed
 compatibility policy and independent no-invention review and
 migration decision/evidence remain required. D-COMPAT-POLICY
 option A was settled 2026-12-30, so this
@@ -504,7 +504,7 @@ def run_local_exercise():
         "cutover and rollback "
         "are in-memory only with no storage, atomicity, crash, "
         "or partial-write evidence, and the plan digest is a "
-        "non-cryptographic checksum, not a signature (OPEN-G9)")
+        "SHA-256 digest, not a signature (OPEN-G9)")
     return G9LocalResult(
         status=LOCAL_ONLY,
         outcome=EXERCISE_OK if all(checks) else EXERCISE_FAIL,

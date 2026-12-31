@@ -8,7 +8,7 @@ written verifier that recomputes every entry digest, the
 manifest digest, and the seal digest from the presented bytes
 alone, and requires a tampered package to be rejected.
 
-The verifier is a second code path over the same local checksum
+The verifier is a second code path over the same SHA-256 digest
 spec; it is not another party, not a signature check, and not
 signed independent recompute evidence. D-SEALING-AUTHORITY option
 A was settled 2026-12-30, but G1-1 still requires independent
@@ -19,6 +19,7 @@ close, Q6 remains GATE FAIL / DO NOT QUALIFY.
 """
 from dataclasses import dataclass
 
+from .closure_crypto import sha256_bytes
 from .closure_batch4 import (
     build_manifest,
     manifest_canonical_bytes,
@@ -64,26 +65,8 @@ class G1LocalResult:
 
 
 def _digest(data):
-    """Verifier-side recompute of the Batch 4 checksum spec.
-
-    Written separately from closure_batch4._digest_bytes so a
-    defect in one path is not silently shared by construction;
-    same spec, same non-cryptographic limits.
-    """
-    out = []
-    lane = 0
-    while lane < 8:
-        total = 2166136261 ^ (lane * 16777619)
-        index = 0
-        while index < len(data):
-            total = ((total ^ data[index]) * 16777619) % 4294967296
-            index += 1
-        shift = 28
-        while shift >= 0:
-            out.append(_HEX[(total >> shift) % 16])
-            shift -= 4
-        lane += 1
-    return "".join(out)
+    """Verifier-side SHA-256 recompute matching Batch 4 framing."""
+    return sha256_bytes("package", data)
 
 
 def _parse_uint(raw):
@@ -149,7 +132,7 @@ def recompute_package_bytes(data):
     or duplicate path, size mismatch, or trailing byte is
     RECOMPUTED_REJECTED with named problems. A match proves only
     that the presented bytes are internally consistent under the
-    local checksum spec; it proves no authority and no signature.
+    SHA-256 spec; it proves no authority and no signature.
     """
     if type(data) is not bytes or len(data) == 0:
         return RecomputeReport(

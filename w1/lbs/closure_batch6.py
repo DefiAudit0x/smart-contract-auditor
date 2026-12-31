@@ -44,16 +44,15 @@ review, an owner adoption, or a production migration:
   (synthetic never substitutes for live or independent). The bundle
   reports gaps; it closes no step and no gate.
 
-Digests are the same local non-cryptographic checksum construction
-as Batch 4/5 (eight FNV-1a lanes), used only to bind and compare
-content inside these mechanisms; they must not be presented as
-cryptographic hashes or signatures.
+Digests are SHA-256 over domain-separated canonical framing
+(closure_crypto); a digest is not a signature and proves no custody.
 
 G5, G8 and G9 remain OPEN. Q6 remains GATE FAIL / DO NOT QUALIFY.
 Passing these local tests closes no gate and no closing step.
 """
 from dataclasses import dataclass
 
+from .closure_crypto import sha256_bytes
 from .closure import EVIDENCE_KINDS, GATE_REQUIREMENTS
 from .closure_batch1 import (
     BLOCKED,
@@ -90,17 +89,8 @@ def _is_name(value):
 
 
 def _digest_bytes(data):
-    """64 lowercase hex chars from eight FNV-1a 32-bit lanes.
-
-    Non-cryptographic local binding only; see module docstring.
-    """
-    lanes = []
-    for lane in range(8):
-        total = 2166136261 ^ (lane * 16777619)
-        for byte in data:
-            total = ((total ^ byte) * 16777619) % 4294967296
-        lanes.append(f"{total:08x}")
-    return "".join(lanes)
+    """SHA-256 domain-separated digest, 64 lowercase hex."""
+    return sha256_bytes("review-migration", data)
 
 
 def _is_hex_digest(value):
