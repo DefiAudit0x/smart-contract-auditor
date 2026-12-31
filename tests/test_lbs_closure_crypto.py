@@ -31,14 +31,33 @@ class TestClosureCrypto(unittest.TestCase):
         self.assertFalse(verify_ed25519(pub, "message", sig))
         self.assertFalse(verify_ed25519(None, b"message", None))
 
-    def test_schema_registry_valid_and_open_leaves(self):
+    def test_schema_registry_valid_and_defined_draft_leaves(self):
         self.assertEqual(registry_problems(), [])
         reg = load_registry()
         self.assertEqual(reg["steps_closed"], 0)
-        self.assertTrue(all(x["status"] == "OPEN"
+        self.assertEqual(len(reg["open_leaf_schemas"]), 13)
+        self.assertTrue(all(x["status"] == "DEFINED_DRAFT"
                             for x in reg["open_leaf_schemas"]))
         self.assertGreater(len(reg["types"]), 50)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFrameTypeTagsAndSignedWiring(unittest.TestCase):
+    def test_type_tags_distinguish(self):
+        from w1.lbs.closure_crypto import sha256_digest
+        vals = [123, "123", b"123", True, 1, None, ""]
+        digests = [sha256_digest("t", (v,)) for v in vals]
+        self.assertEqual(len(set(digests)), len(vals))
+
+    def test_labels_alone_insufficient_when_signed_required(self):
+        from w1.lbs.closure_batch2 import AuthorityRegistry, Grant, issue_grant
+        grant = Grant("g1", "alice", ("seal",), 0, 100, 1, "root-label")
+        with self.assertRaises(ValueError):
+            issue_grant(AuthorityRegistry(), grant, require_signed=True)
+        with self.assertRaises(ValueError):
+            issue_grant(AuthorityRegistry(), grant,
+                        issuer_public_key="00" * 32,
+                        issuer_signature="00" * 64)
