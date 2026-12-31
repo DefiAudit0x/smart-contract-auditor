@@ -13,9 +13,10 @@ Companion artifacts (factual references only):
 - Inventory: `docs/lbs/LBS-G9-HISTORICAL-SCHEMA-INVENTORY.md` (same draft series;
   generated from base commit below).
 - Base commit: `7f27ea3c5de3ae3565c38ccc8a78dd2442759f40`.
-- Design spec (not adopted): `LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md`,
-  SHA-256 `bb6c99f8237a729b48ca0f0bd8333cd49133c5cc217baac37914f9a58673d752`
-  (command: `sha256sum LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md`).
+- Design spec (not adopted): `LBS-CONSOLIDATED-SPEC-REV3-DRAFT-2026-12-31.md`,
+  SHA-256 `b6b027e035f8d9f7539891888169cf1b4cd4de7e1548c7027bd9428183d8d250` (128975 bytes)
+  (command: `sha256sum LBS-CONSOLIDATED-SPEC-REV3-DRAFT-2026-12-31.md`).
+  No reference or sign-off carries over from the superseded REV2 digest.
 
 ## Draft policy clauses (for owner review — not in effect)
 

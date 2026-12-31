@@ -11,9 +11,9 @@
 
 - Specification file: `LBS-CONSOLIDATED-SPEC-REV3-DRAFT-2026-12-31.md`
 - Exact SHA-256 of that file (computed from its bytes):
-  `cb854caa24c5b1a62691c846470748206cd23914e4b49270d98ea14a825cea7e`
+  `b6b027e035f8d9f7539891888169cf1b4cd4de7e1548c7027bd9428183d8d250`
 - Reproduction command: `sha256sum LBS-CONSOLIDATED-SPEC-REV3-DRAFT-2026-12-31.md`
-- File size at hashing: 128546 bytes
+- File size at hashing: 128975 bytes
 - Base commit the file was taken from:
   `7f27ea3c5de3ae3565c38ccc8a78dd2442759f40`
 
@@ -41,7 +41,7 @@ digest above. Suggested statement form for the owner to complete or
 replace (not signed here):
 
 > I adopt specification `LBS-CONSOLIDATED-SPEC-REV3-DRAFT-2026-12-31.md` at
-> SHA-256 `cb854caa24c5b1a62691c846470748206cd23914e4b49270d98ea14a825cea7e`
+> SHA-256 `b6b027e035f8d9f7539891888169cf1b4cd4de7e1548c7027bd9428183d8d250`
 > as [exact wording to be supplied by the owner at adoption time].
 
 - Owner identity: ____________________________________________________
