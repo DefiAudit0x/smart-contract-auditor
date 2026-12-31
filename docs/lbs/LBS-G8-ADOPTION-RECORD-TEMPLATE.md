@@ -13,7 +13,7 @@
 - Exact SHA-256 of that file (computed from its bytes):
   `cb854caa24c5b1a62691c846470748206cd23914e4b49270d98ea14a825cea7e`
 - Reproduction command: `sha256sum LBS-CONSOLIDATED-SPEC-REV3-DRAFT-2026-12-31.md`
-- File size at hashing: 118419 bytes
+- File size at hashing: 128546 bytes
 - Base commit the file was taken from:
   `7f27ea3c5de3ae3565c38ccc8a78dd2442759f40`
 
@@ -51,5 +51,5 @@ replace (not signed here):
 ## Status of this template
 
 TEMPLATE — NOT SIGNED, NOT ADOPTED. The specification above remains
-design-only and not adopted (its own header: “DESIGN-ONLY REV1 — NOT
+design-only and not adopted (its own header: “DRAFT REV3 — NOT
 ADOPTED”). Q6 remains GATE FAIL. G8 remains OPEN.
