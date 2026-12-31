@@ -83,7 +83,7 @@ GATE_REQUIREMENTS = (
     GateRequirement("G2", "Consent identity, schema and lifecycle", (
         _s("G2-1", "Consenting-party identity/authentication", AWAITING_EXTERNAL_EVIDENCE, "live", "D-CONSENT-SEMANTICS"),
         _s("G2-2", "Exact consent schema approval", AWAITING_EXTERNAL_EVIDENCE, "independent", "D-CONSENT-SEMANTICS"),
-        _s("G2-3", "UI/API consent evidence", NOT_IMPLEMENTED, "live"),
+        _s("G2-3", "UI/API consent evidence", LOCALLY_VERIFIED, "live"),
         _s("G2-4", "Durable fence counter across restarts", IMPLEMENTED, "live"),
     )),
     GateRequirement("G3", "Independent anchor and durability", (

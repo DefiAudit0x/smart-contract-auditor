@@ -35,8 +35,15 @@ STEPS_CLOSED = 0
 
 
 def _interval(start, end):
+    c.uint(start)
+    c.uint(end)
     if not start < end:
         raise ValueError("invalid validity interval")
+
+
+def _uint(value):
+    c.uint(value)
+    return value
 
 
 def _revocation_status(status):
@@ -183,6 +190,7 @@ class LedgerEvent(_Leaf):
         if self.concrete_type not in LEDGER_EVENT_MEMBERS:
             raise ValueError("LedgerEvent requires a concrete member type")
         c.expect(self.event_ref, self.concrete_type)
+        _uint(self.sequence); _uint(self.occurred_at)
         if self.sequence < 1:
             raise ValueError("ledger sequence starts at 1")
         if (self.sequence == 1) != (self.previous_head_ref is None):
@@ -211,6 +219,7 @@ class WorkerLease(_Leaf):
         c.expect(self.attempt_id, "AttemptID")
         c.namespace(self.worker_namespace)
         c.expect(self.authority_ref, "AuthorityGrant")
+        _uint(self.fence_generation)
         _interval(self.issued_at, self.expires_at)
 
 
@@ -228,6 +237,7 @@ class ModelAccessBlockEvent(_Leaf):
         c.expect(self.attempt_id, "AttemptID")
         c.expect(self.authority_ref, "EmergencyAuthority")
         c.expect(self.reason_ref, "Reason")
+        _uint(self.occurred_at)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -245,6 +255,7 @@ class ProviderStopRequestEvent(_Leaf):
         c.expect(self.attempt_id, "AttemptID")
         c.expect(self.authority_ref, "EmergencyAuthority")
         c.expect(self.reason_ref, "Reason")
+        _uint(self.occurred_at)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -268,6 +279,7 @@ class QualificationEvidence(_Leaf):
                for r in self.evidence_refs):
             raise ValueError("evidence cannot reference itself")
         c.expect(self.method_ref, "CaptureMethod")
+        _uint(self.observed_at)
 
 
 def _rules_post_init(value):

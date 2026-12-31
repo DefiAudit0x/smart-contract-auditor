@@ -4,14 +4,16 @@
     "domains": [
       "anchor-entry",
       "anchor-log-state",
+      "consent-api-state",
       "consent-fence-state",
       "consent-ledger-state",
       "package",
       "producer-payload",
       "release",
-      "review-migration"
+      "review-migration",
+      "root-key-fingerprint"
     ],
-    "framing": "LBS-CLOSURE/v2/<domain>\\0 + length-prefixed parts"
+    "framing": "LBS-CLOSURE/v3/<domain>\\0 + 1-byte type tag + 8-byte length-prefixed parts"
   },
   "open_leaf_schemas": [
     {

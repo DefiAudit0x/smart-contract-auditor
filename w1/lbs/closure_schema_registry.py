@@ -40,6 +40,17 @@ def registry_problems(registry=None):
         problems.append("digest algorithm must be SHA-256")
     if reg.get("signature", {}).get("algorithm") != "Ed25519":
         problems.append("signature algorithm must be Ed25519")
+    digest = reg.get("digest", {})
+    if digest.get("framing") != ("LBS-CLOSURE/v3/<domain>\\0 + 1-byte "
+                                  "type tag + 8-byte length-prefixed parts"):
+        problems.append("digest framing must be v3 type-tagged framing")
+    expected_domains = {"anchor-entry", "anchor-log-state",
+                        "consent-api-state", "consent-fence-state",
+                        "consent-ledger-state", "package",
+                        "producer-payload", "release", "review-migration",
+                        "root-key-fingerprint"}
+    if set(digest.get("domains", [])) != expected_domains:
+        problems.append("digest domains must enumerate all closure domains")
     listed = {(t["module"], t["name"]): [f["name"] for f in t["fields"]]
               for t in reg.get("types", [])}
     if len(listed) != len(reg.get("types", [])):

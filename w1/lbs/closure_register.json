@@ -214,7 +214,7 @@
           "id": "G2-3",
           "owner_decision": null,
           "required_evidence": "live",
-          "status": "NOT_IMPLEMENTED",
+          "status": "LOCALLY_VERIFIED",
           "title": "UI/API consent evidence"
         },
         {

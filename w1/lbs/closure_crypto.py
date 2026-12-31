@@ -91,3 +91,36 @@ def verify_signed(domain, parts, public_key, signature):
     except (ValueError, TypeError):
         return False
     return verify_ed25519(public_key, message, signature)
+
+
+def public_key_fingerprint(public_key):
+    """SHA-256 fingerprint (64 lowercase hex) of a 32-byte public key,
+    or None if malformed. Pin this out-of-band (root/registry)."""
+    pub = _unhex(public_key, 32)
+    if pub is None:
+        return None
+    return sha256_digest("root-key-fingerprint", (pub,))
+
+
+def verify_signed_pinned(domain, parts, public_key, signature,
+                         pinned_public_key=None, pinned_fingerprint=None):
+    """Signed verification bound to a pinned key/fingerprint.
+
+    A caller-supplied key alone is never sufficient: at least one pin
+    (expected public key or its fingerprint, provisioned out-of-band
+    from the pinned root/registry) is required, the presented key must
+    match every supplied pin, and the signature must verify. Any
+    missing/mismatched pin fails closed."""
+    if pinned_public_key is None and pinned_fingerprint is None:
+        return False
+    pub = _unhex(public_key, 32)
+    if pub is None:
+        return False
+    if pinned_public_key is not None:
+        if _unhex(pinned_public_key, 32) != pub:
+            return False
+    if pinned_fingerprint is not None:
+        if type(pinned_fingerprint) is not str or \
+                pinned_fingerprint != public_key_fingerprint(pub):
+            return False
+    return verify_signed(domain, parts, pub, signature)
