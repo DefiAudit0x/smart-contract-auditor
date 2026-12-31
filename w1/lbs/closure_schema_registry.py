@@ -1,8 +1,10 @@
 """Validator for closure_schema_registry.json (design-only, not adopted).
 
 Checks the registry enumerates every closure dataclass with exact field
-names, lists domain prefixes, and keeps open leaf schemas OPEN.
-Q6 remains GATE FAIL / DO NOT QUALIFY; 0/35 steps closed.
+names, lists domain prefixes, and keeps the 13 leaf schemas at
+DEFINED_DRAFT (fields/codecs defined in closure_leaf_schemas for
+review; not adopted, not in effect). Q6 remains GATE FAIL / DO NOT
+QUALIFY; 0/35 steps closed.
 """
 import dataclasses
 import importlib
@@ -16,7 +18,8 @@ _MODULES = (
     "closure_batch7", "closure_g1_local", "closure_g2_local",
     "closure_g3_local", "closure_g4_local", "closure_g5_local",
     "closure_g6_local", "closure_g7_local", "closure_g8_local",
-    "closure_g9_local", "closure_k13_local", "closure_local_all",
+    "closure_g9_local", "closure_k13_local", "closure_leaf_schemas",
+    "closure_local_all",
 )
 
 
@@ -31,6 +34,8 @@ def registry_problems(registry=None):
         problems.append("registry must stay DESIGN_ONLY_NOT_ADOPTED")
     if reg.get("steps_closed") != 0:
         problems.append("registry closes no step")
+    if reg.get("q6") != "GATE FAIL / DO NOT QUALIFY":
+        problems.append("q6 must stay GATE FAIL / DO NOT QUALIFY")
     if reg.get("digest", {}).get("algorithm") != "SHA-256":
         problems.append("digest algorithm must be SHA-256")
     if reg.get("signature", {}).get("algorithm") != "Ed25519":
@@ -42,6 +47,8 @@ def registry_problems(registry=None):
     for name in _MODULES:
         mod = importlib.import_module("w1.lbs." + name)
         for attr in dir(mod):
+            if attr.startswith("_"):
+                continue
             obj = getattr(mod, attr)
             if dataclasses.is_dataclass(obj) \
                     and obj.__module__ == mod.__name__:
@@ -49,9 +56,17 @@ def registry_problems(registry=None):
                 fields = [f.name for f in dataclasses.fields(obj)]
                 if listed.get(key) != fields:
                     problems.append(f"type mismatch: {key}")
-    for leaf in reg.get("open_leaf_schemas", []):
-        if leaf.get("status") != "OPEN":
-            problems.append(f"leaf schema not OPEN: {leaf.get('name')}")
+    leaf_mod = importlib.import_module("w1.lbs.closure_leaf_schemas")
+    leaves = reg.get("open_leaf_schemas", [])
+    if [leaf.get("name") for leaf in leaves] != \
+            list(leaf_mod.LEAF_SCHEMA_NAMES):
+        problems.append("leaf schemas must enumerate the 13 defined types")
+    for leaf in leaves:
+        if leaf.get("status") != "DEFINED_DRAFT":
+            problems.append(
+                f"leaf schema not DEFINED_DRAFT: {leaf.get('name')}")
+    if leaf_mod.STATUS != "DEFINED_DRAFT" or leaf_mod.ADOPTED:
+        problems.append("leaf schemas must stay DEFINED_DRAFT, not adopted")
     if not reg.get("prefixes"):
         problems.append("prefixes required")
     return problems

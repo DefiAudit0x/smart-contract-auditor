@@ -33,7 +33,7 @@ Passing these local tests closes no gate and no closing step.
 """
 from dataclasses import dataclass, replace
 
-from .closure_crypto import sha256_digest
+from .closure_crypto import sha256_digest, verify_signed
 from .closure_batch1 import validate_envelope_header
 
 ALLOWED = "ALLOWED"
@@ -114,10 +114,17 @@ def grant_problems(grant):
     return problems
 
 
-def issue_grant(registry, grant):
+def grant_signed_parts(grant):
+    return (grant.grant_id, grant.subject, *grant.scopes, grant.issued_at, grant.expires_at, grant.key_version, grant.issuer) if type(grant) is Grant and type(grant.scopes) is tuple else ()
+
+
+def issue_grant(registry, grant, *, issuer_public_key=None, issuer_signature=None, require_signed=False):
     """Return a new registry with the grant added, or raise ValueError.
     Issuance under a non-current root version is refused."""
     problems = grant_problems(grant)
+    if require_signed or issuer_public_key is not None or issuer_signature is not None:
+        if not verify_signed("grant", grant_signed_parts(grant), issuer_public_key, issuer_signature):
+            problems.append("issuer signature invalid; label alone insufficient")
     if problems:
         raise ValueError("; ".join(problems))
     if grant.key_version != registry.root_version:

@@ -1,7 +1,7 @@
 """SHA-256 domain-separated framing and Ed25519 verification interface.
 
 Digests are cryptographic SHA-256 over canonical length-prefixed framing:
-``LBS-CLOSURE/v2/<domain>\\0`` then each part as 8-byte big-endian length
+``LBS-CLOSURE/v3/<domain>\\0`` then each part as 8-byte big-endian length
 plus raw bytes. A digest is not a signature and proves no custody.
 
 Ed25519 verification delegates to the in-repo pure-Python RFC 8032
@@ -14,7 +14,7 @@ Q6 remains GATE FAIL / DO NOT QUALIFY; 0/35 steps closed.
 """
 import hashlib
 
-_PREFIX = b"LBS-CLOSURE/v2/"
+_PREFIX = b"LBS-CLOSURE/v3/"
 
 
 def frame(domain, parts):
@@ -22,14 +22,20 @@ def frame(domain, parts):
         raise ValueError("domain required")
     chunks = [_PREFIX + domain.encode("utf-8") + b"\x00"]
     for part in parts:
-        if type(part) is str:
-            raw = part.encode("utf-8")
+        # 1-byte type tag: int/str/bytes/bool/None never collide.
+        if part is None:
+            tag, raw = b"n", b""
+        elif type(part) is bool:
+            tag, raw = b"b", b"1" if part else b"0"
+        elif type(part) is str:
+            tag, raw = b"s", part.encode("utf-8")
         elif type(part) is bytes:
-            raw = part
+            tag, raw = b"y", part
         elif type(part) is int:
-            raw = str(part).encode("ascii")
+            tag, raw = b"i", str(part).encode("ascii")
         else:
-            raise ValueError("frame parts must be str, bytes, or int")
+            raise ValueError("frame parts must be str, bytes, int, bool, or None")
+        chunks.append(tag)
         chunks.append(len(raw).to_bytes(8, "big"))
         chunks.append(raw)
     return b"".join(chunks)
@@ -76,3 +82,12 @@ def verify_ed25519(public_key, message, signature):
     except Exception:
         return False
     return True
+
+
+def verify_signed(domain, parts, public_key, signature):
+    """Ed25519 over framed domain/parts; label alone never suffices."""
+    try:
+        message = frame(domain, parts)
+    except (ValueError, TypeError):
+        return False
+    return verify_ed25519(public_key, message, signature)

@@ -30,7 +30,7 @@ Passing these local tests closes no gate and no closing step.
 """
 from dataclasses import dataclass
 
-from .closure_crypto import sha256_bytes
+from .closure_crypto import sha256_bytes, verify_signed
 from .closure_batch2 import authorize
 
 SEAL_SCOPE = "seal"
@@ -284,7 +284,7 @@ class VerificationReport:
     problems: tuple = ()
 
 
-def verify_package(sealed, files, registry=None):
+def verify_package(sealed, files, registry=None, *, authority_public_key=None, authority_signature=None, require_signed=False):
     """Independent verification of presented files against a seal.
 
     Rebuilds the manifest from ``files`` and compares it with the
@@ -331,6 +331,9 @@ def verify_package(sealed, files, registry=None):
     if rebuilt.manifest_digest != sealed.manifest.manifest_digest:
         return VerificationReport(
             REJECTED, ("rebuilt manifest digest differs from seal",))
+    if require_signed or authority_public_key is not None or authority_signature is not None:
+        if not verify_signed("seal", (sealed.manifest.manifest_digest, sealed.authority, sealed.sealed_at, sealed.seal_digest), authority_public_key, authority_signature):
+            return VerificationReport(REJECTED, ("authority signature invalid; label alone insufficient",))
     if registry is not None:
         decision = authorize(registry, sealed.authority, SEAL_SCOPE,
                              sealed.sealed_at)

@@ -50,7 +50,7 @@ Passing these local tests closes no gate and no closing step.
 """
 from dataclasses import dataclass
 
-from .closure_crypto import sha256_bytes
+from .closure_crypto import sha256_bytes, verify_signed
 from .closure_batch2 import authorize
 from .closure_batch4 import VERIFIED, package_canonical_bytes, verify_package
 
@@ -182,7 +182,7 @@ def approval_problems(approval):
 
 def approve_release(sealed, files, registry, *, release_id, channel,
                     channels, approver, approved_at, expires_at,
-                    max_attempts=3, retry_delay=60):
+                    max_attempts=3, retry_delay=60, approver_public_key=None, approver_signature=None, require_signed=False):
     """Approve one sealed package for one channel, or raise ValueError.
 
     The package must verify against ``files`` now, the channel must
@@ -222,6 +222,9 @@ def approve_release(sealed, files, registry, *, release_id, channel,
         raise ValueError("release not authorized: "
                          + "; ".join(decision.reasons))
     package_digest = _digest_bytes(package_canonical_bytes(sealed, files))
+    if require_signed or approver_public_key is not None or approver_signature is not None:
+        if not verify_signed("release-approval", (release_id, sealed.manifest.package_id, sealed.seal_digest, package_digest, channel, approver, approved_at, expires_at), approver_public_key, approver_signature):
+            raise ValueError("approver signature invalid; label alone insufficient")
     digest = _approval_digest(
         release_id, sealed.manifest.package_id,
         sealed.manifest.manifest_digest, sealed.seal_digest,

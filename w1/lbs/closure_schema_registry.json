@@ -16,55 +16,55 @@
   "open_leaf_schemas": [
     {
       "name": "AuthorityGrant",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "ConsentAuthority",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "EmergencyAuthority",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "MigrationAuthority",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "CompatibilityPolicy",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "LedgerEvent",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "WorkerLease",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "ModelAccessBlockEvent",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "ProviderStopRequestEvent",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "QualificationEvidence",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "TrustRules",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "ValidityRules",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     },
     {
       "name": "RevocationRules",
-      "status": "OPEN"
+      "status": "DEFINED_DRAFT"
     }
   ],
   "prefixes": [
@@ -2173,6 +2173,384 @@
       ],
       "module": "w1.lbs.closure_k13_local",
       "name": "K13LocalResult"
+    },
+    {
+      "fields": [
+        {
+          "name": "grantor_namespace",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "grantee_namespace",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "role",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "action",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "scope_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "prior_grant_ref",
+          "type": "w1.lbs.canonical.SealRef | None"
+        },
+        {
+          "name": "valid_from",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "valid_until",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "revocation_status",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "AuthorityGrant"
+    },
+    {
+      "fields": [
+        {
+          "name": "subject_namespace",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "dimension",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "scope_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "valid_from",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "valid_until",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "revocation_status",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "ConsentAuthority"
+    },
+    {
+      "fields": [
+        {
+          "name": "subject_namespace",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "run_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "reason_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "valid_from",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "valid_until",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "revocation_status",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "EmergencyAuthority"
+    },
+    {
+      "fields": [
+        {
+          "name": "subject_namespace",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "compatibility_policy_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "valid_from",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "valid_until",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "revocation_status",
+          "type": "<class 'str'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "MigrationAuthority"
+    },
+    {
+      "fields": [
+        {
+          "name": "from_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "to_version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "policy_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "authority_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "effective_from",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "effective_until",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "CompatibilityPolicy"
+    },
+    {
+      "fields": [
+        {
+          "name": "concrete_type",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "event_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "sequence",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "occurred_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "previous_head_ref",
+          "type": "w1.lbs.canonical.SealRef | None"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "LedgerEvent"
+    },
+    {
+      "fields": [
+        {
+          "name": "run_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "attempt_id",
+          "type": "<class 'w1.lbs.canonical.IDRef'>"
+        },
+        {
+          "name": "worker_namespace",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "authority_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "fence_generation",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "issued_at",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "expires_at",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "WorkerLease"
+    },
+    {
+      "fields": [
+        {
+          "name": "run_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "attempt_id",
+          "type": "<class 'w1.lbs.canonical.IDRef'>"
+        },
+        {
+          "name": "authority_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "reason_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "occurred_at",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "ModelAccessBlockEvent"
+    },
+    {
+      "fields": [
+        {
+          "name": "run_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "attempt_id",
+          "type": "<class 'w1.lbs.canonical.IDRef'>"
+        },
+        {
+          "name": "provider_id",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "authority_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "reason_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "occurred_at",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "ProviderStopRequestEvent"
+    },
+    {
+      "fields": [
+        {
+          "name": "qualification_id",
+          "type": "<class 'w1.lbs.canonical.IDRef'>"
+        },
+        {
+          "name": "deployment_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "evidence_refs",
+          "type": "tuple[w1.lbs.canonical.SealRef, ...]"
+        },
+        {
+          "name": "method_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "observed_at",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "QualificationEvidence"
+    },
+    {
+      "fields": [
+        {
+          "name": "version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "rules_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "authority_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "effective_from",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "effective_until",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "TrustRules"
+    },
+    {
+      "fields": [
+        {
+          "name": "version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "rules_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "authority_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "effective_from",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "effective_until",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "ValidityRules"
+    },
+    {
+      "fields": [
+        {
+          "name": "version",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "rules_digest",
+          "type": "<class 'str'>"
+        },
+        {
+          "name": "authority_ref",
+          "type": "<class 'w1.lbs.canonical.SealRef'>"
+        },
+        {
+          "name": "effective_from",
+          "type": "<class 'int'>"
+        },
+        {
+          "name": "effective_until",
+          "type": "<class 'int'>"
+        }
+      ],
+      "module": "w1.lbs.closure_leaf_schemas",
+      "name": "RevocationRules"
     },
     {
       "fields": [
