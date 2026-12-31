@@ -333,7 +333,16 @@ class ConsentApi:
                     "consent state invalid; failing closed",
                     subject=subject, scope=scope)
             if action == "status":
-                decision = self._ledger.current(subject, scope, now)
+                try:
+                    decision = self._ledger.current(subject, scope, now)
+                except ValueError as exc:
+                    self._ledger = DurableConsentLedger.decode_state(
+                        snapshot,
+                        max_future_jump=self._ledger.max_future_jump)
+                    return self._reject(
+                        action, 409,
+                        "consent status refused: " + str(exc),
+                        subject=subject, scope=scope)
                 if not self._persist_or_rollback(snapshot):
                     return ConsentApiResult(
                         DENIED, action, 500, subject=subject,

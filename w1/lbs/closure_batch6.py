@@ -52,7 +52,7 @@ Passing these local tests closes no gate and no closing step.
 """
 from dataclasses import dataclass
 
-from .closure_crypto import sha256_bytes, verify_signed
+from .closure_crypto import sha256_bytes, verify_signed_pinned
 from .closure import EVIDENCE_KINDS, GATE_REQUIREMENTS
 from .closure_batch1 import (
     BLOCKED,
@@ -235,7 +235,7 @@ def record_review_decision(subject, reviewer, decision, decided_at,
 
 
 def evaluate_adoption(subject, decisions, owner_decision_ref="",
-                      *, evaluated_at=None, owner_public_key=None, owner_signature=None, require_signed=False):
+                      *, evaluated_at=None, owner_public_key=None, owner_signature=None, require_signed=False, owner_pinned_public_key=None, owner_pinned_fingerprint=None):
     """Fail-closed adoption evaluation over recorded decisions.
 
     The subject digest is recomputed from the subject fields; a
@@ -321,9 +321,10 @@ def evaluate_adoption(subject, decisions, owner_decision_ref="",
             f"{subject.required_approvals}")
     if not owner_ref:
         blockers.append("owner decision reference required")
-    if require_signed or owner_public_key is not None or owner_signature is not None:
-        if not verify_signed("adoption", (subject.subject_id, subject.artifact_digest, subject.policy_version, subject.subject_digest, owner_ref), owner_public_key, owner_signature):
-            blockers.append("owner signature invalid; reference label alone insufficient")
+    if require_signed or owner_public_key is not None or owner_signature is not None or owner_pinned_public_key is not None or owner_pinned_fingerprint is not None:
+        signed = (subject.subject_id, subject.artifact_digest, subject.policy_version, subject.subject_digest, owner_ref, evaluated_at)
+        if not verify_signed_pinned("adoption", signed, owner_public_key, owner_signature, owner_pinned_public_key, owner_pinned_fingerprint):
+            blockers.append("owner signature invalid or key not pinned; reference label/caller key alone insufficient")
     status = ADOPTED if len(blockers) == 0 else NOT_ADOPTED
     return AdoptionRecord(subject.subject_id, subject.artifact_digest,
                           status, tuple(approvals), tuple(blockers),

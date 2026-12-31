@@ -9,10 +9,10 @@
 
 ## Pre-filled factual identifiers (only fields completed in this template)
 
-- Specification file: `LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md`
+- Specification file: `LBS-CONSOLIDATED-SPEC-REV3-DRAFT-2026-12-31.md`
 - Exact SHA-256 of that file (computed from its bytes):
-  `bb6c99f8237a729b48ca0f0bd8333cd49133c5cc217baac37914f9a58673d752`
-- Reproduction command: `sha256sum LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md`
+  `cb854caa24c5b1a62691c846470748206cd23914e4b49270d98ea14a825cea7e`
+- Reproduction command: `sha256sum LBS-CONSOLIDATED-SPEC-REV3-DRAFT-2026-12-31.md`
 - File size at hashing: 118419 bytes
 - Base commit the file was taken from:
   `7f27ea3c5de3ae3565c38ccc8a78dd2442759f40`
@@ -40,8 +40,8 @@ Adoption, if it ever occurs, is a separate explicit act naming the exact
 digest above. Suggested statement form for the owner to complete or
 replace (not signed here):
 
-> I adopt specification `LBS-CONSOLIDATED-SPEC-REV2-2026-12-11.md` at
-> SHA-256 `bb6c99f8237a729b48ca0f0bd8333cd49133c5cc217baac37914f9a58673d752`
+> I adopt specification `LBS-CONSOLIDATED-SPEC-REV3-DRAFT-2026-12-31.md` at
+> SHA-256 `cb854caa24c5b1a62691c846470748206cd23914e4b49270d98ea14a825cea7e`
 > as [exact wording to be supplied by the owner at adoption time].
 
 - Owner identity: ____________________________________________________
