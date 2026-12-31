@@ -22,16 +22,15 @@ Local mechanisms only; no sealing authority is created:
   fail-closed. It proves no independent reproduction by another
   party; that evidence remains OPEN-G1/G6.
 
-Digests here are a local non-cryptographic checksum construction
-(eight FNV-1a lanes) used only to bind and compare content inside
-this mechanism; they must not be presented as cryptographic hashes
-or signatures.
+Digests are SHA-256 over domain-separated canonical framing
+(closure_crypto); a digest is not a signature and proves no custody.
 
 G1 and G6 remain OPEN. Q6 remains GATE FAIL / DO NOT QUALIFY.
 Passing these local tests closes no gate and no closing step.
 """
 from dataclasses import dataclass
 
+from .closure_crypto import sha256_bytes
 from .closure_batch2 import authorize
 
 SEAL_SCOPE = "seal"
@@ -59,17 +58,8 @@ def _is_name(value):
 
 
 def _digest_bytes(data):
-    """64 lowercase hex chars from eight FNV-1a 32-bit lanes.
-
-    Non-cryptographic local binding only; see module docstring.
-    """
-    lanes = []
-    for lane in range(8):
-        total = 2166136261 ^ (lane * 16777619)
-        for byte in data:
-            total = ((total ^ byte) * 16777619) % 4294967296
-        lanes.append(f"{total:08x}")
-    return "".join(lanes)
+    """SHA-256 domain-separated digest, 64 lowercase hex."""
+    return sha256_bytes("package", data)
 
 
 def _is_hex_digest(value):

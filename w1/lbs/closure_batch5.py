@@ -38,10 +38,8 @@ Local enforcement mechanisms only; no live delivery is performed:
   newline or pipe are rejected throughout, so they cannot forge
   extra fields in the pipe-delimited approval/receipt digests.
 
-Digests here are the same local non-cryptographic checksum
-construction as Batch 4 (eight FNV-1a lanes), used only to bind and
-compare content inside this mechanism; they must not be presented as
-cryptographic hashes or signatures. No transport is contacted and no
+Digests are SHA-256 over domain-separated canonical framing
+(closure_crypto); a digest is not a signature and proves no custody. No transport is contacted and no
 output leaves the process: the caller reports each transport outcome,
 and this module only enforces whether the attempt may proceed and
 records what happened. Live delivery evidence and output propagation
@@ -52,6 +50,7 @@ Passing these local tests closes no gate and no closing step.
 """
 from dataclasses import dataclass
 
+from .closure_crypto import sha256_bytes
 from .closure_batch2 import authorize
 from .closure_batch4 import VERIFIED, package_canonical_bytes, verify_package
 
@@ -96,17 +95,8 @@ def _is_reason(value):
 
 
 def _digest_bytes(data):
-    """64 lowercase hex chars from eight FNV-1a 32-bit lanes.
-
-    Non-cryptographic local binding only; see module docstring.
-    """
-    lanes = []
-    for lane in range(8):
-        total = 2166136261 ^ (lane * 16777619)
-        for byte in data:
-            total = ((total ^ byte) * 16777619) % 4294967296
-        lanes.append(f"{total:08x}")
-    return "".join(lanes)
+    """SHA-256 domain-separated digest, 64 lowercase hex."""
+    return sha256_bytes("release", data)
 
 
 def _is_hex_digest(value):

@@ -23,7 +23,7 @@ so swapping it still enforces; any caller can construct a
 registry carrying an authoritative-looking producer, because no
 producer authority (D-PRODUCERS) exists; replaying a stale
 registry snapshot revives a revoked producer; and the digest is
-a local non-cryptographic checksum recomputed by the same party,
+a SHA-256 digest (not a signature) recomputed by the same party,
 not an independent recompute. Authoritative producers, signed
 envelope evidence, live source-object binding, and independent
 recompute remain pending, so this integration-kind local
@@ -32,6 +32,7 @@ remains GATE FAIL / DO NOT QUALIFY.
 """
 from dataclasses import dataclass
 
+from .closure_crypto import sha256_bytes
 from .closure_batch1 import (
     ENVELOPE_DEFINITIONS, ENVELOPE_SCHEMA_VERSION, EnvelopeHeader,
     validate_envelope_definitions)
@@ -72,23 +73,14 @@ class G6LocalResult:
 
 
 def payload_digest(payload):
-    """Local non-cryptographic checksum as 64 hex chars.
+    """SHA-256 domain-separated digest as 64 hex chars.
 
-    Four salted FNV-1a passes over the payload bytes. This is a
-    tamper-evident local checksum only: not a cryptographic hash,
-    not a signature, and recomputed here by the same party.
+    Cryptographic hash, but not a signature, and recomputed here
+    by the same party.
     """
     if type(payload) is not bytes:
         raise ValueError("payload bytes required")
-    out = []
-    for salt in (0x63, 0x9e, 0x37, 0x79):
-        value = 0xcbf29ce484222325 ^ salt
-        for byte in payload:
-            value ^= byte
-            value = (value * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-        for shift in range(60, -4, -4):
-            out.append(_HEXDIGITS[(value >> shift) & 0xF])
-    return "".join(out)
+    return sha256_bytes("producer-payload", payload)
 
 
 def build_header(record_type, payload, producer=_PRODUCER,

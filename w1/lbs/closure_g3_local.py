@@ -24,6 +24,7 @@ GATE FAIL / DO NOT QUALIFY.
 """
 from dataclasses import dataclass
 
+from .closure_crypto import sha256_digest
 from .closure_batch3 import (
     AnchorEntry, AnchorLog, anchor_append, anchor_problems, recover)
 
@@ -54,10 +55,7 @@ class G3LocalResult:
 
 
 def _checksum(text):
-    total = 0
-    for char in text:
-        total = (total * 131 + ord(char)) % 4294967296
-    return total
+    return sha256_digest("anchor-log-state", (text,))
 
 
 def _parse_uint(text):
@@ -100,8 +98,7 @@ def decode_anchor_log(raw):
     if len(lines) < 2 or lines[0] != _MAGIC:
         raise ValueError("unknown anchor state format")
     body = "\n".join(lines[:-1])
-    if not lines[-1].isdigit() \
-            or _checksum(body) != _parse_uint(lines[-1]):
+    if _checksum(body) != lines[-1]:
         raise ValueError("anchor state checksum mismatch")
     entries = []
     for line in lines[1:-1]:

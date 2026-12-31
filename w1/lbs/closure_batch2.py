@@ -33,6 +33,7 @@ Passing these local tests closes no gate and no closing step.
 """
 from dataclasses import dataclass, replace
 
+from .closure_crypto import sha256_digest
 from .closure_batch1 import validate_envelope_header
 
 ALLOWED = "ALLOWED"
@@ -189,10 +190,7 @@ _FENCE_MAGIC = "lbs-consent-fence-v1"
 
 
 def _checksum(text):
-    total = 0
-    for char in text:
-        total = (total * 131 + ord(char)) % 4294967296
-    return total
+    return sha256_digest("consent-fence-state", (text,))
 
 
 @dataclass
@@ -242,7 +240,7 @@ class DurableConsentFence:
         if len(parts) != 4 or parts[0] != _FENCE_MAGIC:
             raise ValueError("unknown fence state format")
         body = "|".join(parts[:3])
-        if not parts[3].isdigit() or _checksum(body) != _parse_uint(parts[3]):
+        if _checksum(body) != parts[3]:
             raise ValueError("fence state checksum mismatch")
         if parts[1] == "none":
             high_water = None
